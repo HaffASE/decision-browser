@@ -1,15 +1,21 @@
 use crate::browser::{
     BrowserResult, ExistingTabPresentation, MatrixPage,
-    run_existing_task_scenario_with_presentation, run_task_scenario,
+    run_existing_task_scenario_with_presentation, run_extraction_scenario, run_task_scenario,
 };
 use crate::native_policy::{Classification, classify, validate_url};
 use crate::provider::Provider;
+use crate::tool_contracts::EXTRACT_DEFAULT_MAX_BYTES;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 pub trait RunControl {
     fn cancelled(&self) -> bool;
     fn approve(&self, proposal: Value) -> Result<(), &'static str>;
+}
+
+pub(crate) enum TaskExecution {
+    Model(Provider),
+    Extract,
 }
 
 pub struct TaskOutcome {
@@ -368,7 +374,7 @@ fn finish(outcome: &mut TaskOutcome, has_checks: bool, unable: bool) {
 pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) -> TaskOutcome {
     execute_with_existing_tab(
         request,
-        provider,
+        TaskExecution::Model(provider),
         control,
         ExistingTabPresentation::Foreground,
     )
@@ -376,7 +382,7 @@ pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) ->
 
 pub(crate) fn execute_with_existing_tab(
     request: &Value,
-    provider: Provider,
+    execution: TaskExecution,
     control: &dyn RunControl,
     presentation: ExistingTabPresentation,
 ) -> TaskOutcome {
@@ -484,6 +490,15 @@ pub(crate) fn execute_with_existing_tab(
             max_output: bounded(request, "max_output_bytes", 262144, 16777216)? as usize,
             max_stored: bounded(request, "max_stored_bytes", 10485760, 104857600)? as usize,
         };
+        let (provider_name, operations): (_, &[&str]) = match &execution {
+            TaskExecution::Model(provider) => (
+                provider.name(),
+                &[
+                    "navigate", "click", "fill", "select", "enter", "submit", "scroll", "wait",
+                ],
+            ),
+            TaskExecution::Extract => ("none", &["navigate", "read"]),
+        };
         alive(control, budget.deadline)?;
         control.approve(json!({
             "kind": "alpha",
@@ -491,8 +506,8 @@ pub(crate) fn execute_with_existing_tab(
             "goal": goal,
             "start_url": url,
             "origin": parsed.origin().ascii_serialization(),
-            "provider": provider.name(),
-            "operations": ["navigate", "click", "fill", "select", "enter", "submit", "scroll", "wait"],
+            "provider": provider_name,
+            "operations": operations,
             "budgets": {
                 "max_seconds": seconds,
                 "max_steps": budget.max_steps,
@@ -503,6 +518,60 @@ pub(crate) fn execute_with_existing_tab(
             }
         }))?;
         alive(control, budget.deadline)?;
+        let provider = match execution {
+            TaskExecution::Model(provider) => provider,
+            TaskExecution::Extract => {
+                let extract_mode = request["extract"]["mode"]
+                    .as_str()
+                    .ok_or("invalid_request")?;
+                let max_bytes = request["extract"]["max_bytes"]
+                    .as_u64()
+                    .unwrap_or(EXTRACT_DEFAULT_MAX_BYTES) as usize;
+                let max_bytes = max_bytes.min(budget.max_stored);
+                let deadline = budget.deadline;
+                let guard = || alive(control, deadline);
+                let existing = (mode == "existing_chrome").then_some(presentation);
+                counters = Some(budget);
+                let captured = run_extraction_scenario(
+                    parsed.as_str(),
+                    deadline.saturating_duration_since(Instant::now()),
+                    &guard,
+                    existing,
+                    |page| {
+                        let raw = page.capture_extraction(extract_mode, &guard)?;
+                        private_text(&raw, &blocked)?;
+                        let verified = !requested.is_empty() && checks(page, requested)?;
+                        page.check_extraction_document(&guard)?;
+                        if !requested.is_empty() && !verified {
+                            return Ok(None);
+                        }
+                        let artifact =
+                            crate::page_extraction::encode(&raw, extract_mode, max_bytes)?;
+                        let published: Value = serde_json::from_slice(&artifact)?;
+                        private_text(&published, &blocked)?;
+                        let exported_url = published["url"].as_str().ok_or("observation_failed")?;
+                        page.check_extraction_document(&guard)?;
+                        Ok(Some((artifact, exported_url.to_owned(), verified)))
+                    },
+                )?;
+                guard()?;
+                finish(&mut outcome, !requested.is_empty(), false);
+                if let Some((artifact, exported_url, verified)) = captured {
+                    outcome.last_url = Some(exported_url);
+                    outcome
+                        .artifacts
+                        .push(("application/json".to_owned(), artifact));
+                    if verified {
+                        outcome.functional = "verified".to_owned();
+                        outcome.reason = None;
+                        outcome
+                            .evidence
+                            .push("All independent completion checks passed.".to_owned());
+                    }
+                }
+                return Ok(());
+            }
+        };
         let session = if matches!(provider, Provider::Fixture) {
             None
         } else {
@@ -786,6 +855,7 @@ pub(crate) fn execute_with_existing_tab(
                 "unresolved_action_scope" => "unresolved_action_scope",
                 "unsupported_operation" => "unsupported_operation",
                 "observation_limit" => "observation_limit",
+                "document_changed" => "document_changed",
                 "unsupported_mode" => "unsupported_mode",
                 "unsupported_origin" => "unsupported_origin",
                 "visual_unsupported" => "visual_unsupported",

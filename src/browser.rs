@@ -17,7 +17,7 @@ use tungstenite::{Message, WebSocket};
 mod matrix_browser;
 pub(crate) use matrix_browser::{
     ExistingTabPresentation, explicit_existing_chrome_available,
-    run_existing_task_scenario_with_presentation,
+    run_existing_task_scenario_with_presentation, run_extraction_scenario,
 };
 pub use matrix_browser::{
     MatrixPage, MatrixPhaseTimings, existing_chrome_available, run_existing_task_scenario,
@@ -300,6 +300,15 @@ struct Cdp {
     filter_commands: std::collections::HashSet<u64>,
     document_responses: std::collections::HashMap<u64, Value>,
     pending_network: std::collections::HashSet<String>,
+    extraction: Option<ExtractionDocument>,
+}
+
+struct ExtractionDocument {
+    session: String,
+    expected_url: String,
+    main_frame: String,
+    generation: u64,
+    url_changed: bool,
 }
 
 impl Cdp {
@@ -358,26 +367,73 @@ impl Cdp {
             filter_commands: std::collections::HashSet::new(),
             document_responses: std::collections::HashMap::new(),
             pending_network: std::collections::HashSet::new(),
+            extraction: None,
         })
     }
 
     fn restrict_origin(&mut self, session: &str, origin: &str) -> BrowserResult<()> {
+        self.restrict_requests(session, origin, None)
+    }
+
+    fn restrict_extraction(
+        &mut self,
+        session: &str,
+        url: &reqwest::Url,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let tree =
+            self.call_with_guard("Page.getFrameTree", json!({}), Some(session), Some(guard))?;
+        let main_frame = tree
+            .pointer("/frameTree/frame/id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("document_changed"))?
+            .to_owned();
+        self.extraction = Some(ExtractionDocument {
+            session: session.to_owned(),
+            expected_url: url.to_string(),
+            main_frame,
+            generation: 0,
+            url_changed: false,
+        });
+        self.restrict_requests(session, &url.origin().ascii_serialization(), Some(guard))
+    }
+
+    fn extraction_generation(&self) -> BrowserResult<u64> {
+        let document = self
+            .extraction
+            .as_ref()
+            .ok_or_else(|| failure("document_changed"))?;
+        if document.url_changed {
+            return Err(failure("document_changed"));
+        }
+        Ok(document.generation)
+    }
+
+    fn restrict_requests(
+        &mut self,
+        session: &str,
+        origin: &str,
+        guard: Option<&dyn Fn() -> BrowserResult<()>>,
+    ) -> BrowserResult<()> {
         self.origin_filter = Some((session.to_owned(), origin.to_owned()));
-        self.call("Network.enable", json!({}), Some(session))?;
-        self.call(
+        self.call_with_guard("Network.enable", json!({}), Some(session), guard)?;
+        self.call_with_guard(
             "Network.setBypassServiceWorker",
             json!({"bypass":true}),
             Some(session),
+            guard,
         )?;
-        self.call(
+        self.call_with_guard(
             "Network.setCacheDisabled",
             json!({"cacheDisabled":true}),
             Some(session),
+            guard,
         )?;
-        self.call(
+        self.call_with_guard(
             "Fetch.enable",
             json!({"patterns":[{"urlPattern":"*","requestStage":"Request"},{"urlPattern":"*","resourceType":"Document","requestStage":"Response"}]}),
             Some(session),
+            guard,
         )?;
         Ok(())
     }
@@ -442,12 +498,26 @@ impl Cdp {
         let url = event["params"]["request"]["url"]
             .as_str()
             .ok_or_else(|| failure("paused request URL missing"))?;
-        let allow = reqwest::Url::parse(url).ok().is_some_and(|url| {
-            matches!(url.scheme(), "http" | "https")
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.origin().ascii_serialization() == *origin
+        let document_request = event["params"]["resourceType"] == "Document";
+        if let Some(document) = self.extraction.as_mut()
+            && document_request
+            && url != document.expected_url
+        {
+            document.url_changed = true;
+        }
+        let read_only_allowed = self.extraction.as_ref().is_none_or(|document| {
+            matches!(
+                event["params"]["request"]["method"].as_str(),
+                Some("GET" | "HEAD")
+            ) && (!document_request || url == document.expected_url)
         });
+        let allow = read_only_allowed
+            && reqwest::Url::parse(url).ok().is_some_and(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.origin().ascii_serialization() == *origin
+            });
         if self.filter_commands.len() >= 4096 {
             return Err(failure("network guard queue limit"));
         }
@@ -476,7 +546,16 @@ impl Cdp {
                 .ok_or_else(|| failure("document response headers missing"))?;
             // A response policy applies before any page script runs. Limit
             // unsupported browsing contexts and transports to the owned page.
-            headers.push(json!({"name":"Content-Security-Policy","value":format!("sandbox allow-scripts allow-same-origin allow-forms; base-uri 'self'; form-action {origin}; frame-src 'none'; worker-src 'none'; object-src 'none'; connect-src {origin}")}));
+            let policy = if self.extraction.is_some() {
+                format!(
+                    "sandbox allow-scripts allow-same-origin; base-uri 'self'; form-action 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; connect-src {origin}"
+                )
+            } else {
+                format!(
+                    "sandbox allow-scripts allow-same-origin allow-forms; base-uri 'self'; form-action {origin}; frame-src 'none'; worker-src 'none'; object-src 'none'; connect-src {origin}"
+                )
+            };
+            headers.push(json!({"name":"Content-Security-Policy","value":policy}));
             // HTTP/2 has no reason phrase. Let Chrome derive the canonical
             // phrase from the status code when reconstructing the response.
             self.document_responses.insert(id,json!({"requestId":request_id,"responseCode":event["params"]["responseStatusCode"],"responseHeaders":headers}));
@@ -509,6 +588,32 @@ impl Cdp {
         event: &Value,
         limits: Option<ProbeLimits<'_>>,
     ) -> BrowserResult<bool> {
+        if let Some(document) = self.extraction.as_mut()
+            && event["sessionId"] == document.session
+        {
+            let frame = &event["params"]["frame"];
+            let main_navigation =
+                event["method"] == "Page.frameNavigated" && frame["parentId"].is_null();
+            let main_update = matches!(
+                event["method"].as_str(),
+                Some("Page.navigatedWithinDocument" | "Page.frameStartedLoading")
+            ) && event["params"]["frameId"] == document.main_frame;
+            if main_navigation || main_update {
+                document.generation += 1;
+                if main_navigation {
+                    if let Some(id) = frame["id"].as_str() {
+                        document.main_frame = id.to_owned();
+                    }
+                    if frame["url"].as_str() != Some(document.expected_url.as_str()) {
+                        document.url_changed = true;
+                    }
+                } else if let Some(url) = event["params"]["url"].as_str()
+                    && url != document.expected_url
+                {
+                    document.url_changed = true;
+                }
+            }
+        }
         if let Some(mut response) = event["id"]
             .as_u64()
             .and_then(|id| self.document_responses.remove(&id))
@@ -675,6 +780,19 @@ impl Cdp {
             return Err(failure("CDP run deadline exceeded"));
         }
         self.call_with_limits(method, params, session, deadline, None)
+    }
+
+    fn call_with_guard(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        guard: Option<&dyn Fn() -> BrowserResult<()>>,
+    ) -> BrowserResult<Value> {
+        match guard {
+            Some(guard) => self.call_until(method, params, session, self.deadline, guard),
+            None => self.call(method, params, session),
+        }
     }
 
     fn call_with_limits(
@@ -1234,6 +1352,124 @@ mod cdp_connection_tests {
 #[cfg(test)]
 mod cdp_probe_tests {
     use super::*;
+
+    #[test]
+    fn extraction_filter_restricts_methods_destinations_and_preserves_site_policy()
+    -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let peer = thread::spawn(move || -> BrowserResult<Vec<Value>> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            let mut received = Vec::new();
+            for _ in 0..6 {
+                received.push(serde_json::from_str(socket.read()?.to_text()?)?);
+            }
+            Ok(received)
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        cdp.extraction = Some(ExtractionDocument {
+            session: "owned".to_owned(),
+            expected_url: "https://example.test/read".to_owned(),
+            main_frame: "main".to_owned(),
+            generation: 0,
+            url_changed: false,
+        });
+        for (id, method, url, kind) in [
+            ("get", "GET", "https://example.test/asset", "Script"),
+            ("head", "HEAD", "https://example.test/asset", "Image"),
+            ("post", "POST", "https://example.test/read", "Fetch"),
+            ("foreign", "GET", "https://foreign.test/asset", "Image"),
+            (
+                "redirect",
+                "GET",
+                "https://example.test/elsewhere",
+                "Document",
+            ),
+        ] {
+            cdp.handle_paused_request(
+                &json!({"sessionId":"owned", "params":{
+                    "requestId":id,"resourceType":kind,"request":{"url":url,"method":method}
+                }}),
+                None,
+            )?;
+        }
+        cdp.handle_paused_request(
+            &json!({"sessionId":"owned","params":{
+                "requestId":"document","resourceType":"Document","responseStatusCode":200,
+                "responseHeaders":[{"name":"Content-Security-Policy","value":"script-src 'none'"}],
+                "request":{"url":"https://example.test/read","method":"GET"}
+            }}),
+            None,
+        )?;
+        let saved = cdp.document_responses.values().next().unwrap();
+        let policies: Vec<_> = saved["responseHeaders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|header| header["name"] == "Content-Security-Policy")
+            .filter_map(|header| header["value"].as_str())
+            .collect();
+        assert_eq!(policies.len(), 2);
+        assert_eq!(policies[0], "script-src 'none'");
+        assert!(policies[1].contains("form-action 'none'"));
+        assert!(policies[1].contains("frame-src 'none'; worker-src 'none'; object-src 'none'"));
+        assert!(cdp.extraction_generation().is_err());
+        let received = peer.join().expect("test WebSocket peer panicked")?;
+        assert_eq!(
+            received
+                .iter()
+                .map(|request| request["method"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "Fetch.continueRequest",
+                "Fetch.continueRequest",
+                "Fetch.failRequest",
+                "Fetch.failRequest",
+                "Fetch.failRequest",
+                "Fetch.getResponseBody"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn extraction_generation_tracks_history_roundtrips_and_same_url_reload() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            let _socket = tungstenite::accept(stream)?;
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.extraction = Some(ExtractionDocument {
+            session: "owned".to_owned(),
+            expected_url: "https://example.test/read".to_owned(),
+            main_frame: "main".to_owned(),
+            generation: 0,
+            url_changed: false,
+        });
+        cdp.process_network_event(&json!({"sessionId":"foreign","method":"Page.frameStartedLoading","params":{"frameId":"main"}}), None)?;
+        assert_eq!(cdp.extraction_generation()?, 0);
+        cdp.process_network_event(&json!({"sessionId":"owned","method":"Page.frameStartedLoading","params":{"frameId":"main"}}), None)?;
+        cdp.process_network_event(&json!({"sessionId":"owned","method":"Page.frameNavigated","params":{"frame":{"id":"main","url":"https://example.test/read","loaderId":"new"}}}), None)?;
+        assert_eq!(cdp.extraction_generation()?, 2);
+        for url in [
+            "https://example.test/elsewhere",
+            "https://example.test/read",
+        ] {
+            cdp.process_network_event(&json!({"sessionId":"owned","method":"Page.navigatedWithinDocument","params":{"frameId":"main","url":url}}), None)?;
+        }
+        assert_eq!(cdp.extraction.as_ref().unwrap().generation, 4);
+        assert_eq!(
+            cdp.extraction_generation().unwrap_err().to_string(),
+            "document_changed"
+        );
+        peer.join().expect("test WebSocket peer panicked")
+    }
 
     #[test]
     fn expiring_before_probe_write_leaves_the_socket_usable() -> BrowserResult<()> {

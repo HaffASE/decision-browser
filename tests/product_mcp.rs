@@ -1,9 +1,15 @@
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver},
+};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct Client {
     child: Child,
@@ -334,4 +340,688 @@ fn unsupported_form_client_preserves_the_admission_reason() {
         "no_supported_human_grant_channel"
     );
     stable_terminal(&mut client, "blocked", "no_supported_human_grant_channel");
+}
+
+struct ExtractFixture {
+    origin: String,
+    requests: Arc<Mutex<Vec<(String, String)>>>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl ExtractFixture {
+    fn start(foreign_origin: Option<String>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            while !stopped.load(Ordering::Acquire) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(error) => panic!("fixture accept failed: {error}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(100)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                let mut chunk = [0u8; 2048];
+                while !bytes.windows(4).any(|value| value == b"\r\n\r\n") {
+                    let count = match stream.read(&mut chunk) {
+                        Ok(count) => count,
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            break;
+                        }
+                        Err(error) => panic!("fixture read failed: {error}"),
+                    };
+                    if count == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk[..count]);
+                    assert!(bytes.len() <= 16384, "fixture headers too large");
+                }
+                if !bytes.windows(4).any(|value| value == b"\r\n\r\n") {
+                    continue;
+                }
+                let headers = String::from_utf8(bytes).unwrap();
+                let mut line = headers
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace();
+                let method = line.next().unwrap_or_default().to_owned();
+                let path = line.next().unwrap_or_default().to_owned();
+                recorded.lock().unwrap().push((method, path.clone()));
+                let (status, extra, body) = match path.split('?').next().unwrap_or_default() {
+                    "/read" => ("200 OK", String::new(), extract_page()),
+                    "/large" => (
+                        "200 OK",
+                        String::new(),
+                        format!(
+                            "<!doctype html><title>Large</title><main><p>{}</p></main>",
+                            "А😀&\"".repeat(12000)
+                        ),
+                    ),
+                    "/redirect" => (
+                        "302 Found",
+                        format!(
+                            "Location: {}/landing\r\n",
+                            foreign_origin.as_deref().unwrap()
+                        ),
+                        String::new(),
+                    ),
+                    "/same-redirect" => {
+                        ("302 Found", "Location: /read\r\n".to_owned(), String::new())
+                    }
+                    _ => (
+                        "200 OK",
+                        String::new(),
+                        "<!doctype html><p>Trap</p>".to_owned(),
+                    ),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        Self {
+            origin,
+            requests,
+            stop,
+            worker: Some(worker),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.origin)
+    }
+
+    fn requests(&self) -> Vec<(String, String)> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl Drop for ExtractFixture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take()
+            && let Err(error) = worker.join()
+            && !thread::panicking()
+        {
+            std::panic::resume_unwind(error);
+        }
+    }
+}
+
+fn extract_page() -> String {
+    r#"<!doctype html><meta charset="utf-8"><title> Public   title </title>
+        <main><p> А&nbsp;  Б </p><p>В<br>Г</p>
+        <p hidden>Hidden canary</p>
+        <input value="Input canary"><textarea>Textarea canary</textarea>
+        <select><option>Select canary</option></select>
+        <p style="margin-top:130vh">Нижний абзац</p></main>
+        <main>Second main canary</main><article>Other article</article>
+        <a href="/a?q=secret#part">А</a><a href="/a?q=secret#part">А</a>
+        <a href="javascript:void(0)">Ignored scheme</a>
+        <table><tr><th colspan="2">H</th></tr><tr>
+        <td rowspan="2">A<table><tr><td>Nested canary</td></tr></table></td><td>B</td></tr>
+        <tr><td>C</td></tr></table>
+        <script>
+        fetch('/effect', {method:'POST', body:'should-never-arrive'}).catch(()=>{});
+        </script>"#
+        .to_owned()
+}
+
+fn chrome_executable() -> PathBuf {
+    std::env::var_os("DECISION_BROWSER_CHROME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            [
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/usr/bin/google-chrome",
+                "/usr/bin/google-chrome-stable",
+                "/usr/bin/chromium",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+            .expect("installed Chrome is required")
+        })
+}
+
+fn extract_client(
+    policy: &str,
+    provider_endpoint: Option<&str>,
+    port_file: Option<&Path>,
+) -> Client {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_decision-browser"));
+    command
+        .args(["serve", "--admission", policy])
+        .env_clear()
+        .env("DECISION_BROWSER_CHROME", chrome_executable())
+        .env("DECISION_BROWSER_PROVIDER", "missing-extraction-provider");
+    if let Some(endpoint) = provider_endpoint {
+        command
+            .env("DECISION_BROWSER_PROVIDER", "local")
+            .env("DECISION_BROWSER_ENDPOINT", endpoint);
+    }
+    if let Some(path) = port_file {
+        command.env("DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT", path);
+    }
+    Client::spawn(command, json!({"elicitation":{"form":{}}}))
+}
+
+fn extract_request(url: &str, mode: &str) -> Value {
+    json!({
+        "goal":"Read this local page", "start_url":url, "mode":"isolated",
+        "values":{}, "checks":[], "privacy":{},
+        "limits":{"max_seconds":15}, "extract":{"mode":mode}
+    })
+}
+
+fn wait_extract(client: &mut Client, started: Value) -> Value {
+    assert_ne!(started["result"]["isError"], true, "{started}");
+    let run = started["result"]["structuredContent"]["result"]["run_id"].clone();
+    assert!(run.is_string(), "{started}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut current = started;
+    loop {
+        let snapshot = &current["result"]["structuredContent"];
+        assert!(snapshot["pending_proposal"].is_null(), "{current}");
+        let result = &snapshot["result"];
+        if !matches!(result["terminal"].as_str(), Some("queued" | "running")) {
+            assert_eq!(result["usage"]["calls"], 0, "{result}");
+            assert_eq!(result["usage"]["steps"], 0, "{result}");
+            return result.clone();
+        }
+        assert!(Instant::now() < deadline, "{current}");
+        thread::sleep(Duration::from_millis(10));
+        current = client.tool("get_task", json!({"run_id":run}));
+    }
+}
+
+fn start_extract(client: &mut Client, request: Value) -> Value {
+    let started = client.tool("start_task", json!({"request":request}));
+    wait_extract(client, started)
+}
+
+fn artifact_bytes(client: &mut Client, result: &Value, channel: &str, limit: usize) -> Vec<u8> {
+    use base64::Engine;
+    let ids = result["artifact_ids"].as_array().unwrap();
+    assert_eq!(ids.len(), 1, "{result}");
+    let mut bytes = Vec::new();
+    let mut expected_hash = None;
+    loop {
+        let response = client.tool(
+            "read_artifact",
+            json!({
+                "run_id":result["run_id"],"artifact_id":ids[0],
+                "channel":channel,"offset":bytes.len(),"limit":limit
+            }),
+        );
+        let data = &response["result"]["structuredContent"];
+        assert_eq!(data["offset"], bytes.len(), "{response}");
+        let content = if channel == "resource" {
+            &response["result"]["content"][0]["resource"]["blob"]
+        } else {
+            &data["content"]
+        };
+        let chunk = base64::engine::general_purpose::STANDARD
+            .decode(content.as_str().unwrap())
+            .unwrap();
+        assert_eq!(data["chunk_sha256"], artifact_hash(&chunk));
+        if let Some(hash) = &expected_hash {
+            assert_eq!(&data["sha256"], hash);
+        } else {
+            expected_hash = Some(data["sha256"].clone());
+        }
+        bytes.extend(chunk);
+        if data["eof"] == true {
+            assert_eq!(data["total_bytes"], bytes.len(), "{response}");
+            assert!(data["next_offset"].is_null());
+            break;
+        }
+        assert_eq!(data["next_offset"], bytes.len(), "{response}");
+    }
+    assert_eq!(expected_hash.unwrap(), artifact_hash(&bytes));
+    bytes
+}
+
+fn artifact_hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn assert_extract_envelope(value: &Value, mode: &str, url: &str) {
+    let mut keys = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "data",
+            "kind",
+            "mode",
+            "source",
+            "title",
+            "truncated",
+            "truncation_reasons",
+            "url",
+            "version"
+        ]
+    );
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["kind"], "page_extract");
+    assert_eq!(value["mode"], mode);
+    assert_eq!(value["url"], url);
+    assert_eq!(value["title"], "Public title");
+    assert_eq!(value["truncated"], false);
+    assert_eq!(value["truncation_reasons"], json!([]));
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_modes_use_stdio_without_provider_requests_and_filter_private_content() {
+    let provider_trap = ExtractFixture::start(None);
+    let fixture = ExtractFixture::start(None);
+    for mode in ["main", "text", "links", "tables"] {
+        let endpoint = provider_trap.url("/provider");
+        let mut client = extract_client("task_scope", Some(&endpoint), None);
+        let caps = client.tool("capabilities", json!({}));
+        assert_eq!(
+            caps["result"]["structuredContent"]["extract"],
+            json!({
+                "version":1,"modes":["main","text","links","tables"],
+                "default_max_bytes":64000,"max_bytes":1000000
+            })
+        );
+        let mut request = extract_request(&fixture.url("/read"), mode);
+        request["checks"] = json!([{"kind":"text","target":"title","expected":" Public   title "}]);
+        let result = start_extract(&mut client, request);
+        assert_eq!(result["terminal"], "verified", "{result}");
+        let bytes = artifact_bytes(&mut client, &result, "structured", 127);
+        let legacy = client.tool(
+            "read_artifact",
+            json!({
+                "run_id":result["run_id"],"artifact_id":result["artifact_ids"][0]
+            }),
+        );
+        use base64::Engine;
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(
+                    legacy["result"]["structuredContent"]["content"]
+                        .as_str()
+                        .unwrap()
+                )
+                .unwrap(),
+            bytes
+        );
+        let artifact: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_extract_envelope(&artifact, mode, &fixture.url("/read"));
+        match mode {
+            "main" => {
+                assert_eq!(artifact["source"], "main");
+                assert_eq!(artifact["data"], json!({"text":"А Б\nВ\nГ\nНижний абзац"}));
+            }
+            "text" => {
+                let text = artifact["data"]["text"].as_str().unwrap();
+                assert!(text.contains("Нижний абзац"));
+                assert!(text.contains("Second main canary"));
+                assert!(!text.contains("Hidden canary"));
+                assert!(!text.contains("Input canary"));
+                assert!(!text.contains("Textarea canary"));
+                assert!(!text.contains("Select canary"));
+            }
+            "links" => assert_eq!(
+                artifact["data"],
+                json!({"links":[
+                    {"text":"А","href":fixture.url("/a")},
+                    {"text":"А","href":fixture.url("/a")}
+                ]})
+            ),
+            "tables" => assert_eq!(
+                artifact["data"],
+                json!({"tables":[{"rows":[
+                    {"cells":[{"text":"H","header":true,"row_span":1,"col_span":2}]},
+                    {"cells":[
+                        {"text":"A","header":false,"row_span":2,"col_span":1},
+                        {"text":"B","header":false,"row_span":1,"col_span":1}
+                    ]},
+                    {"cells":[{"text":"C","header":false,"row_span":1,"col_span":1}]}
+                ]}]})
+            ),
+            _ => unreachable!(),
+        }
+        assert!(fixture.requests().iter().all(|(method, _)| method == "GET"));
+    }
+    assert!(
+        provider_trap.requests().is_empty(),
+        "extract called the model transport"
+    );
+
+    let mut client = extract_client("task_scope", None, None);
+    let mut ordinary = extract_request(&fixture.url("/read"), "main");
+    ordinary.as_object_mut().unwrap().remove("extract");
+    let rejected = client.tool("start_task", json!({"request":ordinary}));
+    assert_eq!(
+        rejected["result"]["structuredContent"]["error"],
+        "provider_unavailable"
+    );
+    let result = start_extract(&mut client, extract_request(&fixture.url("/read"), "main"));
+    assert_eq!(result["terminal"], "completed_unverified", "{result}");
+    assert_eq!(result["functional"], "unverified");
+    assert_eq!(result["artifact_ids"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_artifacts_obey_limits_hashes_checks_and_raw_url_privacy() {
+    let fixture = ExtractFixture::start(None);
+    let mut client = extract_client("task_scope", None, None);
+    let mut large = extract_request(&fixture.url("/large"), "text");
+    large["extract"]["max_bytes"] = json!(90000);
+    let result = start_extract(&mut client, large);
+    assert_eq!(result["terminal"], "completed_unverified", "{result}");
+    let bytes = artifact_bytes(&mut client, &result, "structured", 16000);
+    assert!(bytes.len() > 65536 && bytes.len() <= 90000);
+    assert_eq!(
+        artifact_bytes(&mut client, &result, "resource", 13000),
+        bytes
+    );
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["truncated"], true);
+    assert_eq!(value["truncation_reasons"], json!(["max_bytes"]));
+    assert!(value["data"]["text"].as_str().is_some());
+    let mut restarted = extract_client("task_scope", None, None);
+    let missing = restarted.tool(
+        "read_artifact",
+        json!({
+            "run_id":result["run_id"],"artifact_id":result["artifact_ids"][0]
+        }),
+    );
+    assert_eq!(missing["result"]["structuredContent"]["error"], "unknown");
+
+    let mut budget_client = extract_client("task_scope", None, None);
+    let mut too_small = extract_request(&fixture.url("/read"), "main");
+    too_small["limits"]["max_stored_bytes"] = json!(1);
+    let result = start_extract(&mut budget_client, too_small);
+    assert_eq!(result["terminal"], "limit_exceeded", "{result}");
+    assert_eq!(result["reason"], "storage_limit", "{result}");
+    assert!(result["artifact_ids"].as_array().unwrap().is_empty());
+
+    for (checks, privacy, terminal, reason) in [
+        (
+            json!([{"kind":"text","target":"title","expected":"Wrong title"}]),
+            json!({}),
+            "verification_failed",
+            "verification_failed",
+        ),
+        (
+            json!([]),
+            json!({"blocked_literals":["secret"]}),
+            "blocked",
+            "privacy_blocked",
+        ),
+    ] {
+        let mut client = extract_client("task_scope", None, None);
+        let mut request = extract_request(&fixture.url("/read"), "links");
+        request["checks"] = checks;
+        request["privacy"] = privacy;
+        let result = start_extract(&mut client, request);
+        assert_eq!(result["terminal"], terminal, "{result}");
+        assert_eq!(result["reason"], reason, "{result}");
+        assert!(
+            result["artifact_ids"].as_array().unwrap().is_empty(),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_rejects_redirects_and_retains_form_denial_and_cancellation() {
+    let foreign = ExtractFixture::start(None);
+    let fixture = ExtractFixture::start(Some(foreign.origin.clone()));
+    for path in ["/redirect", "/same-redirect"] {
+        let mut client = extract_client("task_scope", None, None);
+        let result = start_extract(&mut client, extract_request(&fixture.url(path), "main"));
+        assert!(
+            result["artifact_ids"].as_array().unwrap().is_empty(),
+            "{result}"
+        );
+        assert_ne!(result["terminal"], "verified", "{result}");
+        assert_eq!(result["usage"]["stored_bytes"], 0);
+    }
+    assert!(
+        foreign.requests().is_empty(),
+        "foreign redirect reached the server"
+    );
+    let before = fixture.requests().len();
+    for (action, terminal, reason) in [
+        ("decline", "blocked", "admission_declined"),
+        ("cancel", "cancelled", "cancelled"),
+    ] {
+        let mut client = extract_client("standard_form", None, None);
+        let mut snapshot = client.tool(
+            "start_task",
+            json!({
+                "request":extract_request(&fixture.url("/read"), "main")
+            }),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while snapshot["result"]["structuredContent"]["pending_proposal"].is_null() {
+            assert!(Instant::now() < deadline, "{snapshot}");
+            thread::sleep(Duration::from_millis(10));
+            snapshot = client.tool("get_task", json!({}));
+        }
+        let scope = snapshot["result"]["structuredContent"]["pending_proposal"].clone();
+        assert_eq!(scope["operations"], json!(["navigate", "read"]));
+        present(&mut client, &scope);
+        let form = client.receive();
+        assert_eq!(form["method"], "elicitation/create");
+        client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":action}}));
+        assert_eq!(client.receive()["id"], 3);
+        stable_terminal(&mut client, terminal, reason);
+        let result = client.tool("get_task", json!({}));
+        assert!(
+            result["result"]["structuredContent"]["result"]["artifact_ids"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        fixture.requests().len(),
+        before,
+        "denied extraction made a page request"
+    );
+
+    let mut client = extract_client("standard_form", None, None);
+    let mut snapshot = client.tool(
+        "start_task",
+        json!({
+            "request":extract_request(&fixture.url("/read"), "main")
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while snapshot["result"]["structuredContent"]["pending_proposal"].is_null() {
+        assert!(Instant::now() < deadline, "{snapshot}");
+        thread::sleep(Duration::from_millis(10));
+        snapshot = client.tool("get_task", json!({}));
+    }
+    let scope = snapshot["result"]["structuredContent"]["pending_proposal"].clone();
+    present(&mut client, &scope);
+    let form = client.receive();
+    assert_eq!(form["method"], "elicitation/create");
+    client.send(json!({
+        "jsonrpc":"2.0","id":form["id"],
+        "result":{"action":"accept","content":{"reviewed":true}}
+    }));
+    let admitted = client.receive();
+    let result = wait_extract(&mut client, admitted);
+    assert_eq!(result["terminal"], "completed_unverified", "{result}");
+    assert_eq!(result["artifact_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(result["admission_class"], "ordinary_admitted");
+}
+
+struct ExtractionChrome {
+    child: Child,
+    profile: PathBuf,
+}
+
+impl ExtractionChrome {
+    fn start() -> Self {
+        let profile = std::env::temp_dir().join(format!(
+            "decision-browser-extraction-chrome-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&profile).unwrap();
+        let mut command = Command::new(chrome_executable());
+        command.args([
+            "--headless=new",
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-debugging-port=0",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-sync",
+            "--password-store=basic",
+        ]);
+        command
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg("about:blank")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command.spawn().unwrap();
+        let mut chrome = Self { child, profile };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !chrome.port_file().is_file() {
+            assert!(
+                chrome.child.try_wait().unwrap().is_none(),
+                "Chrome exited before CDP"
+            );
+            assert!(Instant::now() < deadline, "Chrome CDP did not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+        chrome
+    }
+
+    fn port_file(&self) -> PathBuf {
+        self.profile.join("DevToolsActivePort")
+    }
+
+    fn targets(&self) -> Vec<(String, String)> {
+        use tungstenite::{Message, client};
+        let file = std::fs::read_to_string(self.port_file()).unwrap();
+        let mut lines = file.lines();
+        let port = lines.next().unwrap().parse::<u16>().unwrap();
+        let endpoint = format!("ws://127.0.0.1:{port}{}", lines.next().unwrap());
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (mut socket, _) = client(endpoint, stream).unwrap();
+        socket
+            .send(Message::Text(
+                json!({"id":1,"method":"Target.getTargets"})
+                    .to_string()
+                    .into(),
+            ))
+            .unwrap();
+        loop {
+            let Message::Text(text) = socket.read().unwrap() else {
+                continue;
+            };
+            let message: Value = serde_json::from_str(&text).unwrap();
+            if message["id"] != 1 {
+                continue;
+            }
+            let mut targets = message["result"]["targetInfos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|target| target["type"] == "page")
+                .map(|target| {
+                    (
+                        target["targetId"].as_str().unwrap().to_owned(),
+                        target["url"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            targets.sort();
+            return targets;
+        }
+    }
+}
+
+impl Drop for ExtractionChrome {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(self.child.id() as i32), libc::SIGKILL)
+        };
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_existing_chrome_closes_only_its_task_tab_without_a_form() {
+    let fixture = ExtractFixture::start(None);
+    let mut chrome = ExtractionChrome::start();
+    let before = chrome.targets();
+    assert_eq!(before.len(), 1);
+    let mut client = extract_client("task_scope", None, Some(&chrome.port_file()));
+    let mut request = extract_request(&fixture.url("/read"), "main");
+    request["mode"] = json!("existing_chrome");
+    let result = start_extract(&mut client, request);
+    assert_eq!(result["terminal"], "completed_unverified", "{result}");
+    assert_eq!(result["usage"]["calls"], 0);
+    let artifact: Value =
+        serde_json::from_slice(&artifact_bytes(&mut client, &result, "structured", 65536)).unwrap();
+    assert_eq!(artifact["data"]["text"], "А Б\nВ\nГ\nНижний абзац");
+    assert_eq!(chrome.targets(), before);
+    assert!(chrome.child.try_wait().unwrap().is_none());
+    assert!(fixture.requests().iter().all(|(method, _)| method == "GET"));
 }

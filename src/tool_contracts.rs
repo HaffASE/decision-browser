@@ -1,10 +1,12 @@
-//! Frozen public MCP metadata plus strict request validation.
+//! Public MCP metadata plus strict request validation.
 //!
 //! The discovery document was captured from the PR #10 stdio server. Runtime
 //! validation also applies model validators that JSON Schema cannot express.
 use serde_json::Value;
 
 const DEFINITIONS: &str = include_str!("../contracts/generated-tools.json");
+pub(crate) const EXTRACT_DEFAULT_MAX_BYTES: u64 = 64_000;
+pub(crate) const EXTRACT_MAX_BYTES: u64 = 1_000_000;
 
 pub fn tools() -> Vec<Value> {
     serde_json::from_str(DEFINITIONS).expect("checked-in MCP tool definitions must be valid JSON")
@@ -212,6 +214,21 @@ fn valid_task(task: &Value) -> bool {
     if !checks.iter().all(valid_check) {
         return false;
     }
+    if let Some(extract) = task.get("extract") {
+        let Some(minimum) = extract["mode"].as_str().and_then(minimum_extract_bytes) else {
+            return false;
+        };
+        let maximum = match extract.get("max_bytes") {
+            Some(value) => value.as_u64(),
+            None => Some(EXTRACT_DEFAULT_MAX_BYTES),
+        };
+        if !values.is_empty()
+            || task["visual"] == true
+            || maximum.is_none_or(|bytes| !(minimum..=EXTRACT_MAX_BYTES).contains(&bytes))
+        {
+            return false;
+        }
+    }
     if let Some(literals) = task
         .pointer("/privacy/blocked_literals")
         .and_then(Value::as_array)
@@ -224,6 +241,18 @@ fn valid_task(task: &Value) -> bool {
         return false;
     }
     true
+}
+
+/// Structural v1 envelope size with empty URL/title and empty mode data.
+/// A captured page can require a larger budget for its actual URL and title.
+fn minimum_extract_bytes(mode: &str) -> Option<u64> {
+    match mode {
+        "main" => Some(146),
+        "text" => Some(150),
+        "links" => Some(152),
+        "tables" => Some(154),
+        _ => None,
+    }
 }
 
 fn valid_http_url(text: &str) -> bool {
@@ -346,6 +375,120 @@ mod tests {
         );
         assert_eq!(validate("capabilities", &json!({})), Ok(()));
         assert_eq!(validate("unsupported", &json!({})), Err("unknown_tool"));
+    }
+
+    #[test]
+    fn extraction_is_optional_and_supports_each_bounded_mode() {
+        assert_eq!(validate("start_task", &request()), Ok(()));
+        for mode in ["main", "text", "links", "tables"] {
+            let mut args = request();
+            args["request"]["extract"] = json!({"mode":mode});
+            assert_eq!(validate("start_task", &args), Ok(()), "{args}");
+            for maximum in [
+                minimum_extract_bytes(mode).unwrap(),
+                EXTRACT_DEFAULT_MAX_BYTES,
+                EXTRACT_MAX_BYTES,
+            ] {
+                args["request"]["extract"]["max_bytes"] = json!(maximum);
+                assert_eq!(validate("start_task", &args), Ok(()), "{args}");
+            }
+            args["request"]["extract"]["max_bytes"] =
+                json!(minimum_extract_bytes(mode).unwrap() - 1);
+            assert_eq!(validate("start_task", &args), Err("invalid_arguments"));
+        }
+    }
+
+    #[test]
+    fn extraction_rejects_invalid_shapes_and_conflicting_actions() {
+        for extract in [
+            Value::Null,
+            json!("main"),
+            json!([]),
+            json!({}),
+            json!({"mode":"unknown"}),
+            json!({"mode":"main","cache":true}),
+            json!({"mode":"main","max_bytes":null}),
+            json!({"mode":"main","max_bytes":true}),
+            json!({"mode":"main","max_bytes":146.0}),
+            json!({"mode":"main","max_bytes":0}),
+            json!({"mode":"main","max_bytes":1000001}),
+        ] {
+            let mut args = request();
+            args["request"]["extract"] = extract;
+            assert_eq!(
+                validate("start_task", &args),
+                Err("invalid_arguments"),
+                "{args}"
+            );
+        }
+        let mut args = request();
+        args["request"]["extract"] = json!({"mode":"text"});
+        args["request"]["values"] = json!({"name":"value"});
+        assert_eq!(validate("start_task", &args), Err("invalid_arguments"));
+        args["request"]["values"] = json!({});
+        args["request"]["visual"] = json!(true);
+        assert_eq!(validate("start_task", &args), Err("invalid_arguments"));
+        args["request"]["visual"] = json!(false);
+        assert_eq!(validate("start_task", &args), Ok(()));
+        args["request"]["checks"] = json!([{"kind":"text","target":"#status","expected":"ready"}]);
+        assert_eq!(validate("start_task", &args), Ok(()));
+    }
+
+    #[test]
+    fn extraction_minimum_matches_empty_v1_envelopes() {
+        for mode in ["main", "text", "links", "tables"] {
+            let data = match mode {
+                "main" | "text" => json!({"text":""}),
+                "links" => json!({"links":[]}),
+                "tables" => json!({"tables":[]}),
+                _ => unreachable!(),
+            };
+            let envelope = json!({
+                "version":1, "kind":"page_extract", "mode":mode, "url":"", "title":"",
+                "source":if mode == "main" {"none"} else {"document"},
+                "truncated":false, "truncation_reasons":[], "data":data
+            });
+            assert_eq!(
+                serde_json::to_vec(&envelope).unwrap().len() as u64,
+                minimum_extract_bytes(mode).unwrap()
+            );
+        }
+        assert_eq!(minimum_extract_bytes("unknown"), None);
+    }
+
+    #[test]
+    fn extraction_capability_schema_matches_its_documented_shape() {
+        let definition = tools()
+            .into_iter()
+            .find(|tool| tool["name"] == "capabilities")
+            .unwrap();
+        let root = &definition["outputSchema"];
+        let schema = &root["properties"]["extract"];
+        let capability = json!({
+            "version":1,"modes":["main","text","links","tables"],
+            "default_max_bytes":64000,"max_bytes":1000000
+        });
+        assert!(matches_schema(&capability, schema, root));
+        assert_eq!(capability["default_max_bytes"], EXTRACT_DEFAULT_MAX_BYTES);
+        assert_eq!(capability["max_bytes"], EXTRACT_MAX_BYTES);
+        assert_eq!(
+            tools()[0]["inputSchema"]["$defs"]["ExtractRequest"]["properties"]["max_bytes"]["default"],
+            EXTRACT_DEFAULT_MAX_BYTES
+        );
+        for (field, value) in [
+            ("version", json!(2)),
+            ("modes", json!(["unknown"])),
+            ("max_bytes", json!(1000001)),
+            ("default_max_bytes", json!(null)),
+            ("cache", json!(true)),
+        ] {
+            let mut invalid = capability.clone();
+            invalid[field] = value;
+            assert!(!matches_schema(&invalid, schema, root), "{invalid}");
+        }
+        let mut missing = capability;
+        missing.as_object_mut().unwrap().remove("version");
+        assert!(!matches_schema(&missing, schema, root));
     }
 
     #[test]

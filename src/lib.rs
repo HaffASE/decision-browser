@@ -3,6 +3,7 @@ pub mod matrix_fixtures;
 pub mod native_cli;
 pub mod native_install;
 pub mod native_policy;
+mod page_extraction;
 pub mod product_mcp;
 pub mod provider;
 pub mod task_runner;
