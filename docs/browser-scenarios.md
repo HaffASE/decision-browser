@@ -2,8 +2,10 @@
 
 The native matrix runner serves the checked-in loopback fixtures, uses a real
 sandboxed Chrome through CDP, and verifies both page checks and server-recorded
-events. The public `public_about` case follows the About link on Python.org.
-The corpus retains 21 original goals, values, checks and finite limits.
+events. The public `public_google_products` case clicks Products in the main
+navigation of [About Google](https://about.google/) and independently verifies
+[the exact destination](https://about.google/products/). The corpus has 21 goals
+with finite limits.
 
 ```sh
 cargo build --locked --release --bin browser_matrix

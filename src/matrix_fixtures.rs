@@ -11,6 +11,11 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const CASES: &str = include_str!("../fixtures/cases.json");
 const WORKFLOWS: &str = include_str!("../fixtures/workflows.html");
 const SETTLE: &str = include_str!("../examples/browser-control/settle.html");
+pub const PUBLIC_CASE: &str = "public_google_products";
+pub const PUBLIC_START_URL: &str = "https://about.google/";
+pub const PUBLIC_DESTINATION_URL: &str = "https://about.google/products/";
+pub const PUBLIC_GOAL: &str =
+    "Click the Products link in the main navigation on the About Google homepage.";
 
 pub struct Fixture {
     pub url: String,
@@ -106,7 +111,13 @@ fn start_spec(spec: Value) -> Result<Fixture> {
     let state = Arc::new(Mutex::new(State::default()));
     let stop = Arc::new(AtomicBool::new(false));
     let (url, worker) = if spec["kind"] == "public" {
-        ("https://www.python.org/".to_owned(), None)
+        (
+            spec["start_url"]
+                .as_str()
+                .ok_or("public fixture URL missing")?
+                .to_owned(),
+            None,
+        )
     } else {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
@@ -950,7 +961,14 @@ mod tests {
             assert!(fixture.max_steps > 0 && fixture.max_calls > 0);
             assert!(fixture.timeout_seconds > 0 && fixture.max_input_bytes > 0);
             assert!(fixture.values.is_object());
-            if name != "public_about" {
+            if name == PUBLIC_CASE {
+                assert_eq!(fixture.url, PUBLIC_START_URL);
+                assert_eq!(fixture.goal, PUBLIC_GOAL);
+                assert_eq!(
+                    fixture.checks,
+                    json!([{"type":"url_equals","value":PUBLIC_DESTINATION_URL}])
+                );
+            } else {
                 assert!(!fixture.verify().unwrap());
                 let response = local_client().get(&fixture.url).send().unwrap();
                 assert_eq!(response.status(), 200);
