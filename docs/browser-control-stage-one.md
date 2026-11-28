@@ -28,10 +28,17 @@ cleanup closes its acknowledged resources. Ambiguous cleanup returns
 With an explicit `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT` selection, the
 `task_scope` policy admits ordinary actions without a form and creates the task
 tab in the background. Focus emulation applies to the task tab's page session.
-If Chrome lacks focus emulation, the task continues in the background and
-records `browser:background_focus_emulation_unavailable`. If Chrome rejects
-background tab creation as unsupported, the task stops. The `standard_form`
-policy uses the regular task tab for interactive review.
+If Chrome explicitly rejects focus emulation, the task records
+`browser:background_focus_emulation_unavailable` and can activate supported
+HTML links with `href`, form submit buttons, checkboxes and radio buttons inside
+its task page. The runner rechecks the observed control immediately before
+calling `HTMLElement.click()` in the isolated world. This emits an untrusted
+click event without physical pointer input or transient user activation. Sites
+that require trusted input, transient activation, focus or visibility may not
+work through this fallback. [The HTML Standard defines `click()` as dispatching
+an untrusted synthetic click](https://html.spec.whatwg.org/multipage/interaction.html#dom-click).
+If Chrome rejects background tab creation as unsupported, the task stops. The
+`standard_form` policy uses the regular task tab for interactive review.
 
 ## Actions and evidence
 

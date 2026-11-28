@@ -75,8 +75,8 @@ approval source with the [native host record](../tests/native/README.md).
 Start Chrome with a disposable profile and a local debugging port. Open two
 test tabs in one visible window and select the first. Record their IDs, URLs
 and visibility states. Observe visibility changes for both tabs throughout the
-run. Focus emulation belongs to the task tab, so use the existing tabs as the
-witnesses for tab selection.
+run. Use the existing tabs as witnesses that either task-page focus path leaves
+the selected tab unchanged.
 
 Use a fresh Codex session with the candidate MCP executable running
 `serve --admission task_scope`. Set `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT`
@@ -88,13 +88,14 @@ request exactly three Increase clicks with the check `#status` equals
 same window, with the first tab still selected and both initial IDs intact.
 Record the Chrome version and platform alongside the result.
 
-Linux Verify also runs the browser-layer equivalent under Xvfb, with no model
-calls. It checks selection, the fixture's three events and task-tab cleanup.
+Linux Verify runs both task-page focus paths under Xvfb, with no model calls.
+The fallback test forces the unsupported-focus branch in headed Chrome. Both
+runs check tab selection, three fixture events and task-tab cleanup.
 
 ```sh
 DECISION_BROWSER_TEST_HEADED=1 xvfb-run -a cargo test --locked --lib \
-  browser::matrix_browser::tests::headed_background_task_preserves_the_selected_tab_and_existing_targets \
-  -- --ignored --exact
+  browser::matrix_browser::tests::headed_background_task_ \
+  -- --ignored --test-threads=1
 ```
 
 ## Timed browser matrix

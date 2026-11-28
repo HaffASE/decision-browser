@@ -314,6 +314,26 @@ fn run_existing_endpoint_with_presentation<T>(
     presentation: ExistingTabPresentation,
     run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
 ) -> BrowserResult<T> {
+    run_existing_endpoint_with_focus(
+        endpoint,
+        url,
+        timeout,
+        guard,
+        presentation,
+        enable_background_focus,
+        run,
+    )
+}
+
+fn run_existing_endpoint_with_focus<T>(
+    endpoint: &str,
+    url: &str,
+    timeout: Duration,
+    guard: &dyn Fn() -> BrowserResult<()>,
+    presentation: ExistingTabPresentation,
+    enable_focus: impl FnOnce(&mut Cdp, &str) -> BrowserResult<bool>,
+    run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
+) -> BrowserResult<T> {
     guard()?;
     // Parse again so every reconnect stays bound to a full browser endpoint.
     let parsed_endpoint = reqwest::Url::parse(endpoint)?;
@@ -351,7 +371,7 @@ fn run_existing_endpoint_with_presentation<T>(
         cdp.call("Runtime.enable", json!({}), Some(&session))?;
         let background_focus_emulation_unavailable = presentation
             == ExistingTabPresentation::Background
-            && !enable_background_focus(&mut cdp, &session)?;
+            && !enable_focus(&mut cdp, &session)?;
         cdp.restrict_origin(&session, &parsed.origin().ascii_serialization())?;
         let mut page = MatrixPage {
             cdp,
@@ -555,10 +575,49 @@ impl MatrixPage {
         ))
     }
 
-    fn geometry(&mut self, target: &str) -> BrowserResult<Value> {
-        let element = self.element_expression(target)?;
+    fn geometry_expression(&self, element: &str) -> BrowserResult<String> {
         let expected_url = serde_json::to_string(&self.observed_url)?;
-        self.eval(&format!("(() => {{if(location.href!=={expected_url})return null; const e={element}; if(!e||!e.isConnected||e.disabled||globalThis.__matrixPrivateControl(e))return null; const r=e.getBoundingClientRect(); const x=r.x+r.width/2,y=r.y+r.height/2; const h=document.elementFromPoint(x,y); if(r.width<=0||r.height<=0||x<0||y<0||x>=innerWidth||y>=innerHeight||!(h===e||e.contains(h)))return null; return {{x,y,label:globalThis.__matrixLabel(e),value:e.value,current:e.type==='checkbox'||e.type==='radio'?String(e.checked):e.value,tag:e.tagName,type:e.type||'',effect:globalThis.__matrixEffect(e)}}; }})()"))
+        Ok(format!(
+            "(() => {{if(location.href!=={expected_url})return null; const e={element}; if(!e||!e.isConnected||e.disabled||globalThis.__matrixPrivateControl(e))return null; const r=e.getBoundingClientRect(); const x=r.x+r.width/2,y=r.y+r.height/2; const h=document.elementFromPoint(x,y); if(r.width<=0||r.height<=0||x<0||y<0||x>=innerWidth||y>=innerHeight||!(h===e||e.contains(h)))return null; return {{x,y,label:globalThis.__matrixLabel(e),value:e.value,current:e.type==='checkbox'||e.type==='radio'?String(e.checked):e.value,tag:e.tagName,type:e.type||'',effect:globalThis.__matrixEffect(e)}}; }})()"
+        ))
+    }
+
+    fn activate_background_control(
+        &mut self,
+        element: &str,
+        geometry_expression: &str,
+        expected_geometry: &Value,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        // Compare the renderer's own serialized observation and activate in one
+        // evaluation so page script cannot replace the checked target in between.
+        let expression = format!(
+            r#"(() => {{
+                if (JSON.stringify({geometry_expression}) !== {expected_geometry}) return false;
+                const e = {element};
+                if (e.matches(':disabled') || e.closest('[hidden],[inert]')) return false;
+                const link = e instanceof HTMLAnchorElement && e.hasAttribute('href');
+                const submitter = (e instanceof HTMLButtonElement || e instanceof HTMLInputElement)
+                    && e.type === 'submit' && e.form;
+                const toggle = e instanceof HTMLInputElement && ['checkbox', 'radio'].includes(e.type);
+                if (!link && !submitter && !toggle) return false;
+                if (link || submitter) {{
+                    const explicitTarget = link ? e.target : e.hasAttribute('formtarget') ? e.formTarget : e.form.target;
+                    const target = explicitTarget || document.querySelector('base[target]')?.target;
+                    if (target && target.toLowerCase() !== '_self') return false;
+                }}
+                if (e.hasAttribute('download')) return false;
+                HTMLElement.prototype.click.call(e);
+                return true;
+            }})()"#
+        );
+        guard()?;
+        if self.eval(&expression)? != true {
+            return Err(failure(
+                "background activation target became stale or unsupported",
+            ));
+        }
+        Ok(())
     }
 
     fn focus(&mut self, target: &str) -> BrowserResult<()> {
@@ -624,7 +683,23 @@ impl MatrixPage {
                 )?;
             }
             "click" | "submit" | "fill" | "select" | "enter" => {
-                let geometry = self.geometry(target)?;
+                let element = self.element_expression(target)?;
+                let geometry_expression = self.geometry_expression(&element)?;
+                let background_activation = self.background_focus_emulation_unavailable
+                    && matches!(operation, "click" | "submit");
+                let observed_geometry;
+                let geometry = if background_activation {
+                    observed_geometry =
+                        self.eval(&format!("JSON.stringify({geometry_expression})"))?;
+                    serde_json::from_str(
+                        observed_geometry
+                            .as_str()
+                            .ok_or_else(|| failure("background activation geometry missing"))?,
+                    )?
+                } else {
+                    observed_geometry = Value::Null;
+                    self.eval(&geometry_expression)?
+                };
                 if geometry.is_null() {
                     return Err(failure("target became stale, obscured or offscreen"));
                 }
@@ -713,6 +788,14 @@ impl MatrixPage {
                                 .call("Input.dispatchKeyEvent", event, Some(&self.session))?;
                         }
                     }
+                    _ if background_activation => {
+                        self.activate_background_control(
+                            &element,
+                            &geometry_expression,
+                            &observed_geometry,
+                            guard,
+                        )?;
+                    }
                     _ => {
                         let x = number_field(&geometry, "x")?;
                         let y = number_field(&geometry, "y")?;
@@ -722,7 +805,7 @@ impl MatrixPage {
                             json!({"type":"mouseMoved","x":x,"y":y}),
                             Some(&self.session),
                         )?;
-                        if self.geometry(target)? != geometry {
+                        if self.eval(&geometry_expression)? != geometry {
                             return Err(failure("target changed after hover"));
                         }
                         for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
@@ -1388,6 +1471,21 @@ mod tests {
     #[ignore = "requires explicit DECISION_BROWSER_TEST_HEADED=1 and a headed Chrome display"]
     fn headed_background_task_preserves_the_selected_tab_and_existing_targets() -> BrowserResult<()>
     {
+        check_headed_background_counter(enable_background_focus, false)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires explicit DECISION_BROWSER_TEST_HEADED=1 and a headed Chrome display"]
+    fn headed_background_task_fallback_preserves_the_selected_tab() -> BrowserResult<()> {
+        check_headed_background_counter(|_, _| Ok(false), true)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_headed_background_counter(
+        enable_focus: fn(&mut Cdp, &str) -> BrowserResult<bool>,
+        fallback: bool,
+    ) -> BrowserResult<()> {
         if std::env::var("DECISION_BROWSER_TEST_HEADED").as_deref() != Ok("1") {
             return Ok(());
         }
@@ -1470,13 +1568,15 @@ mod tests {
             before.sort();
             assert_eq!(before.len(), 2);
 
-            run_existing_endpoint_with_presentation(
+            run_existing_endpoint_with_focus(
                 &endpoint,
                 &format!("{}?control=native", fixture.url),
                 Duration::from_secs(20),
                 &|| Ok(()),
                 ExistingTabPresentation::Background,
+                enable_focus,
                 |page| {
+                    assert_eq!(page.background_focus_emulation_unavailable(), fallback);
                     let targets = target_inventory(&mut witness)?;
                     let new_targets: Vec<_> = targets
                         .iter()
@@ -1489,7 +1589,7 @@ mod tests {
                         None,
                     )?;
                     assert_eq!(window["windowId"], task_window["windowId"]);
-                    for _ in 0..3 {
+                    for step in 0..3 {
                         let snapshot = page.snapshot()?;
                         let button = snapshot["choices"]
                             .as_array()
@@ -1497,12 +1597,38 @@ mod tests {
                             .iter()
                             .find(|choice| choice["label"] == "Increase")
                             .ok_or_else(|| failure("native counter control missing"))?;
-                        page.act_guarded(
-                            "click",
-                            button["id"].as_str().unwrap(),
-                            None,
-                            &|| Ok(()),
-                        )?;
+                        let button_id = string_field(button, "id")?;
+                        if fallback && step == 0 {
+                            let task = witness.call(
+                                "Target.attachToTarget",
+                                json!({"targetId":new_targets[0],"flatten":true}),
+                                None,
+                            )?;
+                            let task_session = string_field(&task, "sessionId")?;
+                            let witness = std::cell::RefCell::new(&mut witness);
+                            let before_validation = std::cell::Cell::new(true);
+                            let error = page
+                                .act_guarded("click", &button_id, None, &|| {
+                                    if !before_validation.replace(false) {
+                                        witness.borrow_mut().evaluate(
+                                            "document.querySelector('#increment').textContent='Changed'",
+                                            &task_session,
+                                        )?;
+                                    }
+                                    Ok(())
+                                })
+                                .unwrap_err();
+                            assert_eq!(
+                                error.to_string(),
+                                "background activation target became stale or unsupported"
+                            );
+                            assert_eq!(fixture.oracle()?["counter"], 0);
+                            witness.borrow_mut().evaluate(
+                                "document.querySelector('#increment').textContent='Increase'",
+                                &task_session,
+                            )?;
+                        }
+                        page.act_guarded("click", &button_id, None, &|| Ok(()))?;
                         assert_eq!(witness.evaluate(observe, selected)?, initial_selected);
                         assert_eq!(witness.evaluate(observe, hidden)?, initial_hidden);
                     }
