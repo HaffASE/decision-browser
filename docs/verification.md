@@ -163,8 +163,8 @@ provider allowance.
 Use `--product-existing` with an explicitly selected disposable Chrome for the
 same counter in an existing context. Set `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT`
 to that browser's absolute `DevToolsActivePort` file first. Use
-`--product-public` for the harness's read-only public About navigation. Its
-page text can reach the selected live provider. Keep the observed outcomes and
+`--product-public` for the harness's read-only navigation to Google Products.
+The selected live provider may receive observed page text. Keep the observed outcomes and
 approval source with the [native host record](../tests/native/README.md).
 
 ### Headed Chrome acceptance

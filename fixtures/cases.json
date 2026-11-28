@@ -124,14 +124,14 @@
       "script": "\n<script>\nlet pending = false;\nasync function eventPost(name, payload) {\n  if (pending) return;\n  pending = true;\n  try {\n    const response = await fetch('event', {method:'POST', headers:{'Content-Type':'application/json'},\n      body:JSON.stringify({name:name, ...payload})});\n    const data = await response.json();\n    if (data.status) document.getElementById('status').textContent = data.status;\n  } finally { pending = false; }\n}\nfunction search(event) { event.preventDefault(); eventPost('search', {query:document.getElementById('query').value}); }\nfunction sortResults() { eventPost('sort', {order:document.getElementById('sort').value}); }\nfunction increment() { eventPost('increment', {}); }\n</script>\n"
     },
     {
-      "name": "public_about",
-      "start_url": "https://www.python.org/",
-      "goal": "Open the About page on Python.org.",
+      "name": "public_google_products",
+      "start_url": "https://about.google/",
+      "goal": "Click the Products link in the main navigation on the About Google homepage.",
       "values": {},
       "checks": [
         {
           "type": "url_equals",
-          "value": "https://www.python.org/about/"
+          "value": "https://about.google/products/"
         }
       ],
       "max_steps": 8,

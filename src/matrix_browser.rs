@@ -580,7 +580,7 @@ fn run_page_with_access<T>(
         cdp.call("Runtime.enable", json!({}), Some(&session))?;
         if !task_scope
             && !(parsed.scheme() == "http" && parsed.host_str() == Some("127.0.0.1")
-                || url == "https://www.python.org/")
+                || url == crate::matrix_fixtures::PUBLIC_START_URL)
         {
             return Err(failure("matrix URL is outside the fixture boundary"));
         }
@@ -1019,10 +1019,14 @@ impl MatrixPage {
             return Err(failure("navigation escaped matrix origin"));
         }
         if !self.task_scope
-            && self.origin == "https://www.python.org"
-            && !["/", "/about/"].contains(&parsed.path())
+            && self.origin == "https://about.google"
+            && ![
+                crate::matrix_fixtures::PUBLIC_START_URL,
+                crate::matrix_fixtures::PUBLIC_DESTINATION_URL,
+            ]
+            .contains(&url)
         {
-            return Err(failure("public navigation escaped About scope"));
+            return Err(failure("public navigation escaped Products scope"));
         }
         Ok(())
     }

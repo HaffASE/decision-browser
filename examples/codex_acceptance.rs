@@ -1,4 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
+use decision_browser_rust_cdp::matrix_fixtures::{
+    PUBLIC_DESTINATION_URL, PUBLIC_GOAL, PUBLIC_START_URL,
+};
 use serde_json::{Value, json};
 use std::error::Error;
 use std::fs::{self, File};
@@ -12,8 +15,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 type TestResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 const SERVER_NAME: &str = "rust_cdp_counter";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-const PUBLIC_START: &str = "https://www.python.org/";
-const PUBLIC_ABOUT: &str = "https://www.python.org/about/";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface {
@@ -240,7 +241,13 @@ fn validate_form(message: &Value, thread_id: &str, scope: Option<&FormScope>) ->
             proposal["destination_origin"] == scope.origin
                 && match proposal["operation"].as_str() {
                     Some("wait" | "scroll") => true,
-                    Some("click") if scope.public => proposal["destination_url"] == PUBLIC_ABOUT,
+                    Some("click") if scope.public => {
+                        proposal["destination_url"] == PUBLIC_DESTINATION_URL
+                            || (proposal["url"] == PUBLIC_START_URL
+                                && proposal["destination_url"] == PUBLIC_START_URL
+                                && proposal["description"]
+                                    == "Click \"Open the navigation drawer\"")
+                    }
                     Some("click") => proposal["description"] == "Click \"Increase\"",
                     _ => false,
                 }
@@ -451,7 +458,7 @@ fn product_task(
     };
     let start_url = fixture
         .as_ref()
-        .map_or(PUBLIC_START, |fixture| &fixture.url);
+        .map_or(PUBLIC_START_URL, |fixture| &fixture.url);
     app.form_scope = Some(FormScope {
         origin: reqwest::Url::parse(start_url)?
             .origin()
@@ -469,8 +476,8 @@ fn product_task(
             json!([{"kind":"text","target":"#status","expected":"Count: 3"}]),
         ),
         None => (
-            "Open the About page via the About link. Verify the final About page URL.",
-            json!([{"kind":"route","target":"","expected":PUBLIC_ABOUT}]),
+            PUBLIC_GOAL,
+            json!([{"kind":"route","target":"","expected":PUBLIC_DESTINATION_URL}]),
         ),
     };
     let request = json!({"goal":goal,"start_url":start_url,"mode":mode,"values":{},"checks":checks,
@@ -567,7 +574,7 @@ fn product_task(
     if fixture.is_some() {
         summary["counter"] = json!(3);
     } else {
-        summary["verifiedUrl"] = json!(PUBLIC_ABOUT);
+        summary["verifiedUrl"] = json!(PUBLIC_DESTINATION_URL);
     }
     write_json(&output.join("summary.json"), &summary)?;
     println!("{}", serde_json::to_string_pretty(&summary)?);
