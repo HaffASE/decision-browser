@@ -198,6 +198,7 @@ fn probe_browser(args: &[String]) -> Result<(), String> {
         _ => return Err("expected probe-browser [--existing]".to_owned()),
     };
     let started = std::time::Instant::now();
+    let phase = std::cell::Cell::new("browser_setup");
     let fixture = crate::matrix_fixtures::start("click").map_err(|_| "fixture_unavailable")?;
     let runner = if existing {
         run_existing_task_scenario
@@ -209,13 +210,16 @@ fn probe_browser(args: &[String]) -> Result<(), String> {
         Duration::from_secs(30),
         &|| Ok(()),
         |page: &mut MatrixPage| {
+            phase.set("observe");
             let state = page.snapshot()?;
             let target = state["choices"]
                 .as_array()
                 .and_then(|choices| choices.iter().find(|choice| choice["label"] == "Activate"))
                 .and_then(|choice| choice["id"].as_str())
                 .ok_or("fixture control unavailable")?;
+            phase.set("input");
             page.act("click", target, None)?;
+            phase.set("checks");
             let all_checks = fixture
                 .checks
                 .as_array()
@@ -225,13 +229,21 @@ fn probe_browser(args: &[String]) -> Result<(), String> {
                     return Err("fixture check failed".into());
                 }
             }
+            phase.set("effect");
             if !fixture.verify()? {
                 return Err("fixture effect unverified".into());
             }
+            phase.set("cleanup");
             Ok(())
         },
     )
-    .map_err(|_| "browser_probe_failed")?;
+    .map_err(|_| {
+        format!(
+            "browser_probe_failed phase={} elapsed_ms={}",
+            phase.get(),
+            started.elapsed().as_millis()
+        )
+    })?;
     println!(
         "{}",
         json!({"status":"verified","mode":if existing {"existing_chrome"} else {"isolated"},"elapsed_ms":started.elapsed().as_millis()})

@@ -5,8 +5,19 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-28
+
 - Open task-scoped work in an existing Chrome session in a background tab.
   Close the task tab at completion and keep the user's active tab in place.
+  Activate supported HTML controls when Chrome lacks focus emulation.
+- Observe relevant UI changes within short deadlines. Handle delayed
+  suggestions and keep a lost input response in the unknown outcome state.
+- Discover ARIA controls and editable fields, read viewport text, and
+  validate targets in open shadow roots and assigned slots.
+- Read scoped pages through the optional `extract` request and return
+  bounded text, links, or tables through the existing artifact channel.
+  Page extraction uses Chrome and requires no model provider.
+- Report the failing browser probe phase and elapsed time in CLI diagnostics.
 
 ## [0.2.3] - 2026-11-28
 

@@ -18,5 +18,34 @@ Unsafe pixels are withheld, and visual diagnostics report their own incomplete
 state. Access artifacts using the server's returned ID and range metadata.
 Inspect evidence before sharing it with another party.
 
+## Model-free page extraction
+
+The optional `start_task.request.extract` path reads one page into a bounded
+`page_extract` artifact without creating a model-provider session. The selected
+admission policy still applies. Supply an empty `values` object and leave
+`visual` false. Independent checks can verify the page; without checks, the
+artifact is `completed_unverified`, not proof that a broader goal succeeded.
+
+Extraction reads visible content from the main document's light DOM. It does
+not traverse frames or Shadow DOM, and excludes form controls and hidden,
+private-marked or non-visible content. Link URLs in the artifact have their
+query strings and fragments removed. These rules reduce exposure, but do not
+detect arbitrary personal or sensitive text in visible page content. Review
+the artifact before sharing it.
+
+The blocked-literal filter checks the requested goal and starting URL before
+navigation, then checks the raw captured data before URL sanitation and checks
+the encoded artifact again. If a blocked literal occurs in the raw page data,
+the complete artifact is withheld; extraction does not publish a partial
+artifact. This ordering can reject a value in a URL query even though query
+strings are removed from the exported URL.
+
+Extraction is constrained to GET and HEAD requests to the starting origin, and
+the captured document must remain at the requested URL. Redirects and later
+URL or document changes invalidate the capture. The page's initial GET and its
+same-origin requests can still cause server-side effects; "read-only" describes
+the browser interaction, not a guarantee about the site's server. Inspect the
+destination and resulting artifact as you would other page evidence.
+
 [Security](../SECURITY.md) · [Provider configuration](providers.md)
 · [Runner](../src/task_runner.rs)

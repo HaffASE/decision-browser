@@ -28,6 +28,32 @@ The Python-free check examines tracked runtime, build and packaging files for
 Python sources and active bootstrap commands. A packaged lifecycle check also
 starts the native executable with an empty executable search path.
 
+## Page extraction fixtures
+
+Run the contract and artifact-encoding checks without Chrome:
+
+```sh
+cargo test --locked --lib extraction_
+cargo test --locked --lib page_extraction::tests
+```
+
+The stdio integration fixtures exercise all four modes, provider independence,
+checks, storage limits, chunk hashes, privacy blocking, redirects, admission
+denial and cancellation. They use an installed sandboxed Chrome and loopback
+HTTP fixtures; they do not call a model API. Set `DECISION_BROWSER_CHROME` to
+the browser executable when it is not found in a standard location, then run:
+
+```sh
+DECISION_BROWSER_CHROME=/absolute/path/to/chrome \
+  cargo test --locked --test product_mcp extraction_ -- \
+  --include-ignored --test-threads=1
+```
+
+The `extraction_` filter selects the extraction cases in `tests/product_mcp.rs`.
+The tests report their terminal status and artifact IDs; inspect and retain the
+test output with the tested commit. This command is the local fixture path, not
+a claim that the current candidate has passed it.
+
 ## UI settlement A/B acceptance
 
 The isolated `ui_settle_ab` example measures the fixed-wait baseline against a
