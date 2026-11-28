@@ -451,6 +451,7 @@ fn run_existing_endpoint_with_access<T>(
     let before = target_inventory(&mut cdp)?;
     guard()?;
     let target = create_existing_target(&mut cdp, presentation, &before)?;
+    let mut retained_extraction_page = None;
     let result = (|| {
         let attached = cdp.call(
             "Target.attachToTarget",
@@ -482,29 +483,39 @@ fn run_existing_endpoint_with_access<T>(
             input_started: false,
             extraction_capture: None,
         };
-        guard()?;
-        let navigation = page.cdp.call_with_guard(
-            "Page.navigate",
-            json!({"url":url}),
-            Some(&page.session),
-            matches!(access, PageAccess::Extraction).then_some(guard),
-        )?;
-        if navigation.get("errorText").is_some() {
-            return Err(failure(if matches!(access, PageAccess::Extraction) {
-                "document_changed"
+        let result = (|| {
+            guard()?;
+            let navigation = page.cdp.call_with_guard(
+                "Page.navigate",
+                json!({"url":url}),
+                Some(&page.session),
+                matches!(access, PageAccess::Extraction).then_some(guard),
+            )?;
+            if navigation.get("errorText").is_some() {
+                return Err(failure(if matches!(access, PageAccess::Extraction) {
+                    "document_changed"
+                } else {
+                    "initial navigation failed"
+                }));
+            }
+            if matches!(access, PageAccess::Extraction) {
+                page.cdp.bind_extraction_navigation(&navigation)?;
+                page.ready_for_extraction(guard)?;
             } else {
-                "initial navigation failed"
-            }));
-        }
+                page.ready()?;
+            }
+            guard()?;
+            run(&mut page)
+        })();
         if matches!(access, PageAccess::Extraction) {
-            page.ready_for_extraction(guard)?;
-        } else {
-            page.ready()?;
+            // Detaching Fetch can release paused requests. Keep this session
+            // attached until the separate cleanup connection closes its tab.
+            retained_extraction_page = Some(page);
         }
-        guard()?;
-        run(&mut page)
+        result
     })();
     let cleanup = close_existing_target(endpoint, &target, &before);
+    drop(retained_extraction_page);
     match (result, cleanup) {
         (Ok(value), Ok(())) => Ok(value),
         (_, Err(_)) => Err(failure("cleanup_unknown")),
@@ -609,6 +620,7 @@ fn run_page_with_access<T>(
                 }));
             }
             if matches!(access, PageAccess::Extraction) {
+                page.cdp.bind_extraction_navigation(&navigation)?;
                 page.ready_for_extraction(guard)?;
             } else {
                 page.ready()?;
@@ -680,13 +692,19 @@ impl MatrixPage {
             )
             .map_err(Self::extraction_error)?;
         let frame = &tree["frameTree"]["frame"];
-        let expected = &self
+        let document = self
             .cdp
             .extraction
             .as_ref()
-            .ok_or_else(|| failure("document_changed"))?
-            .expected_url;
-        if frame["url"].as_str() != Some(expected.as_str()) {
+            .ok_or_else(|| failure("document_changed"))?;
+        let (initial_frame, initial_loader) = document
+            .navigation
+            .as_ref()
+            .ok_or_else(|| failure("document_changed"))?;
+        if Cdp::frame_document_url(frame).as_deref() != Some(document.expected_url.as_str())
+            || frame["id"].as_str() != Some(initial_frame.as_str())
+            || frame["loaderId"].as_str() != Some(initial_loader.as_str())
+        {
             return Err(failure("document_changed"));
         }
         let id = frame["id"]
@@ -2514,6 +2532,7 @@ mod tests {
         url: String,
         hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         posts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        reloads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
         worker: Option<std::thread::JoinHandle<()>>,
     }
@@ -2529,9 +2548,11 @@ mod tests {
             let url = format!("http://{}", listener.local_addr()?);
             let hits = Arc::new(AtomicUsize::new(0));
             let posts = Arc::new(AtomicUsize::new(0));
+            let reloads = Arc::new(AtomicUsize::new(0));
             let stop = Arc::new(AtomicBool::new(false));
             let counted = hits.clone();
             let posted = posts.clone();
+            let reloaded = reloads.clone();
             let stopped = stop.clone();
             let worker = thread::spawn(move || {
                 let mut streams = Vec::new();
@@ -2574,7 +2595,16 @@ mod tests {
                                     foreign.as_deref().unwrap()
                                 )
                             } else {
-                                let body = if request.starts_with("GET /extract ") {
+                                let body = if request.starts_with("GET /extract-rewrite ") {
+                                    "<!doctype html><main>Initial document</main><script>setTimeout(()=>{document.open();document.write('<main>Replacement document</main>');document.close()},0)</script>".to_owned()
+                                } else if request.starts_with("GET /extract-reload ") {
+                                    if reloaded.fetch_add(1, Ordering::AcqRel) == 0 {
+                                        "<!doctype html><script>location.reload()</script><main>Initial document</main>".to_owned()
+                                    } else {
+                                        "<!doctype html><main>Replacement document</main>"
+                                            .to_owned()
+                                    }
+                                } else if request.starts_with("GET /extract ") {
                                     "<!doctype html><title>Extraction</title><main><p>Visible Alpha</p></main><p id=network>Pending</p><form action='/form-post' method=post><input name=secret value=private-value><button>Submit</button></form><script>fetch('/forbidden-post',{method:'POST'}).then(()=>document.querySelector('#network').textContent='Sent').catch(()=>document.querySelector('#network').textContent='Blocked')</script>".to_owned()
                                 } else if request.starts_with("GET /streaming ") {
                                     "<!doctype html><p id=ready>ready</p><img src='/slow-image'><script>new EventSource('/events')</script>".to_owned()
@@ -2613,6 +2643,7 @@ mod tests {
                 url,
                 hits,
                 posts,
+                reloads,
                 stop,
                 worker: Some(worker),
             })
@@ -2625,6 +2656,89 @@ mod tests {
                 let _ = worker.join();
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn extraction_rejects_same_url_reload_before_the_first_capture() -> BrowserResult<()> {
+        use std::sync::atomic::Ordering;
+        let server = HttpProbe::start(None)?;
+        let captured = std::cell::Cell::new(false);
+        let result = run_extraction_scenario(
+            &format!("{}/extract-reload", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            None,
+            |page| {
+                page.capture_extraction("main", &|| Ok(()))?;
+                captured.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "document_changed");
+        assert!(!captured.get());
+        assert_eq!(
+            server.reloads.load(Ordering::Acquire),
+            1,
+            "reload reached the origin"
+        );
+
+        let server = HttpProbe::start(None)?;
+        let mut chrome = OwnedChrome::launch()?;
+        let result = (|| {
+            let endpoint = chrome.debugging_endpoint(Instant::now() + Duration::from_secs(15))?;
+            let result = run_existing_endpoint_with_access(
+                &endpoint,
+                &format!("{}/extract-reload", server.url),
+                Duration::from_secs(15),
+                &|| Ok(()),
+                (ExistingTabPresentation::Background, PageAccess::Extraction),
+                enable_background_focus,
+                |page| page.capture_extraction("main", &|| Ok(())),
+            );
+            assert_eq!(result.unwrap_err().to_string(), "document_changed");
+            assert_eq!(
+                server.reloads.load(Ordering::Acquire),
+                1,
+                "reload reached the origin"
+            );
+            Ok(())
+        })();
+        let cleanup = chrome.finish();
+        result.and(cleanup)
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn extraction_rejects_document_open_before_the_first_capture() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        let result = run_extraction_scenario(
+            &format!("{}/extract-rewrite", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            None,
+            |page| page.capture_extraction("main", &|| Ok(())),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "document_changed");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn extraction_preserves_the_full_fragment_for_scope_and_strips_it_from_export()
+    -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        let url = format!("{}/extract#part", server.url);
+        run_extraction_scenario(&url, Duration::from_secs(15), &|| Ok(()), None, |page| {
+            let raw = page.capture_extraction("main", &|| Ok(()))?;
+            assert_eq!(raw["url"], url);
+            assert_eq!(raw["data"]["text"], "Visible Alpha");
+            page.check_extraction_document(&|| Ok(()))?;
+            let bytes = crate::page_extraction::encode(&raw, "main", 10000)?;
+            let artifact: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(artifact["url"], format!("{}/extract", server.url));
+            Ok(())
+        })
     }
 
     #[test]

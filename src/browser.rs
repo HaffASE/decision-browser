@@ -306,9 +306,14 @@ struct Cdp {
 struct ExtractionDocument {
     session: String,
     expected_url: String,
+    network_url: String,
     main_frame: String,
     generation: u64,
-    url_changed: bool,
+    invalidated: bool,
+    initial_request: Option<String>,
+    navigation: Option<(String, String)>,
+    committed_loader: Option<String>,
+    loading_started: bool,
 }
 
 impl Cdp {
@@ -388,12 +393,19 @@ impl Cdp {
             .and_then(Value::as_str)
             .ok_or_else(|| failure("document_changed"))?
             .to_owned();
+        let mut network_url = url.clone();
+        network_url.set_fragment(None);
         self.extraction = Some(ExtractionDocument {
             session: session.to_owned(),
             expected_url: url.to_string(),
+            network_url: network_url.to_string(),
             main_frame,
             generation: 0,
-            url_changed: false,
+            invalidated: false,
+            initial_request: None,
+            navigation: None,
+            committed_loader: None,
+            loading_started: false,
         });
         self.restrict_requests(session, &url.origin().ascii_serialization(), Some(guard))
     }
@@ -403,10 +415,45 @@ impl Cdp {
             .extraction
             .as_ref()
             .ok_or_else(|| failure("document_changed"))?;
-        if document.url_changed {
+        if document.invalidated {
             return Err(failure("document_changed"));
         }
         Ok(document.generation)
+    }
+
+    fn frame_document_url(frame: &Value) -> Option<String> {
+        let mut url = reqwest::Url::parse(frame["url"].as_str()?).ok()?;
+        if let Some(fragment) = frame["urlFragment"].as_str() {
+            url.set_fragment(Some(fragment.strip_prefix('#')?));
+        }
+        Some(url.to_string())
+    }
+
+    fn bind_extraction_navigation(&mut self, navigation: &Value) -> BrowserResult<()> {
+        let document = self
+            .extraction
+            .as_mut()
+            .ok_or_else(|| failure("document_changed"))?;
+        let frame = navigation["frameId"]
+            .as_str()
+            .ok_or_else(|| failure("document_changed"))?;
+        let loader = navigation["loaderId"]
+            .as_str()
+            .filter(|loader| !loader.is_empty())
+            .ok_or_else(|| failure("document_changed"))?;
+        if document.invalidated
+            || frame != document.main_frame
+            || document.navigation.is_some()
+            || document.initial_request.is_none()
+            || document
+                .committed_loader
+                .as_deref()
+                .is_some_and(|committed| committed != loader)
+        {
+            return Err(failure("document_changed"));
+        }
+        document.navigation = Some((frame.to_owned(), loader.to_owned()));
+        Ok(())
     }
 
     fn restrict_requests(
@@ -499,19 +546,34 @@ impl Cdp {
             .as_str()
             .ok_or_else(|| failure("paused request URL missing"))?;
         let document_request = event["params"]["resourceType"] == "Document";
+        let document_response = event["params"].get("responseStatusCode").is_some()
+            || event["params"].get("responseErrorReason").is_some();
+        let mut extraction_request_allowed = true;
         if let Some(document) = self.extraction.as_mut()
             && document_request
-            && url != document.expected_url
         {
-            document.url_changed = true;
+            let same_request = document.initial_request.as_deref() == Some(request_id);
+            extraction_request_allowed = event["params"]["frameId"] == document.main_frame
+                && url == document.network_url
+                && if document_response {
+                    same_request
+                } else {
+                    document.initial_request.is_none()
+                };
+            if extraction_request_allowed && !document_response {
+                document.initial_request = Some(request_id.to_owned());
+            }
+            if !extraction_request_allowed {
+                document.invalidated = true;
+            }
         }
-        let read_only_allowed = self.extraction.as_ref().is_none_or(|document| {
-            matches!(
+        let read_only_allowed = self.extraction.is_none()
+            || matches!(
                 event["params"]["request"]["method"].as_str(),
                 Some("GET" | "HEAD")
-            ) && (!document_request || url == document.expected_url)
-        });
-        let allow = read_only_allowed
+            );
+        let allow = extraction_request_allowed
+            && read_only_allowed
             && reqwest::Url::parse(url).ok().is_some_and(|url| {
                 matches!(url.scheme(), "http" | "https")
                     && url.username().is_empty()
@@ -598,19 +660,40 @@ impl Cdp {
                 event["method"].as_str(),
                 Some("Page.navigatedWithinDocument" | "Page.frameStartedLoading")
             ) && event["params"]["frameId"] == document.main_frame;
-            if main_navigation || main_update {
+            let document_opened =
+                event["method"] == "Page.documentOpened" && frame["id"] == document.main_frame;
+            if main_navigation || main_update || document_opened {
                 document.generation += 1;
-                if main_navigation {
-                    if let Some(id) = frame["id"].as_str() {
-                        document.main_frame = id.to_owned();
+                if document_opened {
+                    document.invalidated = true;
+                } else if main_navigation {
+                    let loader = frame["loaderId"]
+                        .as_str()
+                        .filter(|loader| !loader.is_empty());
+                    if frame["id"] != document.main_frame
+                        || loader.is_none()
+                        || document.committed_loader.is_some()
+                        || Self::frame_document_url(frame).as_deref()
+                            != Some(document.expected_url.as_str())
+                        || document
+                            .navigation
+                            .as_ref()
+                            .is_some_and(|(_, initial)| Some(initial.as_str()) != loader)
+                    {
+                        document.invalidated = true;
                     }
-                    if frame["url"].as_str() != Some(document.expected_url.as_str()) {
-                        document.url_changed = true;
+                    if document.committed_loader.is_none() {
+                        document.committed_loader = loader.map(str::to_owned);
                     }
+                } else if event["method"] == "Page.frameStartedLoading" {
+                    if document.loading_started || document.committed_loader.is_some() {
+                        document.invalidated = true;
+                    }
+                    document.loading_started = true;
                 } else if let Some(url) = event["params"]["url"].as_str()
                     && url != document.expected_url
                 {
-                    document.url_changed = true;
+                    document.invalidated = true;
                 }
             }
         }
@@ -1373,9 +1456,14 @@ mod cdp_probe_tests {
         cdp.extraction = Some(ExtractionDocument {
             session: "owned".to_owned(),
             expected_url: "https://example.test/read".to_owned(),
+            network_url: "https://example.test/read".to_owned(),
             main_frame: "main".to_owned(),
             generation: 0,
-            url_changed: false,
+            invalidated: false,
+            initial_request: Some("document".to_owned()),
+            navigation: None,
+            committed_loader: None,
+            loading_started: false,
         });
         for (id, method, url, kind) in [
             ("get", "GET", "https://example.test/asset", "Script"),
@@ -1398,7 +1486,7 @@ mod cdp_probe_tests {
         }
         cdp.handle_paused_request(
             &json!({"sessionId":"owned","params":{
-                "requestId":"document","resourceType":"Document","responseStatusCode":200,
+                "requestId":"document","frameId":"main","resourceType":"Document","responseStatusCode":200,
                 "responseHeaders":[{"name":"Content-Security-Policy","value":"script-src 'none'"}],
                 "request":{"url":"https://example.test/read","method":"GET"}
             }}),
@@ -1448,9 +1536,14 @@ mod cdp_probe_tests {
         cdp.extraction = Some(ExtractionDocument {
             session: "owned".to_owned(),
             expected_url: "https://example.test/read".to_owned(),
+            network_url: "https://example.test/read".to_owned(),
             main_frame: "main".to_owned(),
             generation: 0,
-            url_changed: false,
+            invalidated: false,
+            initial_request: None,
+            navigation: None,
+            committed_loader: None,
+            loading_started: false,
         });
         cdp.process_network_event(&json!({"sessionId":"foreign","method":"Page.frameStartedLoading","params":{"frameId":"main"}}), None)?;
         assert_eq!(cdp.extraction_generation()?, 0);
