@@ -124,7 +124,9 @@ registration.
 The task creates and owns an acknowledged tab in that session. Existing account
 cookies are shared. The task's exact-origin scope can prevent cross-origin
 navigation, form submissions and externally hosted resources. The server closes
-its task tab after execution and leaves existing tabs open.
+its task tab after execution and leaves existing tabs open. The 0.3.0 source
+candidate creates the task tab in the background and keeps the active tab
+selected. [Headed Chrome verification](verification.md#headed-chrome-acceptance)
 
 ## Historical distributions
 

@@ -42,6 +42,9 @@ The version 1 artifact has the fields `version`, `kind`, `mode`, `url`,
 | `links` | Visible links with an `href` attribute | `{"links":[{"text":"…","href":"https://…"}]}` |
 | `tables` | Visible top-level tables, rows and source cells | `{"tables":[{"rows":[{"cells":[{"text":"…","header":false,"row_span":1,"col_span":1}]}]}]}` |
 
+Relative links, including an empty `href`, resolve against the validated
+document URL.
+
 Extraction reads the main document's light DOM. It does not traverse frames or
 Shadow DOM. A truncated artifact names its limits in `truncation_reasons`;
 text ends at a Unicode boundary, while links and tables retain only complete

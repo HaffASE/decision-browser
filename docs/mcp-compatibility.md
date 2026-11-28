@@ -18,7 +18,8 @@ unsupported-grant result.
 ## Optional model-free extraction
 
 Page extraction uses the existing `start_task` request and `read_artifact`
-response. It does not add an MCP tool or change the other five tool schemas.
+response. It adds no MCP tool: it extends the `start_task` input and
+`capabilities` output schemas; the other four tool schemas stay unchanged.
 `request.extract` is optional; when present, it must be an object containing a
 required `mode` (`main`, `text`, `links` or `tables`) and optional integer
 `max_bytes`. The object is closed to unknown fields. The default limit is

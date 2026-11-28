@@ -41,8 +41,9 @@ artifact. This ordering can reject a value in a URL query even though query
 strings are removed from the exported URL.
 
 Extraction is constrained to GET and HEAD requests to the starting origin, and
-the captured document must remain at the requested URL. Redirects and later
-URL or document changes invalidate the capture. The page's initial GET and its
+the capture stays bound to the first requested document. A redirect, reload
+or document replacement invalidates it. The full starting URL, including a
+fragment when supplied, stays within the scope and privacy checks. The page's initial GET and its
 same-origin requests can still cause server-side effects; "read-only" describes
 the browser interaction, not a guarantee about the site's server. Inspect the
 destination and resulting artifact as you would other page evidence.
