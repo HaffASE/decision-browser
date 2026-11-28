@@ -4,6 +4,7 @@
   const MAX_TEXT = 18000;
   const MAX_NAME = 4000;
   const MAX_TEXT_PROBES = 4096;
+  const MAX_DEPTH = 128;
   const STOP_SCAN = Symbol('snapshot limit');
   const STOP_TEXT = Symbol('text limit');
   const controlSelector = 'a[href],button,input,textarea,select,[role],[contenteditable]';
@@ -13,6 +14,7 @@
     || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[\w-]+)(?:\s|$)/i.test(element.autocomplete || element.getAttribute('autocomplete') || '');
   let scanned = 0;
   let oversized = false;
+  let depthTruncated = false;
   let snapshotActive = true;
   const visit = () => {
     if (snapshotActive && ++scanned > MAX_NODES) {
@@ -20,11 +22,38 @@
       throw STOP_SCAN;
     }
   };
+  const parentInView = node => node.assignedSlot || node.parentNode
+    || (node instanceof ShadowRoot && node.mode === 'open' ? node.host : null);
+  const lineage = element => {
+    const chain = [];
+    const seen = new Set();
+    for (let node = element; node && node !== document; node = parentInView(node)) {
+      if (seen.has(node) || chain.length >= 128) return null;
+      seen.add(node);
+      if (node instanceof ShadowRoot && node.mode !== 'open') return null;
+      chain.push([node, node.parentNode, node.assignedSlot || null,
+        node instanceof ShadowRoot ? node.host : null]);
+    }
+    return chain.length && parentInView(chain.at(-1)[0]) === document ? chain : null;
+  };
+  const sameLineage = (left, right) => left && right && left.length === right.length
+    && left.every((entry, index) => entry.every((node, field) => node === right[index][field]));
   const publicElement = element => {
     if (!element?.isConnected || element.ownerDocument !== document) return false;
-    let depth = 0;
-    for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
-      if (++depth > 128 || privateControl(ancestor) || ancestor.hidden || ancestor.inert
+    const pending = [element];
+    const seen = new Set();
+    while (pending.length) {
+      const ancestor = pending.pop();
+      if (!ancestor || seen.has(ancestor)) continue;
+      if (seen.size >= MAX_DEPTH) { depthTruncated = true; return false; }
+      seen.add(ancestor);
+      if (ancestor instanceof ShadowRoot) {
+        if (ancestor.mode !== 'open') return false;
+        pending.push(ancestor.host);
+        continue;
+      }
+      if (!(ancestor instanceof Element)) continue;
+      if (privateControl(ancestor) || ancestor.hidden || ancestor.inert
         || ancestor.getAttribute('aria-hidden') === 'true'
         || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(ancestor.tagName)) return false;
       const style = getComputedStyle(ancestor);
@@ -33,29 +62,51 @@
         const summary = Array.from(ancestor.children).find(child => child.tagName === 'SUMMARY');
         if (!summary?.contains(element)) return false;
       }
+      pending.push(ancestor.parentNode, ancestor.assignedSlot);
     }
     return true;
   };
-  const readableText = (root, maximum = MAX_NAME + 1, excludeControls = false, requireRendered = true) => {
-    if (!publicElement(root)) return '';
-    const parts = [];
-    let length = 0;
-    let nodes = 0;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        if (++nodes > 512) throw STOP_TEXT;
+  function* descendants(root, maximum = MAX_NODES, rejectControls = false, skipValues = false) {
+    const seen = new Set([root]);
+    let count = 0;
+    function* walk(parent, depth) {
+      if (depth > MAX_DEPTH) {
+        depthTruncated = true;
+        return;
+      }
+      let source = parent;
+      let assigned;
+      if (parent instanceof Element) {
+        if (parent.localName === 'slot') assigned = parent.assignedNodes();
+        if (parent.shadowRoot?.mode === 'open') source = parent.shadowRoot;
+      }
+      const children = assigned?.length ? assigned : source.childNodes;
+      for (let index = 0; index < children.length; index++) {
+        const node = children[index];
+        if (seen.has(node)) continue;
+        seen.add(node);
+        if (++count > maximum) throw STOP_TEXT;
         visit();
         if (node.nodeType === Node.ELEMENT_NODE) {
-          if (!publicElement(node) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName)
-            || excludeControls && node !== root && node.matches(controlSelector)) return NodeFilter.FILTER_REJECT;
-          return NodeFilter.FILTER_SKIP;
-        }
-        return publicElement(node.parentElement) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+          if (!publicElement(node) || skipValues && ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName)
+            || rejectControls && node !== root
+            && node.matches(controlSelector)) continue;
+        } else if (node.nodeType === Node.TEXT_NODE) {
+          if (!publicElement(node.parentElement || node.parentNode.host)) continue;
+        } else continue;
+        yield node;
+        if (node.nodeType === Node.ELEMENT_NODE) yield* walk(node, depth + 1);
       }
-    });
-    let node;
+    }
+    yield* walk(root, 0);
+  }
+  const readableText = (root, maximum = MAX_NAME + 1, excludeControls = false, requireRendered = true) => {
+    if (!publicElement(root) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(root.tagName)) return '';
+    const parts = [];
+    let length = 0;
     try {
-      while ((node = walker.nextNode())) {
+      for (const node of descendants(root, 512, excludeControls, true)) {
+        if (node.nodeType !== Node.TEXT_NODE) continue;
         const text = node.data.slice(0, maximum - length);
         if (!text.trim()) continue;
         const range = document.createRange();
@@ -99,7 +150,7 @@
   };
   const role = element => (element.getAttribute('role') || '').slice(0, 256).trim().split(/\s+/).find(value => roles.has(value)) || '';
   const editable = element => element.hasAttribute('contenteditable') && element.isContentEditable
-    && !element.parentElement?.isContentEditable && element.getAttribute('aria-readonly') !== 'true';
+    && !parentInView(element)?.isContentEditable && element.getAttribute('aria-readonly') !== 'true';
   const current = element => editable(element) ? readableText(element)
     : element.type === 'checkbox' || element.type === 'radio' ? String(element.checked) : element.value;
   const effect = element => {
@@ -139,34 +190,76 @@
       ])
     };
   };
+  const targets = new Map();
+  const descriptorByElement = new WeakMap();
+  const validTarget = descriptor => descriptor?.document === document
+    && descriptor.element.isConnected && publicElement(descriptor.element)
+    && sameLineage(descriptor.chain, lineage(descriptor.element));
+  const target = id => {
+    const descriptor = targets.get(id);
+    return validTarget(descriptor) ? descriptor.element : null;
+  };
+  const hitTarget = (element, x, y) => {
+    let hit = document.elementFromPoint(x, y);
+    const roots = new Set();
+    while (hit?.shadowRoot?.mode === 'open') {
+      if (roots.has(hit.shadowRoot) || roots.size >= MAX_DEPTH) return false;
+      roots.add(hit.shadowRoot);
+      const nested = hit.shadowRoot.elementFromPoint(x, y);
+      if (!nested || nested === hit) break;
+      hit = nested;
+    }
+    const seen = new Set();
+    for (let node = hit; node && seen.size < MAX_DEPTH; node = parentInView(node)) {
+      if (node === element) return true;
+      if (seen.has(node)) return false;
+      seen.add(node);
+      if (node instanceof Element && (node.matches('a[href],button,input,textarea,select')
+        || role(node) || editable(node))) return false;
+    }
+    return false;
+  };
+  const hasFocus = element => {
+    const descriptor = descriptorByElement.get(element);
+    if (!element || descriptor && !validTarget(descriptor)) return false;
+    let active = document.activeElement;
+    const seen = new Set();
+    while (active?.shadowRoot?.mode === 'open' && active.shadowRoot.activeElement) {
+      if (seen.has(active) || seen.size >= MAX_DEPTH) return false;
+      seen.add(active);
+      active = active.shadowRoot.activeElement;
+    }
+    return active === element;
+  };
   const geometry = element => {
-    if (!publicElement(element) || element.disabled || element.matches(':disabled')
-      || element.closest('[aria-disabled="true"]')) return null;
+    const descriptor = descriptorByElement.get(element);
+    if (!publicElement(element) || descriptor && !validTarget(descriptor)
+      || element.disabled || element.matches(':disabled')) return null;
+    const ancestors = new Set();
+    for (let ancestor = element; ancestor; ancestor = parentInView(ancestor)) {
+      if (ancestors.has(ancestor) || ancestors.size >= MAX_DEPTH) return null;
+      ancestors.add(ancestor);
+      if (ancestor instanceof Element && ancestor.getAttribute('aria-disabled') === 'true') return null;
+    }
     const bounds = element.getBoundingClientRect();
     const x = bounds.x + bounds.width / 2;
     const y = bounds.y + bounds.height / 2;
     if (bounds.width <= 0 || bounds.height <= 0 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
-    const hit = document.elementFromPoint(x, y);
-    if (hit !== element && !element.contains(hit)) return null;
+    if (!hitTarget(element, x, y)) return null;
     return {x, y, label: label(element), value: editable(element) ? current(element) : element.value, current: current(element),
       tag: element.tagName, type: element.type || '', effect: effect(element), editable: editable(element), role: role(element)};
   };
   globalThis.__matrixControlGeometry = geometry;
-  globalThis.__matrixNodes ??= new Map();
+  globalThis.__matrixTarget = target;
+  globalThis.__matrixHasFocus = hasFocus;
+  delete globalThis.__matrixNodes;
   globalThis.__matrixIds ??= new WeakMap();
   globalThis.__matrixNextId ??= 0;
   const choices = [];
   let snapshotSize = 0;
-  const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT, {
-    acceptNode(element) {
-      visit();
-      if (!publicElement(element)) return NodeFilter.FILTER_REJECT;
-      return element.matches(controlSelector) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
-    }
-  });
-  let element;
   try {
-    while ((element = walker.nextNode())) {
+    for (const element of descendants(document.documentElement)) {
+      if (!(element instanceof Element) || !element.matches(controlSelector)) continue;
       if (oversized) break;
       const isEditable = editable(element);
       const native = element.matches('a[href],button,input,textarea,select');
@@ -175,7 +268,11 @@
       if (!state) continue;
       let id = globalThis.__matrixIds.get(element);
       if (!id) { id = `e${++globalThis.__matrixNextId}`; globalThis.__matrixIds.set(element, id); }
-      globalThis.__matrixNodes.set(id, element);
+      const chain = lineage(element);
+      if (!chain) continue;
+      const descriptor = {element, document, chain};
+      targets.set(id, descriptor);
+      descriptorByElement.set(element, descriptor);
       const nativeEditable = ((element.tagName === 'INPUT' && !['button', 'submit', 'checkbox', 'radio', 'range', 'file'].includes(element.type))
         || element.tagName === 'TEXTAREA') && !element.readOnly;
       const operation = element.tagName === 'SELECT' ? 'select' : nativeEditable || isEditable ? 'fill' : 'click';
@@ -203,7 +300,8 @@
       choices.push(choice);
     }
   } catch (error) {
-    if (error !== STOP_SCAN) throw error;
+    if (error !== STOP_SCAN && error !== STOP_TEXT) throw error;
+    oversized = true;
   }
   let textTruncated = false;
   let textProbes = 0;
@@ -233,19 +331,9 @@
     viewportText(node, start, middle, parts);
     viewportText(node, middle, end, parts);
   };
-  const texts = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      visit();
-      if (node.nodeType === Node.ELEMENT_NODE) {
-        return publicElement(node) && !['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName)
-          ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_REJECT;
-      }
-      return publicElement(node.parentElement) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-    }
-  });
-  let textNode;
   try {
-    while ((textNode = texts.nextNode())) {
+    for (const textNode of descendants(document.body || document.documentElement, MAX_NODES, false, true)) {
+      if (textNode.nodeType !== Node.TEXT_NODE) continue;
       if (oversized || textLength >= MAX_TEXT || textProbes >= MAX_TEXT_PROBES) { textTruncated = true; break; }
       if (textNode.length > 262144) { textTruncated = true; continue; }
       if (!textNode.data.trim()) continue;
@@ -255,11 +343,11 @@
       textLength++;
     }
   } catch (error) {
-    if (error !== STOP_SCAN) throw error;
+    if (error !== STOP_SCAN && error !== STOP_TEXT) throw error;
     textTruncated = true;
   }
   snapshotActive = false;
   return {url: location.href, text: textParts.map(clean).filter(Boolean).join('\n').slice(0, MAX_TEXT),
-    textTruncated, choices, oversized,
+    textTruncated, depthTruncated, choices, oversized,
     scroll: {up: scrollY > 0, down: scrollY + innerHeight < document.documentElement.scrollHeight}};
 })()
