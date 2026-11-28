@@ -1506,6 +1506,9 @@ mod tests {
                         assert_eq!(witness.evaluate(observe, selected)?, initial_selected);
                         assert_eq!(witness.evaluate(observe, hidden)?, initial_hidden);
                     }
+                    // Each native submit loads a new document. Bind the checks
+                    // to its snapshot, as the task runner does on its next turn.
+                    page.snapshot()?;
                     assert!(page.read_public_checks(&[json!({
                         "kind":"text","target":"#status","expected":"Count: 3"
                     })])?);
