@@ -3,14 +3,19 @@
 Decision Browser is a Rust stdio MCP server for Codex and Claude Code. Give your
 agent a URL, a goal, field values and final checks. The server observes browser
 controls, selects bounded actions through the configured model, rechecks each
-target through CDP and returns a verifiable result.
+target through CDP and returns a verifiable result. Scoped page extraction can
+return text, links or tables without a model provider.
 
 [Download v0.2.3](https://github.com/HaffASE/decision-browser/releases/tag/v0.2.3) ·
 [Installation](docs/installation.md) · [MCP tools](#mcp-tools) ·
-[Providers](docs/providers.md) · [Verification](docs/verification.md) ·
+[Providers](docs/providers.md) · [Benchmarks](#benchmarks) ·
+[Verification](docs/verification.md) ·
 [Release procedure](docs/releasing.md)
 
 ## Quick start
+
+The commands below install published versions. The 0.3.0 features and
+verification results described on this branch apply to the source candidate.
 
 Release archives are available for macOS arm64 and Linux x86-64. Check the
 archive against the release's `SHA256SUMS`, then extract it. Keep Chrome or
@@ -81,27 +86,43 @@ verify the selected field value. Provide known form text in `values`.
 
 `isolated` mode creates a fresh browser context. `existing_chrome` uses an
 acknowledged task tab in a selected Chrome debugging session and shares that
-session's account access. For ordinary tasks without forms, start the server in
-`task_scope` and set `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT` to the chosen
-Chrome session's `DevToolsActivePort` file. The task runs in a background tab
-and closes that tab at the end. Task navigation and requests follow the agreed
+session's account access. To admit ordinary actions without a Decision Browser
+form, start the server in `task_scope` and set
+`DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT` to the chosen Chrome session's
+`DevToolsActivePort` file. In the 0.3.0 candidate the tab opens in the
+background, the active tab stays selected, and cleanup closes the task tab.
+Task navigation and requests follow the agreed
 origin, which can block cross-origin resources and transitions. Check
 `capabilities` before selecting a mode. [Browser control](docs/browser-control-stage-one.md)
+
+Ordinary actions in the source candidate wait briefly for relevant UI changes,
+including delayed autocomplete suggestions. The observer recognizes ARIA
+controls, editable fields, viewport text, and controls in open shadow roots.
+Same-origin iframe actions remain disabled.
 
 The runner enforces the request's step, provider-call, byte and elapsed-time
 limits. Browser inputs operate on observed controls. Functional verification
 uses the requested page checks. Visual diagnostics are reported separately.
 
+### Read a page
+
+Set `request.extract.mode` in `start_task` to `main`, `text`, `links`, or
+`tables`. Use empty `values` and `visual: false`. The optional
+`request.extract.max_bytes` defaults to 64,000 bytes and caps the UTF-8 JSON
+artifact at up to 1,000,000 bytes. The task reads one HTTP(S) page through
+Chrome under the existing admission and privacy rules. When the task completes,
+read the `page_extract` artifact and verify its hash. [Extraction contract](docs/mcp-tool-metadata.md#optional-page-extraction)
+
 ## MCP tools
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `capabilities` | None | Modes, actions, provider prerequisites and admission policy |
-| `start_task` | `request` | Starts one retained asynchronous task and returns its run ID |
+| `capabilities` | None | Browser modes, actions, admission, provider prerequisites and extraction limits |
+| `start_task` | `request`, including optional `request.extract` | Starts one retained browser task and returns its run ID |
 | `get_task` | `run_id?` | Polls a run or recovers the single retained run after a lost start response |
 | `present_admission` | `run_id`, `proposal_id`, `digest` | Asks the client to show the pending scope form |
 | `cancel_task` | `run_id` | Revokes admission and requests cancellation |
-| `read_artifact` | `run_id`, `artifact_id`, optional channel and range | Reads bounded evidence by server ID |
+| `read_artifact` | `run_id`, `artifact_id`, optional `channel`, `offset` and `limit` | Reads bounded task evidence or page extraction by server ID |
 
 Start once and poll `queued`, `awaiting_human_admission` and `running` results.
 When a pending proposal exists, pass its exact identifiers to `present_admission`
@@ -128,14 +149,14 @@ Choose a provider with `decision-browser configure <provider>`. Credentials and 
 settings belong in operator configuration. The MCP task arguments contain the
 browser goal and values.
 
-| Provider | Route | Credential |
-| --- | --- | --- |
-| `openai` | OpenAI Decisions | `OPENAI_API_KEY` |
-| `typesafe` / `jev` | TypeSafe System One | `TYPESAFE_API_KEY` |
-| `openrouter` | OpenRouter Decisions | `OPENROUTER_API_KEY` |
-| `opencode` | OpenCode Console System One | `OPENCODE_API_KEY` |
-| `gemini` | Gemini Decision through OpenCode Console | `OPENCODE_API_KEY` |
-| `local` / `nimble` | Loopback System One service | Optional operator configuration |
+| Provider | Route | Credential | Model in the 0.3.0 matrix |
+| --- | --- | --- | --- |
+| `openai` | OpenAI Decisions | `OPENAI_API_KEY` | `gpt-6-luna` |
+| `typesafe` / `jev` | TypeSafe System One | `TYPESAFE_API_KEY` | `jev-1.14.0` via `jev-latest` |
+| `openrouter` | OpenRouter Decisions | `OPENROUTER_API_KEY` | — |
+| `opencode` | OpenCode Console System One | `OPENCODE_API_KEY` | — |
+| `gemini` | Gemini Decision through OpenCode Console | `OPENCODE_API_KEY` | `gemini-decision-1` |
+| `local` / `nimble` | Loopback System One service | Optional operator configuration | — |
 
 On macOS, supported routes can load named Keychain credentials. Saved profiles
 use private files outside projects. `capabilities` reports configuration
@@ -153,7 +174,7 @@ and model. [Provider configuration](docs/providers.md)
 | `doctor --json` | Inspect local prerequisites |
 | `upgrade codex\|claude\|both` / `uninstall codex\|claude\|both` | Update or remove owned project registrations |
 | `install-status` / `recover-install` | Inspect interrupted installation and recovery |
-| `probe-browser [--existing]` | Verify CDP against an owned local fixture |
+| `probe-browser [--existing]` | Verify CDP against an owned local fixture and report phase and elapsed time if it fails |
 
 Use `--project /absolute/path/project` for installation commands. Edited client
 settings or managed skills stop conflicting changes. The recovery preview
@@ -178,117 +199,56 @@ Geometry diagnostics can report `incomplete` and do not establish visual success
 
 ## Native validation
 
-The original Rust cutover was exercised through Codex App Server with an optimized
-native executable on macOS arm64. The recorded times include `start_task`, the host's
-programmatic form responses, the browser actions and the artifact read.
-
-| Browser check | Decision route | Elapsed |
-| --- | --- | ---: |
-| Isolated counter with three verified clicks | Jev | 6.120 s |
-| Isolated counter with three verified clicks | OpenAI Decision Luna | 6.260 s |
-| Isolated counter with three verified clicks | Gemini Decision | 8.206 s |
-| Counter in an existing disposable Chrome | Jev | 4.520 s |
-| Public HTTPS About navigation | Jev | 3.855 s |
-
-The existing browser retained its original tab. The public navigation verified
-the exact destination. [Codex cutover evidence](fixtures/native-codex-cutover-2026-11-28.json)
-
-The standalone browser matrix and its live timing reports retain failed
-attempts and targeted reruns. [Browser scenarios](docs/browser-scenarios.md)
-
+Codex App Server exercised a local counter in visible Chrome with focus
+emulation unavailable. All three clicks completed in 3.735 s with zero
+Decision Browser forms. The originally selected tab stayed active and only
+the task tab closed. A separate Codex App Server run read the expected page
+content, verified the artifact SHA-256 and made zero model calls.
+[Background-tab verification](docs/verification.md#headed-chrome-acceptance) ·
+[Extraction verification](docs/verification.md#page-extraction-fixtures) ·
+[Codex acceptance results](docs/benchmarks/2026-11-28-live-0.3.0/codex-acceptance.json) ·
+[Original Rust cutover evidence](fixtures/native-codex-cutover-2026-11-28.json)
 
 ## Benchmarks
 
-### Browser tests: 17 November 2026
+### Live browser matrix for 0.3.0
 
-The baseline snapshot ran all 21 published cases three times on each route:
-189 real browser attempts, including every failed attempt. Twenty cases use
-synthetic fixtures; `public_about` follows Python.org's public About link.
+**63/63 first attempts passed** across three live APIs. Each model ran all
+21 scenarios in sandboxed Chrome 158 on macOS arm64. Twenty used local
+fixtures. The public scenario verified the About page URL on Python.org.
 
-| Agent and route | Confirmed | Physical API calls | Reported input tokens | Reported output tokens |
-| --- | ---: | ---: | ---: | ---: |
-| Decision Browser · TypeSafe Jev `jev-1.14.0` | 13/63 | 530 | 1,810,309 | 161,088 |
-| Decision Browser · OpenAI Decisions `gpt-6-luna` | 52/63 | 293 | 738,574 + unknown | 0 + unknown |
-| Standalone Terra · `gpt-6.1-terra`, medium | 57/63 | 384 | 390,682 | 9,744 |
+| Route | Model | First attempt | Best verified | Median elapsed | p95 elapsed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| TypeSafe Jev | `jev-1.14.0` | 21/21 | 21/21 | 2.670 s | 5.711 s |
+| OpenAI Decision Luna | `gpt-6-luna` | 21/21 | 21/21 | 2.724 s | 6.270 s |
+| Gemini Decision | `gemini-decision-1` | 21/21 | 21/21 | 3.609 s | 8.905 s |
 
-One Decisions call returned HTTP 503 and its usage was not captured. Its token
-consumption is unknown and excluded from the reported partial totals. No attempt was retried.
-Jev used TypeSafe directly, with `jev-latest` resolving to `jev-1.14.0`.
-Confirmation requires native completion, independent page and event checks,
-cleanup, and complete reported input/output usage. All sessions were isolated;
-Core used development `task_scope` admission.
+A pass requires the independent page checks, the fixture event checks where
+applicable, and confirmed browser cleanup. Elapsed time includes the browser
+lifecycle and provider calls. The final build needed zero targeted reruns.
+The report preserves the earlier failed attempts and explains the fixes.
+[Live qualification report and results](docs/benchmarks/2026-11-28-live-0.3.0/report.md)
 
-[All case results, errors, token details and source snapshots](docs/benchmarks/2026-11-17-browser-matrix/report.md)
-· [189 audited attempts (CSV)](docs/benchmarks/2026-11-17-browser-matrix/audited-runs.csv)
-· [Audit and reporting correction](docs/benchmarks/2026-11-17-browser-matrix/audit.json).
+![All 16 short scenarios passed on the first attempt for each model.](docs/benchmarks/2026-11-28-live-0.3.0/short.svg)
 
-#### Failure rerun
+![All five long workflows passed on the first attempt for each model.](docs/benchmarks/2026-11-28-live-0.3.0/long.svg)
 
-The updated snapshot reran each of the 67 unconfirmed attempts once with the
-same goals and limits. The last column combines the retained baseline successes
-with confirmations from the rerun.
+### UI settlement speed
 
-| Agent and route | Baseline confirmed | Confirmed in rerun | Retained + recovered |
-| --- | ---: | ---: | ---: |
-| Decision Browser · TypeSafe Jev `jev-1.14.0` | 13/63 | 9/50 | 22/63 |
-| Decision Browser · OpenAI Decisions `gpt-6-luna` | 52/63 | 7/11 | 59/63 |
-| Standalone Terra · `gpt-6.1-terra`, medium | 57/63 | 6/6 | 63/63 |
+A separate paired comparison measured the UI-settlement change with real
+Chrome on Ubuntu 22.04 and macOS 15. Five controlled fixtures ran ten times
+per build on each OS. All 200 samples passed their independent page checks
+and exact server-event checks. The table uses browser-only median latency.
 
-[Per-case results, timings, token usage and remaining errors](docs/benchmarks/2026-11-17-browser-remediation/report.md)
-· [Rerun attempt CSV](docs/benchmarks/2026-11-17-browser-remediation/audited-runs.csv).
+| Scenario | Ubuntu 22.04 improvement | macOS 15 improvement |
+| --- | ---: | ---: |
+| Delayed autocomplete | 21.7% | 21.0% |
+| Delayed menu | 27.6% | 30.4% |
 
-#### OpenCode Console
-
-Two fresh series ran all 21 cases with three repetitions per model on the
-paid Console System One API. The direct TypeSafe series above used Jev 1.14.0,
-while Console used Jev 1.13.
-
-| Model | Confirmed | Median attempt | Input tokens | Output tokens |
-| --- | ---: | ---: | ---: | ---: |
-| Jev 1.13 | 58/63 | 4.12 s | 1,370,208 | 110,282 |
-| Gemini Decision 1 | 63/63 | 5.04 s | 1,217,843 | 0 |
-
-[Console results by case, token usage and failures](docs/benchmarks/2026-11-17-opencode-console-matrix/report.md)
-· [All 126 attempts (CSV)](docs/benchmarks/2026-11-17-opencode-console-matrix/audited-runs.csv).
-
-### Archived measurements
-
-The static charts below keep every model visible at once. Longer workflows and
-short tasks have separate figures and cost denominators. Completion comes first;
-a fast early stop is not a successful task.
-
-**These measurements predate this release candidate.** They use the former name
-**Decision Browser Core** and retain their original revisions, models, failures,
-budgets and scoring rules. Their source commits are not part of the new
-clean-history repository. These are newly drawn charts of archived data, not new
-measurements of this tree.
-
-### Long workflows: 5 tasks, 3 repetitions
-
-![Historical long workflows: confirmed attempts out of 15, median process time and estimated cost for all seven agent/model configurations.](docs/assets/readme-long-workflows.svg)
-
-[Method, per-task outcomes and source revisions](docs/benchmarks/2026-11-03-long-suite/report.md).
-Core's 30 attempts were rerun; the other 75 are from the earlier series. The
-series ran at different times. The chart uses the latest recorded Core results.
-
-### Short tasks: 16 tasks, 3 repetitions
-
-![Historical short tasks: confirmed attempts out of 48, median process time and estimated cost for all seven agent/model configurations.](docs/assets/readme-short-tasks.svg)
-
-| Source report | What it covers |
-| --- | --- |
-| [GPT-6 Luna libraries](docs/benchmarks/2026-11-03-decision-browser-article-cost.md) | Library comparison and the context-cost follow-up. |
-| [Standalone Terra](docs/benchmarks/2026-11-03-terra-medium/report.md) | The separate Terra comparison and its scoring. |
-| [Core with Jev](docs/benchmarks/2026-11-03-main-providers/report.md) | Decision Browser Core provider outcomes, timings and estimated costs. |
-| [Other Jev libraries](docs/benchmarks/2026-11-03-browser-providers/report.md) | The jev-ra and jev-ultrafast provider comparison. |
-
-Each configuration's median includes unsuccessful attempts and early stops.
-Time includes process/browser startup and cleanup. Costs are estimates for scored
-calls, not full experiment spending. The short-suite configurations come from
-separate benchmark series. No result here guarantees general-site reliability.
-The original [animated comparison](docs/assets/browser-four-agents.gif) remains
-available as a historical artifact; the README does not autoplay it.
-
+[Paired timings, p95 and raw samples](docs/benchmarks/2026-11-28-ui-settlement/report.md) ·
+[Earlier browser matrix](docs/benchmarks/2026-11-17-browser-matrix/report.md) ·
+[Earlier failure reruns](docs/benchmarks/2026-11-17-browser-remediation/report.md) ·
+[Earlier OpenCode Console series](docs/benchmarks/2026-11-17-opencode-console-matrix/report.md)
 
 ## Development
 

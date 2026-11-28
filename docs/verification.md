@@ -33,7 +33,7 @@ starts the native executable with an empty executable search path.
 Run the contract and artifact-encoding checks without Chrome:
 
 ```sh
-cargo test --locked --lib extraction_
+cargo test --locked --lib tool_contracts::tests::extraction
 cargo test --locked --lib page_extraction::tests
 ```
 
@@ -50,9 +50,9 @@ DECISION_BROWSER_CHROME=/absolute/path/to/chrome \
 ```
 
 The `extraction_` filter selects the extraction cases in `tests/product_mcp.rs`.
-The tests report their terminal status and artifact IDs; inspect and retain the
-test output with the tested commit. This command is the local fixture path, not
-a claim that the current candidate has passed it.
+The tests assert terminal status and artifact IDs; retain the test output with
+the tested commit. This command is the local fixture path, not a claim that the
+current candidate has passed it.
 
 ## UI settlement A/B acceptance
 

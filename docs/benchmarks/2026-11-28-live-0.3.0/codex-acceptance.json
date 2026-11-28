@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "background_counter": {
+    "host": "Codex App Server",
+    "browser": "Chrome/158.0.8127.89",
+    "commit": "aad5546880df30df61e2b6061d16c35150fab859",
+    "candidateSha256": "1e8a9e7722e3fc5e6fdae5bb385b1eabd1875865d14644f1171154bb806e781b",
+    "headed": true,
+    "focusEmulation": "intercepted and rejected as unsupported before it reaches Chrome",
+    "provider": "local deterministic Decision API fixture",
+    "counter": {
+      "terminal": "verified",
+      "elapsedMs": 3735,
+      "forms": 0,
+      "calls": 3,
+      "value": 3,
+      "events": [
+        "increment",
+        "increment",
+        "increment"
+      ],
+      "witnessSamples": 85,
+      "sameWindow": true,
+      "originalTabsBefore": 2,
+      "originalTabsAfter": 2,
+      "unchangedTabInventory": true,
+      "taskTabClosed": true,
+      "browserStillRunning": true
+    },
+    "focusDependentPage": {
+      "terminal": "failed",
+      "reason": "execution_failed",
+      "elapsedMs": 3217,
+      "effects": 0,
+      "forms": 0,
+      "taskTabClosed": true
+    }
+  },
+  "page_extraction": {
+    "sourceCommit": "8ecf2844744edc34b6ec22c756fd367f2e48c3bb",
+    "binarySha256": "959692885fa144c297de50f08463c11b239cd4d3cbc33cfae2164ad96578829a",
+    "host": "Codex App Server",
+    "status": "verified",
+    "terminal": "verified",
+    "functional": "verified",
+    "onlyServer": "decision_browser",
+    "discoveredTools": 6,
+    "providerReady": false,
+    "forms": 0,
+    "fixturePosts": 0,
+    "modelApiCalls": 0,
+    "steps": 0,
+    "artifactSha256": "7b708bf16cc63cac444d00298fecc77961eb80951cfb8e97533c7d9181d75541",
+    "expectedMainTextMatched": true,
+    "artifactDigestMatched": true,
+    "mcpCalls": [
+      "capabilities",
+      "start_task",
+      "get_task",
+      "read_artifact"
+    ]
+  }
+}

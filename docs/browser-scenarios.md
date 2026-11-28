@@ -67,6 +67,15 @@ operating systems. See [the A/B build and verification procedure](verification.m
 
 ## Recorded results
 
+### 0.3.0 qualification
+
+Jev 1.14.0, OpenAI Decision Luna and Gemini Decision 1 each confirmed all 21
+cases on the first attempt of the same 0.3.0 build. The report records
+per-case outcomes, durations, call counts and earlier failed attempts.
+[Live 0.3.0 qualification](benchmarks/2026-11-28-live-0.3.0/report.md)
+
+### Rust cutover
+
 The Rust cutover run attempted all 63 cells on macOS arm64 with Chrome for
 Testing 151.0.7922.34. The three routes ran concurrently. Medians cover every
 first attempt, including browser cleanup and API failures.
