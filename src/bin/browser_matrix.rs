@@ -79,6 +79,16 @@ fn string(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
 }
 
+fn selected_option(control: &Value) -> Option<&str> {
+    let current = control["current"].as_str()?;
+    control["options"]
+        .as_array()?
+        .iter()
+        .find(|option| option["value"] == current)?
+        .get("label")?
+        .as_str()
+}
+
 fn possible_actions(page: &Value, values: &Value) -> Result<Vec<Action>> {
     let snapshot = page["choices"]
         .as_array()
@@ -107,6 +117,7 @@ fn possible_actions(page: &Value, values: &Value) -> Result<Vec<Action>> {
                 }
             }
             "select" => {
+                let selected = selected_option(target).unwrap_or(&current);
                 for option in target["options"].as_array().into_iter().flatten() {
                     let value = string(option, "value");
                     if value.is_empty() || value == current || option["disabled"] == true {
@@ -116,7 +127,7 @@ fn possible_actions(page: &Value, values: &Value) -> Result<Vec<Action>> {
                     actions.push(Action {
                         operation: op.clone(),
                         target: id.clone(),
-                        caption: format!("Set {label:?} to {text:?}"),
+                        caption: format!("Set {label:?} to {text:?}; selected {selected:?}"),
                         value: Some(value),
                     });
                 }
@@ -227,10 +238,23 @@ fn run_case(provider: Provider, name: &str) -> Value {
                         .filter(|old| **old != excerpt)
                         .take(6)
                         .collect::<Vec<_>>();
+                    let selections = snapshot["choices"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|choice| choice["operation"] == "select")
+                        .filter_map(|choice| {
+                            Some(json!({
+                                "label": choice["label"],
+                                "selected": selected_option(choice)?
+                            }))
+                        })
+                        .collect::<Vec<_>>();
                     let state = json!({
                         "page_text": text, "earlier_page_observations": previous,
+                        "current_selections": selections,
                         "provided_values": fixture.values, "actions_already_taken": stats.actions,
-                        "instruction": "Use visible controls and prior observations to move towards the goal. Choose a visible action before waiting unless the page is still changing. Avoid repeating an action without changed evidence."
+                        "instruction": "Use visible controls and prior observations to move towards the goal. Preserve selections that already meet the goal. Choose a visible action before waiting unless the page is still changing. Avoid repeating an action without changed evidence."
                     });
                     if history.last() != Some(&excerpt) {
                         history.push(excerpt);
@@ -344,6 +368,21 @@ mod tests {
             caption: value.to_owned(),
             value: Some(value.to_owned()),
         }
+    }
+
+    #[test]
+    fn select_actions_expose_the_actual_current_selection_label() {
+        let snapshot = json!({"choices":[{
+            "id":"e1","label":"Departure platform","operation":"select","current":"4",
+            "options":[{"value":"2","label":"Platform 2"},{"value":"4","label":"Platform 4"}]
+        }]});
+        let actions = possible_actions(&snapshot, &json!({})).unwrap();
+        assert_eq!(selected_option(&snapshot["choices"][0]), Some("Platform 4"));
+        assert_eq!(actions[0].value.as_deref(), Some("2"));
+        assert_eq!(
+            actions[0].caption,
+            "Set \"Departure platform\" to \"Platform 2\"; selected \"Platform 4\""
+        );
     }
 
     #[test]
