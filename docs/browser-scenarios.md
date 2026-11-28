@@ -26,6 +26,45 @@ For the background-tab scenario, use the native control at
 three increment events. The browser witness records which tab stays selected
 and which tab closes. [Headed Chrome acceptance](verification.md#headed-chrome-acceptance)
 
+## UI settlement A/B
+
+The separate `ui_settle_ab` runner compares the pinned fixed-wait baseline
+`76ae8a4d6da8b65c06a300ff598a91a335efe9a8` with a clean candidate build on
+the same Chrome executable. It uses deterministic loopback pages, fixed
+actions, fresh browser processes and profiles, and zero provider calls. The
+default run uses ten alternating baseline/candidate pairs per case and a
+150 ms fixture delay on Ubuntu 22.04 and macOS 15. Every sample is retained.
+There are no automatic input retries.
+
+| Case | Exact server event sequence | Final page check |
+| --- | --- | --- |
+| `counter` | Three `increment` events | `#status` is `Count: 3` |
+| `autocomplete` | `selected`, query `orbital` | `#status` is `Selected: Orbital mechanics` |
+| `delayed_menu` | `open`, then section `science` | `#status` is `Science headlines` |
+| `loading_overlay` | `load`, then `confirm` | `#status` is `Result confirmed` |
+| `background_stream` | Three `increment` events while SSE and DOM updates continue | `#status` is `Count: 3` |
+
+For ordinary actions, semantic UI settling waits at most 50 ms for relevant
+DOM or geometry changes. Filling a control inside a `role="combobox"` can wait
+up to 200 ms for its referenced suggestion list to open, change or close. Both
+windows can end early when the probe finds a relevant state change or document
+change, and each stays within the task deadline. When a window expires, the
+runner resumes ordinary observation and checks actionability again before
+another input.
+
+The explicit `wait` action retains its separate bounded 300 ms wait and
+cancellation and deadline checks. It does not use the 50 ms or 200 ms semantic
+window.
+
+Qualification requires at least ten complete pairs on each operating system.
+Every baseline and candidate sample must pass both its page check and exact
+server-event oracle. Candidate browser-only median must be at most 90% of
+baseline for `autocomplete` and `delayed_menu`. Candidate end-to-end median
+must be no more than 105% of baseline for each of the five cases. The comparison
+publishes p95 diagnostics, but p95 does not decide pass or fail. These
+thresholds do not establish a speed claim until the comparison passes on both
+operating systems. See [the A/B build and verification procedure](verification.md#ui-settlement-ab-acceptance).
+
 ## Recorded results
 
 The Rust cutover run attempted all 63 cells on macOS arm64 with Chrome for

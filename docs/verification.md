@@ -28,6 +28,77 @@ The Python-free check examines tracked runtime, build and packaging files for
 Python sources and active bootstrap commands. A packaged lifecycle check also
 starts the native executable with an empty executable search path.
 
+## UI settlement A/B acceptance
+
+The isolated `ui_settle_ab` example measures the fixed-wait baseline against a
+candidate on the same Chrome executable. Use Rust 1.100.0, locked dependencies
+and two clean checkouts. The pinned baseline is
+`76ae8a4d6da8b65c06a300ff598a91a335efe9a8`. Set `CANDIDATE_REF` to the full
+commit SHA under review, and `DECISION_BROWSER_CHROME` to the same absolute
+Chrome or Chromium executable for both builds.
+
+These commands build each executable with its source revision embedded, then
+run ten alternating pairs per fixture with the default 150 ms fixture delay.
+Choose a new absolute path for `output_dir`. Both commit objects must be
+available in the local repository.
+
+```sh
+set -euo pipefail
+
+repo=$(git rev-parse --show-toplevel)
+candidate_ref=${CANDIDATE_REF:?set CANDIDATE_REF to the full candidate commit SHA}
+chrome=${DECISION_BROWSER_CHROME:?set DECISION_BROWSER_CHROME to an absolute executable}
+baseline_ref=76ae8a4d6da8b65c06a300ff598a91a335efe9a8
+work_dir=$(mktemp -d)
+output_dir=/absolute/path/new-ui-settle-runs
+test ! -e "$output_dir"
+
+git -C "$repo" worktree add --detach "$work_dir/baseline" "$baseline_ref"
+git -C "$repo" worktree add --detach "$work_dir/candidate" "$candidate_ref"
+
+for variant in baseline candidate; do
+  checkout="$work_dir/$variant"
+  revision=$(git -C "$checkout" rev-parse HEAD)
+  test -z "$(git -C "$checkout" status --porcelain)"
+  (
+    cd "$checkout"
+    DECISION_BROWSER_SOURCE_REVISION="$revision" \
+      DECISION_BROWSER_SOURCE_DIRTY=false \
+      CARGO_TARGET_DIR="$work_dir/$variant-target" \
+      cargo build --locked --release --example ui_settle_ab
+  )
+done
+
+DECISION_BROWSER_CHROME="$chrome" \
+  "$work_dir/candidate-target/release/examples/ui_settle_ab" compare \
+  "$work_dir/baseline-target/release/examples/ui_settle_ab" \
+  "$work_dir/candidate-target/release/examples/ui_settle_ab" \
+  "$output_dir" 10 150
+```
+
+The comparison writes `report.json`, every raw sample and each sample's stderr
+log. The report records source revisions, executable SHA-256 values, OS,
+architecture, Chrome version, fixture delay and sampling order. Keep failed
+samples. The runner does not retry a dispatched mutation. A lost CDP reply
+remains an unknown input outcome and fails the sample's exact-oracle check.
+
+The fixtures and exact event sequences are listed in
+[browser scenarios](browser-scenarios.md#ui-settlement-ab). Each sample also
+checks the final page text independently. A comparison passes only when every
+sample verifies, there are at least ten pairs per fixture on each OS, candidate
+median end-to-end time is at most 1.05 times the baseline for every fixture,
+and candidate browser-only median time is at most 0.90 times the baseline for
+both `autocomplete` and `delayed_menu`. P95 values are diagnostic and do not
+affect qualification.
+
+The `workflow_dispatch` inputs select the baseline SHA, candidate ref, pair
+count and fixture delay. Defaults are the pinned baseline, ten pairs and
+150 ms. CI runs the comparison on Ubuntu 22.04 and macOS 15. These thresholds
+are acceptance criteria, not a measured speed improvement. A speed claim
+requires passing results from both operating systems. This deterministic
+loopback run makes zero provider calls and remains separate from the 21-case
+live-model matrix.
+
 ## Native archive lifecycle
 
 Choose a fresh output directory outside the checkout.
