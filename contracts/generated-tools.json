@@ -1,7 +1,7 @@
 [
   {
     "name": "start_task",
-    "description": "Start one asynchronous browser task that can interact with external pages.\n\nCall once for a new task, after checking capabilities and agreeing the scope\nwith the user. This launches real work; it is not a preview or an approval.\nReturns result (including run_id) and pending_proposal, initially often null\nwith reason preparing_admission. Poll get_task; when awaiting_human_admission\nwith a pending proposal, use present_admission with its exact identifiers.\nIf the start response is lost, call get_task without run_id to recover the\nsingle retained run. Never retry start_task automatically: a retry can start\nnew work after retention expires. busy means a run is still retained.\nTool errors use isError=true and {\"error\": code}; inspect them before acting.\n",
+    "description": "Start one asynchronous browser task that can interact with external pages.\n\nCall once for a new task, after checking capabilities and agreeing the scope\nwith the user. This launches real work; it is not a preview or an approval.\nReturns result (including run_id) and pending_proposal, initially often null\nwith reason preparing_admission. Poll get_task; when awaiting_human_admission\nwith a pending proposal, use present_admission with its exact identifiers.\nIf the start response is lost, call get_task without run_id to recover the\nsingle retained run. Never retry start_task automatically: a retry can start\nnew work after retention expires. busy means a run is still retained.\nTool errors use isError=true and {\"error\": code}; inspect them before acting.\n\nOptional extract reads one exact HTTP(S) page without a model call or input.\nChoose main, text, links or tables with an optional byte budget. Empty values\nand visual=false are required. Existing admission, privacy and independent\nchecks still apply; read the resulting page_extract artifact through read_artifact.\n",
     "inputSchema": {
       "properties": {
         "request": {
@@ -203,6 +203,10 @@
               "description": "Request visual diagnostics at the selected viewports; separate from functional verification.",
               "title": "Visual",
               "type": "boolean"
+            },
+            "extract": {
+              "$ref": "#/$defs/ExtractRequest",
+              "description": "Read one page into a bounded version 1 page_extract artifact without model calls. Requires empty values and visual=false."
             }
           },
           "required": [
@@ -239,6 +243,77 @@
             "height"
           ],
           "title": "Viewport",
+          "type": "object"
+        },
+        "ExtractRequest": {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": [
+                "main",
+                "text",
+                "links",
+                "tables"
+              ],
+              "title": "Extraction Mode",
+              "type": "string",
+              "description": "main selects the first visible main, article or body; text, links and tables read the main document light DOM."
+            },
+            "max_bytes": {
+              "default": 64000,
+              "minimum": 146,
+              "maximum": 1000000,
+              "title": "Maximum Artifact Bytes",
+              "type": "integer",
+              "description": "Maximum UTF-8 bytes in the complete page_extract JSON, also bounded by remaining task storage. Structural minima are main 146, text 150, links 152 and tables 154; actual URL/title can require more."
+            }
+          },
+          "required": [
+            "mode"
+          ],
+          "anyOf": [
+            {
+              "properties": {
+                "mode": {
+                  "const": "main"
+                },
+                "max_bytes": {
+                  "minimum": 146
+                }
+              }
+            },
+            {
+              "properties": {
+                "mode": {
+                  "const": "text"
+                },
+                "max_bytes": {
+                  "minimum": 150
+                }
+              }
+            },
+            {
+              "properties": {
+                "mode": {
+                  "const": "links"
+                },
+                "max_bytes": {
+                  "minimum": 152
+                }
+              }
+            },
+            {
+              "properties": {
+                "mode": {
+                  "const": "tables"
+                },
+                "max_bytes": {
+                  "minimum": 154
+                }
+              }
+            }
+          ],
+          "title": "ExtractRequest",
           "type": "object"
         }
       },
@@ -1344,7 +1419,7 @@
   },
   {
     "name": "capabilities",
-    "description": "Inspect local prerequisites and supported operations before starting a task.\n\nTakes no arguments. Returns browser modes, operations, admission classes/mode,\nartifact chunk limits/channels and selected-provider configuration status.\nprovider_ready and PREREQUISITES_PRESENT describe configuration only: no API,\nbrowser, entitlement or human approval is tested. production_ready remains\nfalse and live/native evidence remains NOT_RUN. A configured provider does\nnot guarantee successful execution; resolve BLOCKED prerequisites before use.\nNo credentials are returned and this call does not grant admission.\n",
+    "description": "Inspect local prerequisites and supported operations before starting a task.\n\nTakes no arguments. Returns browser modes, operations, admission classes/mode,\nartifact chunk limits/channels and selected-provider configuration status.\nprovider_ready and PREREQUISITES_PRESENT describe configuration only: no API,\nbrowser, entitlement or human approval is tested. production_ready remains\nfalse and live/native evidence remains NOT_RUN. A configured provider does\nnot guarantee successful execution; resolve BLOCKED prerequisites before use.\nNo credentials are returned and this call does not grant admission.\n\nextract advertises deterministic single-page extraction independently of\nmodel-provider readiness. It lists the artifact version, modes and byte limits.\n",
     "inputSchema": {
       "properties": {},
       "type": "object",
@@ -1463,6 +1538,9 @@
         "form_candidate_unverified": {
           "title": "Form Candidate Unverified",
           "type": "boolean"
+        },
+        "extract": {
+          "$ref": "#/$defs/ExtractionCapabilities"
         }
       },
       "required": [
@@ -1484,7 +1562,8 @@
         "production_ready",
         "admission_mode",
         "human_grant_channel",
-        "form_candidate_unverified"
+        "form_candidate_unverified",
+        "extract"
       ],
       "type": "object",
       "$defs": {
@@ -1517,6 +1596,45 @@
             "channels"
           ],
           "title": "ArtifactReadCapabilities",
+          "type": "object"
+        },
+        "ExtractionCapabilities": {
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "modes": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "main",
+                  "text",
+                  "links",
+                  "tables"
+                ]
+              }
+            },
+            "default_max_bytes": {
+              "const": 64000,
+              "type": "integer"
+            },
+            "max_bytes": {
+              "const": 1000000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "version",
+            "modes",
+            "default_max_bytes",
+            "max_bytes"
+          ],
+          "title": "ExtractionCapabilities",
           "type": "object"
         }
       },

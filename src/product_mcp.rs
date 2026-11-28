@@ -3,7 +3,7 @@ use crate::{
     browser::{ExistingTabPresentation, explicit_existing_chrome_available},
     provider::Provider,
     sha256_hex as sha,
-    task_runner::{self, RunControl, TaskOutcome},
+    task_runner::{self, RunControl, TaskExecution, TaskOutcome},
     tool_contracts,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -116,6 +116,16 @@ struct Artifact {
     bytes: Vec<u8>,
     media: String,
 }
+
+fn artifact_contains_blocked(bytes: &[u8], blocked: &[String]) -> bool {
+    blocked.iter().any(|literal| {
+        !literal.is_empty()
+            && bytes
+                .windows(literal.len())
+                .any(|window| window == literal.as_bytes())
+    })
+}
+
 struct Run {
     id: String,
     result: Value,
@@ -126,6 +136,7 @@ struct Run {
     artifacts: BTreeMap<String, Artifact>,
     blocked: Vec<String>,
     max_stored: usize,
+    extraction: bool,
     admission_denial: Option<&'static str>,
     admitted_origin: Option<String>,
     admitted_operations: Vec<String>,
@@ -261,6 +272,11 @@ impl Server {
             &["isolated", "existing_chrome"][..]
         };
         let mut facts = json!({"modes":modes,"ops":["scroll","wait","navigate","click","fill","select","enter","submit"],"classes":["fixture_mapped","observe_driver","ordinary_admitted","ordinary_task_scoped","ordinary_beta_admitted","consequential","unresolved","owned_loopback_document"],"artifact_read":{"format":"decision-browser-artifact-range-v1","max_chunk_bytes":RANGE,"default_channel":"legacy","channels":["legacy","structured","resource"]},"deferred_consequences":true,"native_human":"NOT_RUN","live_ac10":"NOT_RUN","both_modes":"NOT_RUN","production_ready":false,"admission_mode":self.mode,"human_grant_channel":if self.mode=="standard_form"{json!("standard_mcp_form")}else{Value::Null},"form_candidate_unverified":self.mode=="standard_form"});
+        facts["extract"] = json!({
+            "version":1,"modes":["main","text","links","tables"],
+            "default_max_bytes":tool_contracts::EXTRACT_DEFAULT_MAX_BYTES,
+            "max_bytes":tool_contracts::EXTRACT_MAX_BYTES
+        });
         let status = crate::provider::production_provider_status();
         if let Some(status) = status.as_object() {
             for (key, value) in status {
@@ -284,8 +300,11 @@ impl Server {
         if self.run.is_some() {
             return domain("busy");
         }
-        let Some(provider) = self.provider else {
-            return domain("provider_unavailable");
+        let extraction = request.get("extract").is_some();
+        let execution = match (extraction, self.provider) {
+            (true, _) => TaskExecution::Extract,
+            (false, Some(provider)) => TaskExecution::Model(provider),
+            (false, None) => return domain("provider_unavailable"),
         };
         let id = new_id("run");
         let gate = Arc::new(Gate {
@@ -319,7 +338,7 @@ impl Server {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 task_runner::execute_with_existing_tab(
                     &request,
-                    provider,
+                    execution,
                     worker_gate.as_ref(),
                     presentation,
                 )
@@ -341,6 +360,7 @@ impl Server {
             artifacts: BTreeMap::new(),
             blocked,
             max_stored,
+            extraction,
             admission_denial: None,
             admitted_origin: None,
             admitted_operations: Vec::new(),
@@ -599,16 +619,47 @@ impl Server {
                     "failed"
                 });
         }
+        if run.extraction
+            && matches!(
+                run.result["terminal"].as_str(),
+                Some("verified" | "completed_unverified")
+            )
+        {
+            let rejection = if run.gate.cancelled() {
+                Some(("cancelled", "cancelled"))
+            } else if Instant::now() >= run.gate.deadline {
+                Some(("limit_exceeded", "budget_limit"))
+            } else {
+                match outcome.artifacts.as_slice() {
+                    [(_, bytes)] if bytes.len() > run.max_stored => {
+                        Some(("limit_exceeded", "storage_limit"))
+                    }
+                    [(_, bytes)] if artifact_contains_blocked(bytes, &run.blocked) => {
+                        Some(("blocked", "privacy_blocked"))
+                    }
+                    [(media, _)] if media == "application/json" => None,
+                    _ => Some(("failed", "execution_failed")),
+                }
+            };
+            if let Some((terminal, reason)) = rejection {
+                run.result["terminal"] = json!(terminal);
+                run.result["reason"] = json!(reason);
+                run.result["functional"] = json!("failed");
+                run.result["last_url"] = Value::Null;
+                run.result["evidence"] = json!([]);
+            }
+        }
         let mut stored = 0;
-        for (media, bytes) in outcome.artifacts {
+        let publish = !run.extraction
+            || matches!(
+                run.result["terminal"].as_str(),
+                Some("verified" | "completed_unverified")
+            );
+        for (media, bytes) in outcome.artifacts.into_iter().filter(|_| publish) {
             if bytes.len() > run.max_stored.saturating_sub(stored) {
                 continue;
             }
-            if run.blocked.iter().any(|literal| {
-                bytes
-                    .windows(literal.len())
-                    .any(|window| window == literal.as_bytes())
-            }) {
+            if artifact_contains_blocked(&bytes, &run.blocked) {
                 continue;
             }
             stored += bytes.len();
@@ -785,11 +836,62 @@ mod tests {
             artifacts: BTreeMap::new(),
             blocked: Vec::new(),
             max_stored: 10485760,
+            extraction: false,
             admission_denial: None,
             admitted_origin: None,
             admitted_operations: Vec::new(),
         });
     }
+
+    #[test]
+    fn extraction_publication_is_atomic_at_completion() {
+        for (condition, terminal, reason, published) in [
+            ("success", "verified", None, true),
+            ("cancel", "cancelled", Some("cancelled"), false),
+            ("deadline", "limit_exceeded", Some("budget_limit"), false),
+            ("budget", "limit_exceeded", Some("storage_limit"), false),
+            ("private", "blocked", Some("privacy_blocked"), false),
+            ("cleanup", "outcome_unknown", Some("cleanup_unknown"), false),
+        ] {
+            let mut server = server();
+            retained(&mut server);
+            let run = server.run.as_mut().unwrap();
+            run.extraction = true;
+            match condition {
+                "cancel" => run.gate.cancel(),
+                "deadline" => Arc::get_mut(&mut run.gate).unwrap().deadline = Instant::now(),
+                "budget" => run.max_stored = 1,
+                "private" => run.blocked.push("canary".to_owned()),
+                _ => {}
+            }
+            server.finished(TaskOutcome {
+                terminal: if condition == "cleanup" {
+                    "outcome_unknown"
+                } else {
+                    "verified"
+                }
+                .to_owned(),
+                functional: "verified".to_owned(),
+                visual_diagnostic: "not_requested".to_owned(),
+                reason: (condition == "cleanup").then(|| "cleanup_unknown".to_owned()),
+                last_url: None,
+                usage: json!({"calls":0,"steps":0,"stored_bytes":0}),
+                timings: json!({}),
+                evidence: Vec::new(),
+                artifacts: vec![("application/json".to_owned(), b"\"canary\"".to_vec())],
+            });
+            let run = server.run.as_ref().unwrap();
+            assert_eq!(run.result["terminal"], terminal, "{condition}");
+            assert_eq!(run.result["reason"], json!(reason), "{condition}");
+            assert_eq!(run.artifacts.len(), usize::from(published), "{condition}");
+            assert_eq!(
+                run.result["usage"]["stored_bytes"],
+                if published { 8 } else { 0 },
+                "{condition}"
+            );
+        }
+    }
+
     #[test]
     fn task_scope_refuses_input_without_emitting_a_form() {
         let mut server = server();
@@ -1300,6 +1402,7 @@ mod admission_finalization_tests {
             artifacts: BTreeMap::new(),
             blocked: Vec::new(),
             max_stored: 1024,
+            extraction: false,
             admission_denial: Some("admission_declined"),
             admitted_origin: None,
             admitted_operations: Vec::new(),
