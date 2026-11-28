@@ -751,8 +751,25 @@ impl MatrixPage {
     fn geometry_expression(&self, element: &str) -> BrowserResult<String> {
         let expected_url = serde_json::to_string(&self.observed_url)?;
         Ok(format!(
-            "(() => {{if(location.href!=={expected_url})return null; const e={element}; if(!e||!e.isConnected||e.disabled||globalThis.__matrixPrivateControl(e))return null; const r=e.getBoundingClientRect(); const x=r.x+r.width/2,y=r.y+r.height/2; const h=document.elementFromPoint(x,y); if(r.width<=0||r.height<=0||x<0||y<0||x>=innerWidth||y>=innerHeight||!(h===e||e.contains(h)))return null; return {{x,y,label:globalThis.__matrixLabel(e),value:e.value,current:e.type==='checkbox'||e.type==='radio'?String(e.checked):e.value,tag:e.tagName,type:e.type||'',effect:globalThis.__matrixEffect(e)}}; }})()"
+            "(location.href === {expected_url} ? globalThis.__matrixControlGeometry({element}) : null)"
         ))
+    }
+
+    fn check_editable_focus(
+        &mut self,
+        element: &str,
+        geometry_expression: &str,
+        approved: &Value,
+    ) -> BrowserResult<()> {
+        let current = self.eval(&format!(
+            "(document.activeElement === {element} ? {geometry_expression} : null)"
+        ))?;
+        if current != *approved {
+            return Err(failure(
+                "editable focus or target changed before text input",
+            ));
+        }
+        Ok(())
     }
 
     fn activate_background_control(
@@ -944,6 +961,8 @@ impl MatrixPage {
                     || choice["label"] != geometry["label"]
                     || choice["tag"] != geometry["tag"]
                     || choice["inputType"] != geometry["type"]
+                    || choice["role"] != geometry["role"]
+                    || choice["editable"] != geometry["editable"]
                     || choice["effect"] != geometry["effect"]
                     || choice
                         .get("current")
@@ -971,10 +990,15 @@ impl MatrixPage {
                 }
                 match operation {
                     "fill" => {
-                        if geometry["tag"] != "INPUT" && geometry["tag"] != "TEXTAREA" {
+                        let editable = geometry["editable"] == true;
+                        if !editable && geometry["tag"] != "INPUT" && geometry["tag"] != "TEXTAREA"
+                        {
                             return Err(failure("fill target is not editable"));
                         }
                         self.focus(target, guard)?;
+                        if editable {
+                            self.check_editable_focus(&element, &geometry_expression, &geometry)?;
+                        }
                         guard()?;
                         self.cdp.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":"a","code":"KeyA","modifiers":if cfg!(target_os="macos"){4}else{2},"commands":["selectAll"]}), Some(&self.session))?;
                         guard()?;
@@ -983,6 +1007,9 @@ impl MatrixPage {
                             json!({"type":"keyUp","key":"a","code":"KeyA"}),
                             Some(&self.session),
                         )?;
+                        if editable {
+                            self.check_editable_focus(&element, &geometry_expression, &geometry)?;
+                        }
                         guard()?;
                         self.cdp.call(
                             "Input.insertText",
@@ -1533,6 +1560,93 @@ mod tests {
             .and_then(|choices| choices.iter().find(|choice| choice["label"] == label))
             .map(|choice| string_field(choice, "id"))
             .transpose()
+    }
+
+    #[test]
+    #[ignore = "requires an installed sandboxed Chrome"]
+    fn observes_accessible_names_and_viewport_text_and_guards_new_controls() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start_settle("counter", Duration::ZERO)?;
+        run_task_scenario(&fixture.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.snapshot()?;
+            let markup = r#"
+                <p>Upper viewport marker</p>
+                <span id="account">Account</span> <span id="options">Options</span>
+                <span id="secret" hidden>Hidden label canary</span>
+                <span id="loop" aria-labelledby="loop">Cycle fallback</span>
+                <button role="tab" aria-labelledby="account options secret" id="tab">Old name</button>
+                <button role="menuitem" aria-labelledby="loop">Cycle item</button>
+                <div role="switch" aria-checked="false" id="switch">Switch setting</div>
+                <label for="native"><input id="native" type="checkbox">Native setting</label>
+                <div aria-label="Note" contenteditable="true" id="note"
+                    style="width:270px;min-height:40px;border:1px solid"></div>
+                <div hidden><button role="menuitem">Hidden control canary</button></div>
+                <p style="margin-top:130vh">Lower viewport marker</p>
+            "#;
+            page.cdp.evaluate(
+                &format!(
+                    r##"(() => {{
+                        document.body.innerHTML = {};
+                        const record = async () => {{
+                            const response = await fetch("increment", {{
+                                method:"POST", body:"",
+                                headers:{{"Content-Type":"application/x-www-form-urlencoded"}}
+                            }});
+                            await response.json();
+                        }};
+                        document.querySelector("#tab").addEventListener("click", record);
+                        document.querySelector("#note").addEventListener("input", record);
+                        return true;
+                    }})()"##,
+                    serde_json::to_string(markup)?
+                ),
+                &page.session,
+            )?;
+            let first = page.snapshot()?;
+            let text = first["text"].as_str().unwrap();
+            assert!(text.contains("Upper viewport marker"));
+            assert!(!text.contains("Lower viewport marker"));
+            assert!(!text.contains("Hidden label canary"));
+            assert!(!text.contains("Hidden control canary"));
+            assert!(offered_control(&first, "Hidden control canary")?.is_none());
+            assert!(offered_control(&first, "Account Options")?.is_some());
+            assert!(offered_control(&first, "Cycle fallback")?.is_some());
+            assert!(offered_control(&first, "Native setting")?.is_some());
+            let switch = offered_control(&first, "Switch setting")?
+                .ok_or_else(|| failure("ARIA switch was not offered"))?;
+            page.eval(
+                "document.querySelector('#switch').setAttribute('aria-checked','true');true",
+            )?;
+            assert!(page.act("click", &switch, None).is_err());
+            assert_eq!(fixture.oracle()?["counter"], 0);
+
+            let note = offered_control(&page.snapshot()?, "Note")?
+                .ok_or_else(|| failure("editable control was not offered"))?;
+            page.act("fill", &note, Some("Draft note")).map_err(|error| {
+                let count = fixture.oracle().ok().map(|oracle| oracle["counter"].clone());
+                failure(format!(
+                    "filling editable fixture: {error} (server count {count:?}, pending requests {})",
+                    page.cdp.pending_network.len()
+                ))
+            })?;
+            let snapshot = page.snapshot()?;
+            assert!(page.read_public_checks(&[json!({
+                "kind":"text","target":"#note","expected":"Draft note"
+            })])?);
+            let tab = offered_control(&snapshot, "Account Options")?
+                .ok_or_else(|| failure("ARIA tab was not offered"))?;
+            page.act("click", &tab, None)
+                .map_err(|error| failure(format!("activating ARIA tab fixture: {error}")))?;
+            assert_eq!(fixture.oracle()?["counter"], 2);
+
+            page.snapshot()?;
+            page.act("scroll", "down", None)?;
+            page.act("scroll", "down", None)?;
+            let scrolled = page.snapshot()?;
+            let text = scrolled["text"].as_str().unwrap();
+            assert!(text.contains("Lower viewport marker"));
+            assert!(!text.contains("Upper viewport marker"));
+            Ok(())
+        })
     }
 
     #[test]

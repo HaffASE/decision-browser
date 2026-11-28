@@ -47,6 +47,12 @@ runner discovers controls, builds choices, binds model selections to those
 choices and rechecks target semantics before input. Field values, selected
 options, destination URLs and form metadata contribute to effect checks.
 
+Observation reports rendered text in the current viewport. Controls can use
+native labels, `aria-label` and bounded `aria-labelledby` references. Hidden
+and private ancestors exclude text and controls. ARIA roles can reveal tabs,
+options, menus, switches and similar controls. Custom controls with scripted
+effects and contenteditable fields use the unresolved classification.
+
 Supported completion checks query the resulting page independently of a model's
 chosen action. Artifacts are accessed through MCP IDs. Geometry diagnostics
 remain distinct from functional verification.
