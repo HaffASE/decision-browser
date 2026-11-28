@@ -61,6 +61,17 @@ jobs:
           cargo test --locked --all-targets -- --include-ignored --test-threads=1 2>&1 | tee "$RUNNER_TEMP/native-evidence/tests.log"
           cargo run --locked --bin check-native-release
 
+      - name: Verify background tab selection in headed Chrome
+        if: runner.os == 'Linux'
+        env:
+          DECISION_BROWSER_TEST_HEADED: '1'
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          set -euo pipefail
+          xvfb-run -a cargo test --locked --lib \
+            browser::matrix_browser::tests::headed_background_task_preserves_the_selected_tab_and_existing_targets \
+            -- --ignored --exact 2>&1 | tee "$RUNNER_TEMP/native-evidence/headed-browser.log"
+
       - name: Set up Node.js for the optional npm package checks
         uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:

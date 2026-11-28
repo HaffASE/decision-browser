@@ -26,10 +26,12 @@ cleanup closes its acknowledged resources. Ambiguous cleanup returns
 `outcome_unknown` with a cleanup reason.
 
 With an explicit `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT` selection, the
-`task_scope` policy admits ordinary actions in the task tab without a form.
-An acceptance run with a disposable Chrome profile can verify tab inventory and
-cleanup. Record account-profile acceptance separately if a real account is
-intentionally tested.
+`task_scope` policy admits ordinary actions without a form and creates the task
+tab in the background. Focus emulation applies to the task tab's page session.
+If Chrome lacks focus emulation, the task continues in the background and
+records `browser:background_focus_emulation_unavailable`. If Chrome rejects
+background tab creation as unsupported, the task stops. The `standard_form`
+policy uses the regular task tab for interactive review.
 
 ## Actions and evidence
 

@@ -38,8 +38,9 @@ stop under `task_scope`.
 `isolated` uses a fresh browser context. To enable `existing_chrome`, set
 `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT` in the server environment to the
 absolute path of the selected Chrome session's `DevToolsActivePort` file. The
-task shares that profile's account access and opens a separate tab which it
-closes at the end. See the [Chrome setup](installation.md#existing-chrome).
+task shares that profile's account access and runs in its own background tab,
+which it closes at the end. The coding client controls access to the MCP tools.
+See the [Chrome setup](installation.md#existing-chrome).
 
 Read the connected server's `capabilities` for available modes and operations.
 To work on a different origin, start a separately agreed task there with its

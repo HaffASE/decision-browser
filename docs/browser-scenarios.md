@@ -21,6 +21,11 @@ when summarizing timing. List reruns as subsequent attempts.
 The matrix is a standalone native runner. The Codex product test adds the MCP
 start, polling, approval and artifact lifecycle. [Verification](verification.md)
 
+For the background-tab scenario, use the native control at
+`/counter/?control=native` in a selected, visible Chrome. The fixture records
+three increment events. The browser witness records which tab stays selected
+and which tab closes. [Headed Chrome acceptance](verification.md#headed-chrome-acceptance)
+
 ## Recorded results
 
 The Rust cutover run attempted all 63 cells on macOS arm64 with Chrome for
