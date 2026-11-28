@@ -89,6 +89,13 @@ fn selected_option(control: &Value) -> Option<&str> {
         .as_str()
 }
 
+fn checkbox_state(control: &Value) -> Option<bool> {
+    if control["tag"] != "INPUT" || control["inputType"] != "checkbox" {
+        return None;
+    }
+    control["current"].as_str()?.parse().ok()
+}
+
 fn possible_actions(page: &Value, values: &Value) -> Result<Vec<Action>> {
     let snapshot = page["choices"]
         .as_array()
@@ -132,19 +139,20 @@ fn possible_actions(page: &Value, values: &Value) -> Result<Vec<Action>> {
                     });
                 }
             }
-            "click" | "enter" => actions.push(Action {
-                operation: op.clone(),
-                target: id,
-                caption: format!(
-                    "{op} {label:?}{}",
-                    if current.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" (current {current:?})")
-                    }
-                ),
-                value: None,
-            }),
+            "click" | "enter" => {
+                let caption = match (op.as_str(), checkbox_state(target)) {
+                    ("click", Some(true)) => format!("Uncheck {label:?} (currently checked)"),
+                    ("click", Some(false)) => format!("Check {label:?} (currently unchecked)"),
+                    _ if current.is_empty() => format!("{op} {label:?}"),
+                    _ => format!("{op} {label:?} (current {current:?})"),
+                };
+                actions.push(Action {
+                    operation: op,
+                    target: id,
+                    caption,
+                    value: None,
+                });
+            }
             _ => {}
         }
     }
@@ -242,19 +250,25 @@ fn run_case(provider: Provider, name: &str) -> Value {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter(|choice| choice["operation"] == "select")
                         .filter_map(|choice| {
-                            Some(json!({
-                                "label": choice["label"],
-                                "selected": selected_option(choice)?
-                            }))
+                            if choice["operation"] == "select" {
+                                return Some(json!({
+                                    "label": choice["label"],
+                                    "selected": selected_option(choice)?
+                                }));
+                            }
+                            checkbox_state(choice).map(|checked| {
+                                json!({
+                                    "label": choice["label"], "checked": checked
+                                })
+                            })
                         })
                         .collect::<Vec<_>>();
                     let state = json!({
                         "page_text": text, "earlier_page_observations": previous,
                         "current_selections": selections,
                         "provided_values": fixture.values, "actions_already_taken": stats.actions,
-                        "instruction": "Use visible controls and prior observations to move towards the goal. Preserve selections that already meet the goal. Choose a visible action before waiting unless the page is still changing. Avoid repeating an action without changed evidence."
+                        "instruction": "Use visible controls and prior observations to move towards the goal. Preserve dropdown and checkbox settings that already meet the goal. Choose a visible action before waiting unless the page is still changing. Avoid repeating an action without changed evidence."
                     });
                     if history.last() != Some(&excerpt) {
                         history.push(excerpt);
@@ -383,6 +397,30 @@ mod tests {
             actions[0].caption,
             "Set \"Departure platform\" to \"Platform 2\"; selected \"Platform 4\""
         );
+    }
+
+    #[test]
+    fn checkbox_actions_expose_the_effect_of_the_next_click() {
+        let snapshot = json!({"choices":[
+            {"id":"e1","label":"Email updates","operation":"click","tag":"INPUT","inputType":"checkbox","current":"true"},
+            {"id":"e2","label":"Text updates","operation":"click","tag":"INPUT","inputType":"checkbox","current":"false"},
+            {"id":"e3","label":"Open details","operation":"click","tag":"BUTTON","current":"true"}
+        ]});
+        let actions = possible_actions(&snapshot, &json!({})).unwrap();
+        assert_eq!(
+            actions[0].caption,
+            "Uncheck \"Email updates\" (currently checked)"
+        );
+        assert_eq!(
+            actions[1].caption,
+            "Check \"Text updates\" (currently unchecked)"
+        );
+        assert_eq!(
+            actions[2].caption,
+            "click \"Open details\" (current \"true\")"
+        );
+        assert_eq!(actions[0].operation, "click");
+        assert_eq!(actions[0].target, "e1");
     }
 
     #[test]
