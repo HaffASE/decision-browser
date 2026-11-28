@@ -53,6 +53,12 @@ and private ancestors exclude text and controls. ARIA roles can reveal tabs,
 options, menus, switches and similar controls. Custom controls with scripted
 effects and contenteditable fields use the unresolved classification.
 
+Open shadow roots and assigned slots participate in observation. Before input,
+the runner verifies the original element and its host, root and slot chain, then
+hit-tests the visible target through the open roots. Removing a host, moving a
+control to another slot or covering the target invalidates the old choice.
+Public CSS checks use the main document.
+
 Supported completion checks query the resulting page independently of a model's
 chosen action. Artifacts are accessed through MCP IDs. Geometry diagnostics
 remain distinct from functional verification.

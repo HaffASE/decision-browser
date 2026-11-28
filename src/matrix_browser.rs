@@ -743,7 +743,7 @@ impl MatrixPage {
 
     fn element_expression(&self, target: &str) -> BrowserResult<String> {
         Ok(format!(
-            "globalThis.__matrixNodes?.get({})",
+            "globalThis.__matrixTarget({})",
             serde_json::to_string(target)?
         ))
     }
@@ -762,7 +762,7 @@ impl MatrixPage {
         approved: &Value,
     ) -> BrowserResult<()> {
         let current = self.eval(&format!(
-            "(document.activeElement === {element} ? {geometry_expression} : null)"
+            "(globalThis.__matrixHasFocus({element}) ? {geometry_expression} : null)"
         ))?;
         if current != *approved {
             return Err(failure(
@@ -1645,6 +1645,123 @@ mod tests {
             let text = scrolled["text"].as_str().unwrap();
             assert!(text.contains("Lower viewport marker"));
             assert!(!text.contains("Upper viewport marker"));
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires an installed sandboxed Chrome"]
+    fn open_shadow_controls_keep_their_host_and_slot_identity_before_input() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start_settle("counter", Duration::ZERO)?;
+        run_task_scenario(&fixture.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            let setup = r##"(() => {
+                document.body.innerHTML = '<div id="outer"></div><div id="closed"></div>'
+                    + '<div id="private" autocomplete="cc-number"></div>'
+                    + '<div id="wrapped" role="button" aria-label="Wrapped host" style="width:160px;height:38px"></div>';
+                const record = async () => {
+                    const response = await fetch("increment", {
+                        method:"POST", body:"",
+                        headers:{"Content-Type":"application/x-www-form-urlencoded"}
+                    });
+                    await response.json();
+                };
+                const top = document.querySelector("#outer").attachShadow({mode:"open"});
+                top.innerHTML = '<p>Shadow viewport marker</p><div id="inner">'
+                    + '<button slot="first">Slotted action</button></div>';
+                const host = top.querySelector("#inner");
+                const root = host.attachShadow({mode:"open"});
+                root.innerHTML = '<p id="caption">Nested action</p>'
+                    + '<button aria-labelledby="caption" id="nested">Local label</button>'
+                    + '<slot name="first"></slot><p>Slot boundary</p><slot name="second"></slot>'
+                    + '<div contenteditable="plaintext-only" aria-label="Shadow note"'
+                    + ' style="width:220px;min-height:24px;border:1px solid"></div>';
+                root.querySelector("#nested").addEventListener("click", record);
+                host.querySelector("button").addEventListener("click", record);
+                root.querySelector("[contenteditable]").addEventListener("input", record);
+                document.querySelector("#closed").attachShadow({mode:"closed"}).innerHTML =
+                    '<button>Closed shadow canary</button>';
+                document.querySelector("#private").attachShadow({mode:"open"}).innerHTML =
+                    '<button>Private shadow canary</button>';
+                document.querySelector("#wrapped").attachShadow({mode:"open"}).innerHTML =
+                    '<button style="width:100%;height:100%">Wrapped action</button>';
+                return true;
+            })()"##;
+            page.cdp.evaluate(setup, &page.session)?;
+            let initial = page.snapshot()?;
+            let text = initial["text"].as_str().unwrap();
+            assert!(text.contains("Shadow viewport marker"));
+            assert!(!text.contains("Closed shadow canary"));
+            assert!(!text.contains("Private shadow canary"));
+            assert!(offered_control(&initial, "Closed shadow canary")?.is_none());
+            assert!(offered_control(&initial, "Private shadow canary")?.is_none());
+            assert!(offered_control(&initial, "Wrapped host")?.is_none());
+            assert!(offered_control(&initial, "Wrapped action")?.is_some());
+            let nested = offered_control(&initial, "Nested action")?
+                .ok_or_else(|| failure("nested shadow button missing"))?;
+            let slotted = offered_control(&initial, "Slotted action")?
+                .ok_or_else(|| failure("assigned slot button missing"))?;
+            assert_eq!(
+                initial["choices"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|choice| choice["label"] == "Slotted action")
+                    .count(),
+                1
+            );
+            page.eval(
+                r##"(() => {
+                const overlay = document.createElement("div");
+                overlay.id = "cover";
+                overlay.style = "position:fixed;inset:0;z-index:999;background:white";
+                document.body.append(overlay);
+                return true;
+            })()"##,
+            )?;
+            assert!(page.act("click", &nested, None).is_err());
+            page.eval(r##"document.querySelector("#cover").remove(); true"##)?;
+            page.eval(
+                r##"document.querySelector("#outer").shadowRoot.querySelector("#inner")
+                .querySelector("button").slot = "second"; true"##,
+            )?;
+            assert!(page.act("click", &slotted, None).is_err());
+            assert_eq!(fixture.oracle()?["counter"], 0);
+
+            for (operation, label, value) in [
+                ("click", "Nested action", None),
+                ("click", "Slotted action", None),
+                ("fill", "Shadow note", Some("Draft")),
+            ] {
+                let id = offered_control(&page.snapshot()?, label)?
+                    .ok_or_else(|| failure(format!("shadow choice missing: {label}")))?;
+                page.act(operation, &id, value)?;
+            }
+            assert_eq!(fixture.oracle()?["counter"], 3);
+            assert_eq!(
+                page.eval(
+                    r##"document.querySelector("#outer").shadowRoot.querySelector("#inner")
+                    .shadowRoot.querySelector("[contenteditable]").textContent"##
+                )?,
+                "Draft"
+            );
+
+            let before_replacement = page.snapshot()?;
+            let old = offered_control(&before_replacement, "Nested action")?
+                .ok_or_else(|| failure("shadow button missing before host replacement"))?;
+            page.eval(r##"(() => {
+                const old = document.querySelector("#outer");
+                const replacement = document.createElement("div");
+                replacement.id = old.id;
+                replacement.attachShadow({mode:"open"}).innerHTML = "<button>Nested action</button>";
+                old.replaceWith(replacement);
+                return true;
+            })()"##)?;
+            assert!(page.act("click", &old, None).is_err());
+            let fresh = offered_control(&page.snapshot()?, "Nested action")?
+                .ok_or_else(|| failure("replacement missing from a fresh snapshot"))?;
+            assert_ne!(old, fresh);
+            assert!(page.act("click", &old, None).is_err());
+            assert_eq!(fixture.oracle()?["counter"], 3);
             Ok(())
         })
     }
