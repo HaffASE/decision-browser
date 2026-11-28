@@ -42,7 +42,7 @@ run ten alternating pairs per fixture with the default 150 ms fixture delay.
 Choose a new absolute path for `output_dir`. Both commit objects must be
 available in the local repository.
 
-```sh
+```bash
 set -euo pipefail
 
 repo=$(git rev-parse --show-toplevel)

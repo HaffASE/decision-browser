@@ -184,9 +184,22 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                         .as_str()
                         .and_then(|url| validate_url(url).ok())
                         .map(|url| url.path().to_owned());
-                    let state = match choice["inputType"].as_str() {
-                        Some("checkbox" | "radio") => format!("; checked {}", current == "true"),
-                        _ => String::new(),
+                    let state = if choice["tag"] == "INPUT"
+                        && matches!(choice["inputType"].as_str(), Some("checkbox" | "radio"))
+                    {
+                        format!("; checked {}", current == "true")
+                    } else {
+                        let field = match choice["role"].as_str() {
+                            Some("checkbox" | "radio" | "switch") => "checked",
+                            Some("tab" | "option") => "selected",
+                            Some("combobox") => "expanded",
+                            _ => "",
+                        };
+                        choice["effect"]["ariaState"][field]
+                            .as_str()
+                            .filter(|value| matches!(*value, "true" | "false" | "mixed"))
+                            .map(|value| format!("; {field} {value}"))
+                            .unwrap_or_default()
                     };
                     format!(
                         "Click {label:?}{state}{}",
@@ -298,11 +311,13 @@ fn proposal(snapshot: &Value, action: &Action) -> BrowserResult<Value> {
         ]);
     }
     let destination = validate_url(destination)?;
-    let opaque = action.operation == "click"
-        && choice.is_some_and(|choice| {
-            choice["effect"]["href"].is_null()
-                && !matches!(choice["inputType"].as_str(), Some("checkbox" | "radio"))
-        });
+    let opaque = choice.is_some_and(|choice| {
+        (action.operation == "fill" && choice["editable"] == true)
+            || (action.operation == "click"
+                && choice["effect"]["href"].is_null()
+                && !(choice["tag"] == "INPUT"
+                    && matches!(choice["inputType"].as_str(), Some("checkbox" | "radio"))))
+    });
     let classification = classify(destination.as_str(), &signals, opaque);
     match classification {
         Classification::Consequential => return reject("consequential_action_blocked"),
@@ -1077,6 +1092,36 @@ mod tests {
             "ordinary"
         );
     }
+    #[test]
+    fn native_toggle_and_custom_control_effects_keep_their_admission_classes() {
+        let snapshot = json!({"url":"https://example.org/","choices":[
+            {"id":"e1","operation":"click","label":"Native toggle","tag":"INPUT",
+                "inputType":"checkbox","effect":{}},
+            {"id":"e2","operation":"click","label":"Scripted toggle","tag":"DIV",
+                "role":"checkbox","inputType":"checkbox","effect":{"ariaState":{"checked":"mixed"}}},
+            {"id":"e3","operation":"fill","label":"Note","tag":"DIV",
+                "editable":true,"current":"","effect":{}}
+        ]});
+        let choices = actions(&snapshot, &json!({"Note":"Draft note"}), false).unwrap();
+        for (target, expected) in [
+            ("e1", "ordinary"),
+            ("e2", "unresolved"),
+            ("e3", "unresolved"),
+        ] {
+            let offered = choices
+                .iter()
+                .find(|action| action.target == target)
+                .unwrap();
+            assert_eq!(
+                proposal(&snapshot, offered).unwrap()["classification"],
+                expected
+            );
+            if target == "e2" {
+                assert!(offered.description.ends_with("checked mixed"));
+            }
+        }
+    }
+
     #[test]
     fn private_forms_and_downloads_fail_before_action_admission() {
         let action = Action {
