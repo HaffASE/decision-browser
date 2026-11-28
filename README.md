@@ -233,6 +233,24 @@ The report preserves the earlier failed attempts and explains the fixes.
 
 ![All five long workflows passed on the first attempt for each model.](docs/benchmarks/2026-11-28-live-0.3.0/long.svg)
 
+### Standalone GPT-6.1 Terra
+
+The standalone Playwright runner used `gpt-6.1-terra` at medium reasoning
+through the Responses API in sandboxed Chrome 158 on macOS arm64. Each tier
+ran 21 scenarios three times. The matrix combines 120 recorded local attempts
+with six Google Products attempts. [Browser scenarios](docs/browser-scenarios.md)
+
+| Tier | First attempts confirmed | Including rerun | Median elapsed | p95 elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Standard | 63/63 | 63/63 | 8.157 s | 29.731 s |
+| Fast | 62/63 | 63/63 | 6.641 s | 25.848 s |
+
+Both tiers passed the Google Products scenario 3/3. Its median elapsed time
+was 11.483 s in Standard and 7.753 s in Fast. One Fast `support_handoff`
+attempt timed out waiting for an API response and passed on a targeted rerun.
+Timing percentiles cover the first attempt for each scenario and repetition,
+including browser startup, API calls, checks and cleanup.
+
 ### UI settlement speed
 
 A separate paired comparison measured the UI-settlement change with real
