@@ -1,4 +1,5 @@
 (() => {
+  globalThis.__matrixSettle?.stop();
   const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
   const associatedLabel = e => e.labels ? clean(Array.from(e.labels, l => {
     const copy = l.cloneNode(true);
