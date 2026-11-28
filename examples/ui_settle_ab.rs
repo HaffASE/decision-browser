@@ -85,6 +85,7 @@ fn sample(name: &str, delay_ms: u64) -> Result<Value> {
     let mut entered_at = None;
     let mut browser_ms = 0.0;
     let mut phase = Value::Null;
+    let mut settlement = Value::Null;
     let mut completed_actions = 0;
     let mut input_unobserved = false;
     let mut snapshots = 0;
@@ -144,6 +145,11 @@ fn sample(name: &str, delay_ms: u64) -> Result<Value> {
                 "observe_ms": ms(timings.observe),
                 "verify_ms": ms(timings.verify)
             });
+            settlement = json!({
+                "ready": timings.ui_ready,
+                "window_elapsed": timings.ui_window_elapsed,
+                "document_changed": timings.ui_document_changed
+            });
             browser_ms = ms(entered.elapsed());
             interaction
         });
@@ -183,6 +189,7 @@ fn sample(name: &str, delay_ms: u64) -> Result<Value> {
         "browser_cleanup_ms": cleanup_ms,
         "end_to_end_ms": ms(started.elapsed()),
         "phases": phase,
+        "settlement": settlement,
         "error": error
     }))
 }

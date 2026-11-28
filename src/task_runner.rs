@@ -725,6 +725,14 @@ pub(crate) fn execute_with_existing_tab(
                         if matches!(selected.operation.as_str(), "scroll" | "wait") {
                             return Err(error);
                         }
+                        outcome.evidence.push(
+                            if page.input_started() {
+                                "browser:input_may_have_been_dispatched"
+                            } else {
+                                "browser:input_not_dispatched"
+                            }
+                            .to_owned(),
+                        );
                         return reject("action_outcome_unknown");
                     }
                     history.push(selected.description.clone());

@@ -1,5 +1,6 @@
 use super::{
-    BrowserResult, Cdp, CdpProtocolError, OwnedChrome, failure, number_field, string_field,
+    BrowserResult, Cdp, CdpProbeTimeout, CdpProtocolError, OwnedChrome, failure, number_field,
+    string_field,
 };
 use serde_json::{Value, json};
 use std::thread;
@@ -7,7 +8,11 @@ use std::time::{Duration, Instant};
 
 const OBSERVE: &str = include_str!("../assets/matrix_observation.js");
 const CHECK_PUBLIC: &str = include_str!("../assets/functional_observation.js");
+const UI_SETTLEMENT: &str = include_str!("../assets/ui_settlement.js");
 const VIEWPORT: &str = "({width:innerWidth,height:innerHeight})";
+const STATE_POLL: Duration = Duration::from_millis(10);
+const ORDINARY_SETTLE: Duration = Duration::from_millis(50);
+const COMBOBOX_SETTLE: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExistingTabPresentation {
@@ -22,6 +27,22 @@ pub struct MatrixPhaseTimings {
     pub settle: Duration,
     pub observe: Duration,
     pub verify: Duration,
+    pub ui_ready: u32,
+    pub ui_window_elapsed: u32,
+    pub ui_document_changed: u32,
+}
+
+#[derive(Clone, Copy)]
+enum UiProbe {
+    Ordinary,
+    Combobox,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum UiSettlement {
+    Ready,
+    WindowElapsed,
+    DocumentChanged,
 }
 
 pub struct MatrixPage {
@@ -34,6 +55,7 @@ pub struct MatrixPage {
     task_scope: bool,
     background_focus_emulation_unavailable: bool,
     timings: MatrixPhaseTimings,
+    input_started: bool,
 }
 
 pub fn run_scenario<T>(
@@ -393,6 +415,7 @@ fn run_existing_endpoint_with_focus<T>(
             task_scope: true,
             background_focus_emulation_unavailable,
             timings: MatrixPhaseTimings::default(),
+            input_started: false,
         };
         guard()?;
         let navigation = page
@@ -469,6 +492,7 @@ fn run_page<T>(
             task_scope,
             background_focus_emulation_unavailable: false,
             timings: MatrixPhaseTimings::default(),
+            input_started: false,
         };
         let result = (|| {
             guard()?;
@@ -497,6 +521,10 @@ fn run_page<T>(
 impl MatrixPage {
     pub fn phase_timings(&self) -> MatrixPhaseTimings {
         self.timings
+    }
+
+    pub(crate) fn input_started(&self) -> bool {
+        self.input_started
     }
 
     pub(crate) fn background_focus_emulation_unavailable(&self) -> bool {
@@ -538,14 +566,22 @@ impl MatrixPage {
     }
 
     fn eval(&mut self, expression: &str) -> BrowserResult<Value> {
+        let result = self.cdp.call(
+            "Runtime.evaluate",
+            self.eval_params(expression)?,
+            Some(&self.session),
+        )?;
+        Self::eval_result(result)
+    }
+
+    fn eval_params(&self, expression: &str) -> BrowserResult<Value> {
         let context = self
             .world
             .ok_or_else(|| failure("snapshot required before action"))?;
-        let result = self.cdp.call(
-            "Runtime.evaluate",
-            json!({"expression":expression,"contextId":context,"returnByValue":true}),
-            Some(&self.session),
-        )?;
+        Ok(json!({"expression":expression,"contextId":context,"returnByValue":true}))
+    }
+
+    fn eval_result(result: Value) -> BrowserResult<Value> {
         if result.get("exceptionDetails").is_some() {
             return Err(failure("matrix evaluation failed"));
         }
@@ -555,17 +591,124 @@ impl MatrixPage {
             .ok_or_else(|| failure("matrix evaluation returned no value"))
     }
 
+    fn eval_until(
+        &mut self,
+        expression: &str,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        let result = self.cdp.call_until(
+            "Runtime.evaluate",
+            self.eval_params(expression)?,
+            Some(&self.session),
+            deadline,
+            guard,
+        )?;
+        Self::eval_result(result)
+    }
+
+    fn prepare_ui_probe(
+        &mut self,
+        operation: &str,
+        target: &str,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Option<UiProbe>> {
+        if operation == "wait" || self.world.is_none() {
+            return Ok(None);
+        }
+        let element = self.element_expression(target)?;
+        let operation = serde_json::to_string(operation)?;
+        let url = serde_json::to_string(&self.observed_url)?;
+        let deadline = Instant::now() + ORDINARY_SETTLE;
+        match self.eval_until(
+            &format!("{UI_SETTLEMENT}({element},{operation},{url})"),
+            deadline,
+            guard,
+        ) {
+            Ok(value) => match value.as_str() {
+                Some("ordinary") => Ok(Some(UiProbe::Ordinary)),
+                Some("combobox") => Ok(Some(UiProbe::Combobox)),
+                Some("document_changed") => Err(failure("document changed before input")),
+                _ => Err(failure("invalid UI probe")),
+            },
+            Err(error) if error.downcast_ref::<CdpProbeTimeout>().is_some() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn wait_for_ui(
+        &mut self,
+        probe: UiProbe,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<UiSettlement> {
+        let window = match probe {
+            UiProbe::Ordinary => ORDINARY_SETTLE,
+            UiProbe::Combobox => COMBOBOX_SETTLE,
+        };
+        let deadline = self.cdp.deadline.min(Instant::now() + window);
+        loop {
+            guard()?;
+            if Instant::now() >= deadline {
+                return Ok(UiSettlement::WindowElapsed);
+            }
+            match self.eval_until(
+                "globalThis.__matrixSettle?.poll() ?? 'document_changed'",
+                deadline,
+                guard,
+            ) {
+                Ok(value) => match value.as_str() {
+                    Some("ready") => return Ok(UiSettlement::Ready),
+                    Some("document_changed") => return Ok(UiSettlement::DocumentChanged),
+                    Some("pending") => {}
+                    _ => return Err(failure("invalid UI probe state")),
+                },
+                Err(error) if error.downcast_ref::<CdpProbeTimeout>().is_some() => {
+                    guard()?;
+                    return Ok(UiSettlement::WindowElapsed);
+                }
+                Err(error)
+                    if error
+                        .downcast_ref::<CdpProtocolError>()
+                        .is_some_and(|error| {
+                            error.code == Some(-32000)
+                                && matches!(
+                                    error.detail["message"].as_str(),
+                                    Some(
+                                        "Cannot find context with specified id"
+                                            | "Execution context was destroyed."
+                                    )
+                                )
+                        }) =>
+                {
+                    return Ok(UiSettlement::DocumentChanged);
+                }
+                Err(error) => return Err(error),
+            }
+            thread::sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(STATE_POLL),
+            );
+        }
+    }
+
     pub fn snapshot(&mut self) -> BrowserResult<Value> {
-        self.settle_network()?;
+        self.settle_network(None)?;
         let started = Instant::now();
         let result = self.observe();
         self.timings.observe += started.elapsed();
         result
     }
 
-    fn settle_network(&mut self) -> BrowserResult<()> {
+    fn settle_network(
+        &mut self,
+        guard: Option<&dyn Fn() -> BrowserResult<()>>,
+    ) -> BrowserResult<()> {
         let started = Instant::now();
-        let result = self.cdp.settle_network();
+        let result = match guard {
+            Some(guard) => self.cdp.settle_network_guarded(guard),
+            None => self.cdp.settle_network(),
+        };
         self.timings.settle += started.elapsed();
         result
     }
@@ -641,8 +784,9 @@ impl MatrixPage {
                 return true;
             }})()"#
         );
-        guard()?;
+        self.begin_input(guard)?;
         if self.eval(&expression)? != true {
+            self.input_started = false;
             return Err(failure(
                 "background activation target became stale or unsupported",
             ));
@@ -650,7 +794,13 @@ impl MatrixPage {
         Ok(())
     }
 
-    fn focus(&mut self, target: &str) -> BrowserResult<()> {
+    fn begin_input(&mut self, guard: &dyn Fn() -> BrowserResult<()>) -> BrowserResult<()> {
+        guard()?;
+        self.input_started = true;
+        Ok(())
+    }
+
+    fn focus(&mut self, target: &str, guard: &dyn Fn() -> BrowserResult<()>) -> BrowserResult<()> {
         let context = self.world.ok_or_else(|| failure("snapshot required"))?;
         let result = self.cdp.call(
             "Runtime.evaluate",
@@ -670,6 +820,7 @@ impl MatrixPage {
             .pointer("/node/backendNodeId")
             .and_then(Value::as_u64)
             .ok_or_else(|| failure("focus node missing"))?;
+        self.begin_input(guard)?;
         self.cdp.call(
             "DOM.focus",
             json!({"backendNodeId":backend}),
@@ -694,14 +845,31 @@ impl MatrixPage {
         value: Option<&str>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        self.input_started = false;
         let started = Instant::now();
-        let result = self.dispatch_guarded(operation, target, value, guard);
+        let result = (|| -> BrowserResult<_> {
+            let probe = self.prepare_ui_probe(operation, target, guard)?;
+            self.dispatch_guarded(operation, target, value, guard)?;
+            Ok(probe)
+        })();
         self.timings.dispatch += started.elapsed();
-        result?;
-        let started = Instant::now();
-        thread::sleep(Duration::from_millis(200));
-        self.timings.settle += started.elapsed();
-        self.settle_network()
+        if let Some(probe) = result? {
+            let started = Instant::now();
+            let settlement = self.wait_for_ui(probe, guard);
+            self.timings.settle += started.elapsed();
+            match settlement? {
+                UiSettlement::Ready => self.timings.ui_ready += 1,
+                UiSettlement::WindowElapsed => self.timings.ui_window_elapsed += 1,
+                UiSettlement::DocumentChanged => {
+                    self.timings.ui_document_changed += 1;
+                    self.world = None;
+                    self.observed_choices.clear();
+                }
+            }
+        }
+        guard()?;
+        self.settle_network(Some(guard))?;
+        guard()
     }
 
     fn dispatch_guarded(
@@ -715,14 +883,27 @@ impl MatrixPage {
         let url = self.cdp.evaluate("location.href", &self.session)?;
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
         match operation {
-            "wait" => thread::sleep(Duration::from_millis(300)),
+            "wait" => {
+                let until = self
+                    .cdp
+                    .deadline
+                    .min(Instant::now() + Duration::from_millis(300));
+                loop {
+                    guard()?;
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    thread::sleep(left.min(STATE_POLL));
+                }
+            }
             "scroll" => {
                 let delta = if value == Some("up") || target == "up" {
                     -500
                 } else {
                     500
                 };
-                guard()?;
+                self.begin_input(guard)?;
                 self.cdp.call(
                     "Input.dispatchMouseEvent",
                     json!({"type":"mouseWheel","x":450,"y":300,"deltaX":0,"deltaY":delta}),
@@ -793,7 +974,7 @@ impl MatrixPage {
                         if geometry["tag"] != "INPUT" && geometry["tag"] != "TEXTAREA" {
                             return Err(failure("fill target is not editable"));
                         }
-                        self.focus(target)?;
+                        self.focus(target, guard)?;
                         guard()?;
                         self.cdp.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":"a","code":"KeyA","modifiers":if cfg!(target_os="macos"){4}else{2},"commands":["selectAll"]}), Some(&self.session))?;
                         guard()?;
@@ -817,13 +998,14 @@ impl MatrixPage {
                         let desired = serde_json::to_string(
                             value.ok_or_else(|| failure("select value missing"))?,
                         )?;
-                        guard()?;
+                        self.begin_input(guard)?;
                         if self.eval(&format!("(() => {{const e={element};const v={desired};const matches=Array.from(e.options).filter(o=>!o.disabled&&(o.value===v||o.textContent.trim()===v));if(matches.length!==1)return false;Reflect.apply(Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set,e,[matches[0].value]);e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return true;}})()"))? != true {
+                            self.input_started = false;
                             return Err(failure("select option is absent or ambiguous"));
                         }
                     }
                     "enter" => {
-                        self.focus(target)?;
+                        self.focus(target, guard)?;
                         for kind in ["keyDown", "keyUp"] {
                             guard()?;
                             let mut event = json!({"type":kind,"key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"nativeVirtualKeyCode":13});
@@ -846,7 +1028,7 @@ impl MatrixPage {
                     _ => {
                         let x = number_field(&geometry, "x")?;
                         let y = number_field(&geometry, "y")?;
-                        guard()?;
+                        self.begin_input(guard)?;
                         self.cdp.call(
                             "Input.dispatchMouseEvent",
                             json!({"type":"mouseMoved","x":x,"y":y}),
@@ -935,7 +1117,7 @@ impl MatrixPage {
 
     /// Evaluate the entire public check list in one synchronous document observation.
     pub fn read_public_checks(&mut self, checks: &[Value]) -> BrowserResult<bool> {
-        self.settle_network()?;
+        self.settle_network(None)?;
         let started = Instant::now();
         let result = self.verify_public_checks(checks);
         self.timings.verify += started.elapsed();
@@ -1289,6 +1471,68 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    #[test]
+    #[ignore = "requires an installed sandboxed Chrome"]
+    fn ui_settlement_observes_delayed_suggestions_without_repeating_input() -> BrowserResult<()> {
+        for delay in [0, 50, 150, 250, 750] {
+            let fixture =
+                crate::matrix_fixtures::start_settle("autocomplete", Duration::from_millis(delay))?;
+            run_task_scenario(&fixture.url, Duration::from_secs(15), &|| Ok(()), |page| {
+                let search = offered_control(&page.snapshot()?, "Search")?
+                    .ok_or_else(|| failure("search control missing"))?;
+                if delay == 0 {
+                    let Some(probe) = page.prepare_ui_probe("fill", &search, &|| Ok(()))? else {
+                        return Err(failure("expected combobox observation"));
+                    };
+                    let started = Instant::now();
+                    let error = page
+                        .wait_for_ui(probe, &|| {
+                            if started.elapsed() >= Duration::from_millis(20) {
+                                Err(failure("cancelled"))
+                            } else {
+                                Ok(())
+                            }
+                        })
+                        .unwrap_err();
+                    assert_eq!(error.to_string(), "cancelled");
+                    assert!(started.elapsed() < Duration::from_millis(150));
+                    assert!(fixture.oracle()?["observed"].as_array().unwrap().is_empty());
+                }
+                page.act("fill", &search, Some("orbital"))?;
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let suggestion = loop {
+                    if let Some(suggestion) =
+                        offered_control(&page.snapshot()?, "Orbital mechanics")?
+                    {
+                        break suggestion;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "missing suggestion at {delay} ms"
+                    );
+                };
+                page.act("click", &suggestion, None)?;
+                page.snapshot()?;
+                assert!(page.read_public_checks(&[json!({
+                    "kind":"text","target":"#status","expected":"Selected: Orbital mechanics"
+                })])?);
+                let oracle = fixture.oracle()?;
+                assert_eq!(oracle["observed"], oracle["expected"]);
+                assert_eq!(oracle["success"], true);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    fn offered_control(snapshot: &Value, label: &str) -> BrowserResult<Option<String>> {
+        snapshot["choices"]
+            .as_array()
+            .and_then(|choices| choices.iter().find(|choice| choice["label"] == label))
+            .map(|choice| string_field(choice, "id"))
+            .transpose()
     }
 
     #[test]
@@ -1660,7 +1904,7 @@ mod tests {
                             let witness = std::cell::RefCell::new(&mut witness);
                             let before_validation = std::cell::Cell::new(true);
                             let error = page
-                                .act_guarded("click", &button_id, None, &|| {
+                                .dispatch_guarded("click", &button_id, None, &|| {
                                     if !before_validation.replace(false) {
                                         witness.borrow_mut().evaluate(
                                             "document.querySelector('#increment').textContent='Changed'",
@@ -1709,6 +1953,52 @@ mod tests {
                     .iter()
                     .all(|event| { event["name"] == "increment" })
             );
+            if !fallback {
+                let autocomplete = crate::matrix_fixtures::start_settle(
+                    "autocomplete",
+                    Duration::from_millis(150),
+                )?;
+                run_existing_endpoint_with_presentation(
+                    &endpoint,
+                    &autocomplete.url,
+                    Duration::from_secs(12),
+                    &|| Ok(()),
+                    ExistingTabPresentation::Background,
+                    |page| {
+                        page.cdp
+                            .evaluate("window.requestAnimationFrame=()=>0;true", &page.session)?;
+                        let search = offered_control(&page.snapshot()?, "Search")?
+                            .ok_or_else(|| failure("background combobox missing"))?;
+                        page.act("fill", &search, Some("orbital"))?;
+                        let limit = Instant::now() + Duration::from_secs(3);
+                        let choice = loop {
+                            if let Some(choice) =
+                                offered_control(&page.snapshot()?, "Orbital mechanics")?
+                            {
+                                break choice;
+                            }
+                            assert!(
+                                Instant::now() < limit,
+                                "background suggestions never appeared"
+                            );
+                        };
+                        page.act("click", &choice, None)?;
+                        page.snapshot()?;
+                        assert!(page.read_public_checks(&[json!({
+                            "kind":"text","target":"#status","expected":"Selected: Orbital mechanics"
+                        })])?);
+                        Ok(())
+                    },
+                )?;
+                let oracle = autocomplete.oracle()?;
+                assert_eq!(oracle["observed"], oracle["expected"]);
+                assert_eq!(oracle["success"], true);
+                assert_eq!(witness.evaluate(observe, selected)?, initial_selected);
+                assert_eq!(witness.evaluate(observe, hidden)?, initial_hidden);
+                let mut after = target_inventory(&mut witness)?;
+                after.sort();
+                assert_eq!(before, after);
+            }
             // The disposable test owner closes Chrome after recording tab preservation.
             let _ = witness.call("Browser.close", json!({}), None);
             Ok(())
