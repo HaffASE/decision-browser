@@ -143,7 +143,7 @@ struct RelayState {
 
 struct Relay {
     state: Arc<RelayState>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<Vec<String>>>,
 }
 
 impl Relay {
@@ -167,6 +167,7 @@ impl Relay {
         let shared = state.clone();
         let worker = thread::spawn(move || {
             let mut clients = Vec::new();
+            let mut errors = Vec::new();
             while !shared.stop.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((stream, _)) => {
@@ -179,26 +180,43 @@ impl Relay {
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(2));
                     }
-                    Err(_) => break,
+                    Err(error) => {
+                        errors.push(format!("accept: {error}"));
+                        break;
+                    }
                 }
             }
-            for client in clients {
-                let _ = client.join();
+            for (index, client) in clients.into_iter().enumerate() {
+                match client.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => errors.push(format!("connection {index}: {error}")),
+                    Err(_) => errors.push(format!("connection {index}: worker panicked")),
+                }
             }
+            errors
         });
         Ok(Self {
             state,
             worker: Some(worker),
         })
     }
+
+    fn finish(&mut self) -> Vec<String> {
+        self.state.stop.store(true, Ordering::Release);
+        self.worker
+            .take()
+            .map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| vec!["relay worker panicked".to_owned()])
+            })
+            .unwrap_or_default()
+    }
 }
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        self.state.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        self.finish();
     }
 }
 
@@ -206,8 +224,41 @@ fn pending(error: &tungstenite::Error) -> bool {
     matches!(error, tungstenite::Error::Io(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut))
 }
 
+fn disconnected(error: &tungstenite::Error) -> bool {
+    matches!(
+        error,
+        tungstenite::Error::ConnectionClosed
+            | tungstenite::Error::AlreadyClosed
+            | tungstenite::Error::Protocol(
+                tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
+            )
+    )
+}
+
+fn send(socket: &mut WebSocket<TcpStream>, message: Message) -> Result<()> {
+    // Tungstenite retains the frame when the nonblocking write would block.
+    // Continue flushing it below instead of sending the message a second time.
+    match socket.send(message) {
+        Ok(()) => Ok(()),
+        Err(error) if pending(&error) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn flush(socket: &mut WebSocket<TcpStream>) -> Result<()> {
+    match socket.flush() {
+        Ok(()) => Ok(()),
+        Err(error) if pending(&error) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    // Accepted sockets can inherit the listener's nonblocking mode on macOS.
+    // Complete split upgrade requests under a bounded blocking handshake first.
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut client = tungstenite::accept(stream)?;
     let mut upstream = connect(endpoint)?;
     client.get_ref().set_nonblocking(true)?;
@@ -225,28 +276,35 @@ fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result
                         lost_id = command["id"].as_u64();
                     }
                 }
-                upstream.send(Message::Text(text))?;
+                send(&mut upstream, Message::Text(text))?;
             }
             Ok(Message::Close(_)) => break,
             Ok(_) => {}
             Err(error) if pending(&error) => {}
-            Err(_) => break,
+            Err(error) if disconnected(&error) => break,
+            Err(error) => return Err(format!("read client: {error}").into()),
         }
         match upstream.read() {
             Ok(Message::Text(text)) => {
                 let response: Value = serde_json::from_str(&text)?;
                 if lost_id.is_some() && response["id"].as_u64() == lost_id {
+                    if response.get("error").is_some() {
+                        return Err("Chrome rejected the release command before reply loss".into());
+                    }
                     state.dropped.fetch_add(1, Ordering::SeqCst);
                     lost_id = None;
                 } else {
-                    client.send(Message::Text(text))?;
+                    send(&mut client, Message::Text(text))?;
                 }
             }
             Ok(Message::Close(_)) => break,
             Ok(_) => {}
             Err(error) if pending(&error) => {}
-            Err(_) => break,
+            Err(error) if disconnected(&error) => break,
+            Err(error) => return Err(format!("read Chrome: {error}").into()),
         }
+        flush(&mut upstream)?;
+        flush(&mut client)?;
         thread::sleep(Duration::from_millis(1));
     }
     Ok(())
@@ -264,6 +322,47 @@ impl task_runner::RunControl for Admit {
 }
 
 #[test]
+fn relay_accepts_fragmented_upgrade_on_an_inherited_nonblocking_socket() -> Result<()> {
+    use std::io::{Read, Write};
+
+    let downstream = TcpListener::bind("127.0.0.1:0")?;
+    let upstream = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("ws://{}/devtools/browser/probe", upstream.local_addr()?);
+    let fake_chrome = thread::spawn(move || -> Result<()> {
+        let (stream, _) = upstream.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let _socket = tungstenite::accept(stream)?;
+        Ok(())
+    });
+    let state = Arc::new(RelayState::default());
+    let shared = state.clone();
+    let address = downstream.local_addr()?;
+    let relay = thread::spawn(move || -> Result<()> {
+        let (stream, _) = downstream.accept()?;
+        stream.set_nonblocking(true)?;
+        relay_client(stream, &endpoint, &shared)
+    });
+    let mut client = TcpStream::connect(address)?;
+    client.set_read_timeout(Some(Duration::from_secs(2)))?;
+    client.write_all(b"GET /devtools/browser/probe HTTP/1.1\r\n")?;
+    thread::sleep(Duration::from_millis(30));
+    client.write_all(b"Host: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?;
+    let mut reply = Vec::new();
+    while !reply.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+        let mut buffer = [0; 512];
+        let size = client.read(&mut buffer)?;
+        assert!(size > 0 && reply.len() < 4096);
+        reply.extend_from_slice(&buffer[..size]);
+    }
+    assert!(reply.starts_with(b"HTTP/1.1 101"));
+    state.stop.store(true, Ordering::Release);
+    drop(client);
+    relay.join().expect("relay worker panicked")?;
+    fake_chrome.join().expect("fake Chrome worker panicked")?;
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires installed sandboxed Chrome"]
 fn lost_native_release_reply_never_replays_the_action() -> Result<()> {
     if let Ok(url) = std::env::var("DECISION_BROWSER_LOSS_TEST_URL") {
@@ -274,7 +373,9 @@ fn lost_native_release_reply_never_replays_the_action() -> Result<()> {
             "limits":{"max_seconds":12,"max_steps":3,"max_provider_calls":3}
         });
         let result = task_runner::execute(&request, Provider::Fixture, &Admit);
-        assert_eq!(result.terminal, "outcome_unknown");
+        let diagnostic = json!({"terminal":result.terminal,"reason":result.reason,"usage":result.usage,"evidence":result.evidence});
+        eprintln!("Lost release worker result: {diagnostic}");
+        assert_eq!(result.terminal, "outcome_unknown", "{diagnostic}");
         assert_eq!(result.reason.as_deref(), Some("action_outcome_unknown"));
         assert!(result.artifacts.is_empty());
         assert!(
@@ -290,7 +391,7 @@ fn lost_native_release_reply_never_replays_the_action() -> Result<()> {
     let endpoint = chrome.endpoint()?;
     let before = inventory(&endpoint)?;
     let port_file = chrome.profile.join("RelayDevToolsActivePort");
-    let relay = Relay::start(endpoint.clone(), &port_file)?;
+    let mut relay = Relay::start(endpoint.clone(), &port_file)?;
     let mut worker = Command::new(std::env::current_exe()?)
         .args([
             "--ignored",
@@ -316,12 +417,21 @@ fn lost_native_release_reply_never_replays_the_action() -> Result<()> {
         thread::sleep(Duration::from_millis(10));
     }
     let output = worker.wait_with_output()?;
+    let relay_errors = relay.finish();
+    let diagnostic = json!({
+        "pressed":relay.state.pressed.load(Ordering::SeqCst),
+        "released":relay.state.released.load(Ordering::SeqCst),
+        "dropped":relay.state.dropped.load(Ordering::SeqCst),
+        "relay_errors":relay_errors,
+        "oracle_count":fixture.oracle()?["counter"]
+    });
     assert!(
         output.status.success(),
-        "worker failed: {} {}",
+        "worker failed: {diagnostic}\n{} {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(relay_errors.is_empty(), "{diagnostic}");
     assert_eq!(relay.state.pressed.load(Ordering::SeqCst), 1);
     assert_eq!(relay.state.released.load(Ordering::SeqCst), 1);
     assert_eq!(relay.state.dropped.load(Ordering::SeqCst), 1);
