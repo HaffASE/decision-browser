@@ -20,8 +20,8 @@ pub(crate) use matrix_browser::{
     run_existing_task_scenario_with_presentation,
 };
 pub use matrix_browser::{
-    MatrixPage, existing_chrome_available, run_existing_task_scenario, run_scenario,
-    run_task_scenario,
+    MatrixPage, MatrixPhaseTimings, existing_chrome_available, run_existing_task_scenario,
+    run_scenario, run_task_scenario,
 };
 
 pub type BrowserResult<T> = Result<T, Box<dyn Error + Send + Sync>>;

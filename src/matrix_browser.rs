@@ -15,6 +15,15 @@ pub(crate) enum ExistingTabPresentation {
     Background,
 }
 
+/// Monotonic browser phase totals for the deterministic benchmark runner.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MatrixPhaseTimings {
+    pub dispatch: Duration,
+    pub settle: Duration,
+    pub observe: Duration,
+    pub verify: Duration,
+}
+
 pub struct MatrixPage {
     cdp: Cdp,
     session: String,
@@ -24,6 +33,7 @@ pub struct MatrixPage {
     observed_choices: Vec<Value>,
     task_scope: bool,
     background_focus_emulation_unavailable: bool,
+    timings: MatrixPhaseTimings,
 }
 
 pub fn run_scenario<T>(
@@ -382,6 +392,7 @@ fn run_existing_endpoint_with_focus<T>(
             observed_choices: Vec::new(),
             task_scope: true,
             background_focus_emulation_unavailable,
+            timings: MatrixPhaseTimings::default(),
         };
         guard()?;
         let navigation = page
@@ -457,6 +468,7 @@ fn run_page<T>(
             observed_choices: Vec::new(),
             task_scope,
             background_focus_emulation_unavailable: false,
+            timings: MatrixPhaseTimings::default(),
         };
         let result = (|| {
             guard()?;
@@ -483,6 +495,10 @@ fn run_page<T>(
 }
 
 impl MatrixPage {
+    pub fn phase_timings(&self) -> MatrixPhaseTimings {
+        self.timings
+    }
+
     pub(crate) fn background_focus_emulation_unavailable(&self) -> bool {
         self.background_focus_emulation_unavailable
     }
@@ -540,7 +556,21 @@ impl MatrixPage {
     }
 
     pub fn snapshot(&mut self) -> BrowserResult<Value> {
-        self.cdp.settle_network()?;
+        self.settle_network()?;
+        let started = Instant::now();
+        let result = self.observe();
+        self.timings.observe += started.elapsed();
+        result
+    }
+
+    fn settle_network(&mut self) -> BrowserResult<()> {
+        let started = Instant::now();
+        let result = self.cdp.settle_network();
+        self.timings.settle += started.elapsed();
+        result
+    }
+
+    fn observe(&mut self) -> BrowserResult<Value> {
         self.ready()?;
         self.enter_world()?;
         let state = self.eval(OBSERVE)?;
@@ -658,6 +688,23 @@ impl MatrixPage {
     }
 
     pub fn act_guarded(
+        &mut self,
+        operation: &str,
+        target: &str,
+        value: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let started = Instant::now();
+        let result = self.dispatch_guarded(operation, target, value, guard);
+        self.timings.dispatch += started.elapsed();
+        result?;
+        let started = Instant::now();
+        thread::sleep(Duration::from_millis(200));
+        self.timings.settle += started.elapsed();
+        self.settle_network()
+    }
+
+    fn dispatch_guarded(
         &mut self,
         operation: &str,
         target: &str,
@@ -817,8 +864,6 @@ impl MatrixPage {
             }
             _ => return Err(failure("unsupported matrix operation")),
         }
-        thread::sleep(Duration::from_millis(200));
-        self.cdp.settle_network()?;
         Ok(())
     }
 
@@ -890,7 +935,14 @@ impl MatrixPage {
 
     /// Evaluate the entire public check list in one synchronous document observation.
     pub fn read_public_checks(&mut self, checks: &[Value]) -> BrowserResult<bool> {
-        self.cdp.settle_network()?;
+        self.settle_network()?;
+        let started = Instant::now();
+        let result = self.verify_public_checks(checks);
+        self.timings.verify += started.elapsed();
+        result
+    }
+
+    fn verify_public_checks(&mut self, checks: &[Value]) -> BrowserResult<bool> {
         self.ready()?;
         let encoded = serde_json::to_string(checks)?;
         // Keep the execution context from the approved snapshot. A replaced

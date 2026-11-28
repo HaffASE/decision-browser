@@ -10,6 +10,7 @@ use std::time::Duration;
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const CASES: &str = include_str!("../fixtures/cases.json");
 const WORKFLOWS: &str = include_str!("../fixtures/workflows.html");
+const SETTLE: &str = include_str!("../examples/browser-control/settle.html");
 
 pub struct Fixture {
     pub url: String,
@@ -57,6 +58,51 @@ pub fn start(name: &str) -> Result<Fixture> {
         .find(|case| case["name"] == name)
         .cloned()
         .ok_or("unknown matrix case")?;
+    start_spec(spec)
+}
+
+/// Start a deterministic UI-settlement acceptance fixture outside the frozen matrix.
+pub fn start_settle(name: &str, delay: Duration) -> Result<Fixture> {
+    let (goal, status, values, expected) = match name {
+        "counter" | "background_stream" => (
+            "Click Increase exactly three times until the counter reads Count: 3.",
+            "Count: 3",
+            json!({}),
+            json!([{"name":"increment"},{"name":"increment"},{"name":"increment"}]),
+        ),
+        "autocomplete" => (
+            "Enter orbital in Search, then select Orbital mechanics from the suggestions.",
+            "Selected: Orbital mechanics",
+            json!({"Search":"orbital"}),
+            json!([{"name":"selected","query":"orbital"}]),
+        ),
+        "delayed_menu" => (
+            "Open sections, then open Science headlines.",
+            "Science headlines",
+            json!({}),
+            json!([{"name":"open"},{"name":"section","section":"science"}]),
+        ),
+        "loading_overlay" => (
+            "Load result, wait for it to finish loading, then Confirm result.",
+            "Result confirmed",
+            json!({}),
+            json!([{"name":"load"},{"name":"confirm"}]),
+        ),
+        _ => return Err("unknown UI settlement fixture".into()),
+    };
+    if delay > Duration::from_secs(5) {
+        return Err("UI settlement fixture delay exceeds five seconds".into());
+    }
+    start_spec(json!({
+        "name":format!("settle_{name}"),"kind":"settle","scenario":name,
+        "goal":goal,"values":values,"expected_events":expected,"delay_ms":delay.as_millis(),
+        "checks":[{"type":"text_equals","target":"#status","value":status}],
+        "max_steps":30,"max_provider_calls":30,"timeout_s":15,"max_input_bytes":262144
+    }))
+}
+
+fn start_spec(spec: Value) -> Result<Fixture> {
+    let name = spec["name"].as_str().ok_or("fixture name missing")?;
     let state = Arc::new(Mutex::new(State::default()));
     let stop = Arc::new(AtomicBool::new(false));
     let (url, worker) = if spec["kind"] == "public" {
@@ -86,8 +132,9 @@ pub fn start(name: &str) -> Result<Fixture> {
                         }
                         let data = data.clone();
                         let shared = shared.clone();
+                        let stopped = stopped.clone();
                         connections.push(thread::spawn(move || {
-                            let _ = serve(stream, &data, &shared);
+                            let _ = serve(stream, &data, &shared, &stopped);
                         }));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -181,7 +228,12 @@ impl Drop for Fixture {
     }
 }
 
-fn serve(mut stream: TcpStream, spec: &Value, state: &Mutex<State>) -> Result<()> {
+fn serve(
+    mut stream: TcpStream,
+    spec: &Value,
+    state: &Mutex<State>,
+    stop: &AtomicBool,
+) -> Result<()> {
     // macOS accepts inherit the listener nonblocking mode. Each bounded worker
     // waits for a complete HTTP request using its socket read deadline.
     stream.set_nonblocking(false)?;
@@ -235,6 +287,9 @@ fn serve(mut stream: TcpStream, spec: &Value, state: &Mutex<State>) -> Result<()
     let Some(suffix) = parsed.path().strip_prefix(&root) else {
         return reply(&mut stream, 404, "text/plain", "not found", None);
     };
+    if spec["kind"] == "settle" {
+        return settle_request(&mut stream, &method, suffix, body, spec, state, stop);
+    }
     let mut state = state.lock().map_err(|_| "fixture state lock poisoned")?;
     if name == "counter" && suffix.is_empty() && parsed.query() == Some("control=native") {
         return native_counter(&mut stream, &method, &mut state);
@@ -285,6 +340,91 @@ fn reply(
         body.len()
     )?;
     Ok(())
+}
+
+fn settle_request(
+    stream: &mut TcpStream,
+    method: &str,
+    suffix: &str,
+    body: &str,
+    spec: &Value,
+    shared: &Mutex<State>,
+    stop: &AtomicBool,
+) -> Result<()> {
+    let scenario = spec["scenario"].as_str().unwrap();
+    if method == "GET" && suffix == "stream" && scenario == "background_stream" {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        )?;
+        for sequence in 0..1200 {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            write!(stream, "data: {sequence}\n\n")?;
+            stream.flush()?;
+            thread::sleep(Duration::from_millis(25));
+        }
+        return Ok(());
+    }
+    let mut state = shared.lock().map_err(|_| "fixture state lock poisoned")?;
+    let event = match (scenario, method, suffix) {
+        ("counter" | "background_stream", "POST", "increment") => {
+            state.count += 1;
+            Some(json!({"name":"increment"}))
+        }
+        ("autocomplete", "POST", "select") => {
+            let query = query_values(&reqwest::Url::parse(&format!("http://localhost/?{body}"))?);
+            Some(json!({"name":"selected","query":query["q"]}))
+        }
+        ("delayed_menu", "POST", "open") => Some(json!({"name":"open"})),
+        ("delayed_menu", "GET", "science") => Some(json!({"name":"section","section":"science"})),
+        ("loading_overlay", "POST", "load") => Some(json!({"name":"load"})),
+        ("loading_overlay", "POST", "confirm") => Some(json!({"name":"confirm"})),
+        _ => None,
+    };
+    if let Some(event) = event {
+        state.events.push(event);
+        if suffix == "science" {
+            return reply(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><title>Science</title><p id=\"status\">Science headlines</p>",
+                None,
+            );
+        }
+        return reply(
+            stream,
+            200,
+            "application/json",
+            &json!({"count":state.count}).to_string(),
+            None,
+        );
+    }
+    if method != "GET" || !suffix.is_empty() {
+        return reply(stream, 404, "text/plain", "not found", None);
+    }
+    let content = match scenario {
+        "counter" | "background_stream" => {
+            "<h1>Counter</h1><form action=\"increment\" method=\"post\"><button type=\"submit\">Increase</button></form><p id=\"status\">Count: 0</p>"
+        }
+        "autocomplete" => {
+            "<h1>Search</h1><form action=\"select\" method=\"post\"><label for=\"search\">Search</label><input id=\"search\" name=\"q\" role=\"combobox\" aria-controls=\"suggestions\" aria-expanded=\"false\" autocomplete=\"off\"><div id=\"suggestions\" role=\"listbox\" hidden><button type=\"submit\" role=\"option\">Orbital mechanics</button></div></form><p id=\"status\">Choose a result</p>"
+        }
+        "delayed_menu" => {
+            "<h1>News</h1><form action=\"open\" method=\"post\"><button type=\"submit\" aria-controls=\"sections\">Open sections</button></form><nav id=\"sections\" hidden><a href=\"science\">Science</a></nav><p id=\"status\">Choose a section</p>"
+        }
+        "loading_overlay" => {
+            "<h1>Results</h1><form id=\"load\" action=\"load\" method=\"post\"><button type=\"submit\">Load result</button></form><div id=\"result\" hidden><form id=\"confirmation\" action=\"confirm\" method=\"post\"><button id=\"confirm\" type=\"submit\" disabled>Confirm result</button></form><div id=\"overlay\">Loading result</div></div><p id=\"status\">Ready to load</p>"
+        }
+        _ => return Err("unknown UI settlement fixture".into()),
+    };
+    let page = SETTLE
+        .replace("__CONTENT__", content)
+        .replace("__SCENARIO__", &serde_json::to_string(scenario)?)
+        .replace("__DELAY__", &spec["delay_ms"].to_string());
+    reply(stream, 200, "text/html; charset=utf-8", &page, None)
 }
 
 fn native_counter(stream: &mut TcpStream, method: &str, state: &mut State) -> Result<()> {
@@ -688,6 +828,116 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn settlement_fixtures_preserve_the_frozen_matrix_and_bind_their_delay() {
+        for name in [
+            "counter",
+            "autocomplete",
+            "delayed_menu",
+            "loading_overlay",
+            "background_stream",
+        ] {
+            for delay_ms in [0, 50, 150, 250, 750] {
+                let fixture = start_settle(name, Duration::from_millis(delay_ms)).unwrap();
+                assert!(!fixture.verify().unwrap());
+                let response = local_client().get(&fixture.url).send().unwrap();
+                assert_eq!(response.status(), 200);
+                let page = response.text().unwrap();
+                assert!(page.contains(&format!("const delay = {delay_ms};")));
+                assert!(!page.contains("__CONTENT__"));
+                assert!(!page.contains("__SCENARIO__"));
+                assert!(!page.contains("__DELAY__"));
+            }
+        }
+        assert_eq!(names().len(), 21);
+        assert!(start_settle("unknown", Duration::ZERO).is_err());
+        assert!(start_settle("counter", Duration::from_secs(6)).is_err());
+    }
+
+    #[test]
+    fn settlement_oracles_require_the_exact_effect_sequence() {
+        let client = local_client();
+        for name in [
+            "counter",
+            "autocomplete",
+            "delayed_menu",
+            "loading_overlay",
+            "background_stream",
+        ] {
+            let fixture = start_settle(name, Duration::ZERO).unwrap();
+            let requests = match name {
+                "counter" | "background_stream" => {
+                    vec![("increment", ""), ("increment", ""), ("increment", "")]
+                }
+                "autocomplete" => vec![("select", "q=orbital")],
+                "delayed_menu" => vec![("open", ""), ("science", "")],
+                "loading_overlay" => vec![("load", ""), ("confirm", "")],
+                _ => unreachable!(),
+            };
+            for (index, (path, body)) in requests.iter().enumerate() {
+                let request = if *path == "science" {
+                    client.get(format!("{}{path}", fixture.url))
+                } else {
+                    client.post(format!("{}{path}", fixture.url)).body(*body)
+                };
+                assert_eq!(request.send().unwrap().status(), 200);
+                assert_eq!(fixture.verify().unwrap(), index + 1 == requests.len());
+            }
+            assert_eq!(
+                fixture.oracle().unwrap()["observed"],
+                fixture.spec["expected_events"]
+            );
+            let (path, body) = requests[0];
+            assert_eq!(
+                client
+                    .post(format!("{}{path}", fixture.url))
+                    .body(body)
+                    .send()
+                    .unwrap()
+                    .status(),
+                200
+            );
+            assert!(!fixture.verify().unwrap());
+        }
+    }
+
+    #[test]
+    fn settlement_stream_does_not_block_effects_or_fixture_cleanup() {
+        let fixture = start_settle("background_stream", Duration::ZERO).unwrap();
+        let url = reqwest::Url::parse(&fixture.url).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", url.port().unwrap())).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        write!(
+            stream,
+            "GET {}stream HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            url.path()
+        )
+        .unwrap();
+        let mut first = Vec::new();
+        while !first.windows(4).any(|part| part == b"\r\n\r\n") {
+            let mut chunk = [0u8; 512];
+            let size = stream.read(&mut chunk).unwrap();
+            assert!(size > 0 && first.len() < 4096);
+            first.extend_from_slice(&chunk[..size]);
+        }
+        assert!(
+            std::str::from_utf8(&first)
+                .unwrap()
+                .contains("text/event-stream")
+        );
+        let response = local_client()
+            .post(format!("{}increment", fixture.url))
+            .send()
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(fixture.oracle().unwrap()["counter"], 1);
+        let started = std::time::Instant::now();
+        drop(fixture);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
