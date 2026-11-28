@@ -648,7 +648,7 @@ impl MatrixPage {
         let deadline = self.cdp.deadline.min(Instant::now() + window);
         loop {
             guard()?;
-            if Instant::now() >= deadline {
+            if deadline.saturating_duration_since(Instant::now()) < STATE_POLL {
                 return Ok(UiSettlement::WindowElapsed);
             }
             match self.eval_until(
