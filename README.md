@@ -155,7 +155,7 @@ browser goal and values.
 | `typesafe` / `jev` | TypeSafe System One | `TYPESAFE_API_KEY` | `jev-1.14.0` via `jev-latest` |
 | `openrouter` | OpenRouter Decisions | `OPENROUTER_API_KEY` | — |
 | `opencode` | OpenCode Console System One | `OPENCODE_API_KEY` | — |
-| `gemini` | Gemini Decision through OpenCode Console | `OPENCODE_API_KEY` | `gemini-decision-1` |
+| `gemini` | [OpenCode Console API](docs/providers.md#gemini-decision-1) | `OPENCODE_API_KEY` | `gemini-decision-1` |
 | `local` / `nimble` | Loopback System One service | Optional operator configuration | — |
 
 On macOS, supported routes can load named Keychain credentials. Saved profiles
