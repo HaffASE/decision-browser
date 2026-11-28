@@ -83,8 +83,9 @@ verify the selected field value. Provide known form text in `values`.
 acknowledged task tab in a selected Chrome debugging session and shares that
 session's account access. For ordinary tasks without forms, start the server in
 `task_scope` and set `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT` to the chosen
-Chrome session's `DevToolsActivePort` file. Task navigation and requests follow
-the agreed origin, which can block cross-origin resources and transitions. Check
+Chrome session's `DevToolsActivePort` file. The task runs in a background tab
+and closes that tab at the end. Task navigation and requests follow the agreed
+origin, which can block cross-origin resources and transitions. Check
 `capabilities` before selecting a mode. [Browser control](docs/browser-control-stage-one.md)
 
 The runner enforces the request's step, provider-call, byte and elapsed-time

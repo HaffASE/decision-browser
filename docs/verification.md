@@ -70,6 +70,34 @@ to that browser's absolute `DevToolsActivePort` file first. Use
 page text can reach the selected live provider. Keep the observed outcomes and
 approval source with the [native host record](../tests/native/README.md).
 
+### Headed Chrome acceptance
+
+Start Chrome with a disposable profile and a local debugging port. Open two
+test tabs in one visible window and select the first. Record their IDs, URLs
+and visibility states. Observe visibility changes for both tabs throughout the
+run. Use the existing tabs as witnesses that either task-page focus path leaves
+the selected tab unchanged.
+
+Use a fresh Codex session with the candidate MCP executable running
+`serve --admission task_scope`. Set `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT`
+to the disposable profile's absolute `DevToolsActivePort` path. Start one
+`existing_chrome` task on the fixture's `/counter/?control=native` URL and
+request exactly three Increase clicks with the check `#status` equals
+`Count: 3`. Verify three fixture events, zero Decision Browser forms and a
+`verified` result. Confirm the task opened and closed a third tab in the
+same window, with the first tab still selected and both initial IDs intact.
+Record the Chrome version and platform alongside the result.
+
+Linux Verify runs both task-page focus paths under Xvfb, with no model calls.
+The fallback test forces the unsupported-focus branch in headed Chrome. Both
+runs check tab selection, three fixture events and task-tab cleanup.
+
+```sh
+DECISION_BROWSER_TEST_HEADED=1 xvfb-run -a cargo test --locked --lib \
+  browser::matrix_browser::tests::headed_background_task_ \
+  -- --ignored --test-threads=1
+```
+
 ## Timed browser matrix
 
 The standalone matrix uses the checked-in 21-case corpus, real CDP inputs,

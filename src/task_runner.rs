@@ -1,4 +1,7 @@
-use crate::browser::{BrowserResult, MatrixPage, run_existing_task_scenario, run_task_scenario};
+use crate::browser::{
+    BrowserResult, ExistingTabPresentation, MatrixPage,
+    run_existing_task_scenario_with_presentation, run_task_scenario,
+};
 use crate::native_policy::{Classification, classify, validate_url};
 use crate::provider::Provider;
 use serde_json::{Value, json};
@@ -348,6 +351,20 @@ fn finish(outcome: &mut TaskOutcome, has_checks: bool, unable: bool) {
 }
 
 pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) -> TaskOutcome {
+    execute_with_existing_tab(
+        request,
+        provider,
+        control,
+        ExistingTabPresentation::Foreground,
+    )
+}
+
+pub(crate) fn execute_with_existing_tab(
+    request: &Value,
+    provider: Provider,
+    control: &dyn RunControl,
+    presentation: ExistingTabPresentation,
+) -> TaskOutcome {
     let mut normalized = request.clone();
     if let Some(fields) = normalized.as_object_mut() {
         for (field, default) in [
@@ -477,16 +494,14 @@ pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) ->
             Some(provider.session()?)
         };
         alive(control, budget.deadline)?;
-        let runner = if mode == "existing_chrome" {
-            run_existing_task_scenario
-        } else {
-            run_task_scenario
-        };
-        let run = runner(
-            url,
-            budget.deadline.saturating_duration_since(Instant::now()),
-            &|| alive(control, budget.deadline),
-            |page: &mut MatrixPage| {
+        let deadline = budget.deadline;
+        let run = {
+            let run_page = |page: &mut MatrixPage| {
+                if page.background_focus_emulation_unavailable() {
+                    outcome
+                        .evidence
+                        .push("browser:background_focus_emulation_unavailable".to_owned());
+                }
                 let mut history = Vec::<String>::new();
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
@@ -714,8 +729,21 @@ pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) ->
                     }
                     history.push(selected.description.clone());
                 }
-            },
-        );
+            };
+            let timeout = deadline.saturating_duration_since(Instant::now());
+            let guard = || alive(control, deadline);
+            if mode == "existing_chrome" {
+                run_existing_task_scenario_with_presentation(
+                    url,
+                    timeout,
+                    &guard,
+                    presentation,
+                    run_page,
+                )
+            } else {
+                run_task_scenario(url, timeout, &guard, run_page)
+            }
+        };
         counters = Some(budget);
         run
     })();
@@ -744,6 +772,9 @@ pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) ->
                 "devtools_port_malformed" => "devtools_port_malformed",
                 "endpoint_rejected" => "endpoint_rejected",
                 "existing_chrome_unsupported" => "existing_chrome_unsupported",
+                "existing_chrome_background_unsupported" => {
+                    "existing_chrome_background_unsupported"
+                }
                 "declined" => "declined",
                 "admission_declined" => "admission_declined",
                 "admission_expired" => "admission_expired",
@@ -775,6 +806,7 @@ pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) ->
                     | "devtools_port_malformed"
                     | "endpoint_rejected"
                     | "existing_chrome_unsupported"
+                    | "existing_chrome_background_unsupported"
             );
             outcome.terminal =
                 if cleanup_unknown || unobserved_input || reason == "action_outcome_unknown" {

@@ -15,13 +15,37 @@ use tungstenite::{Message, WebSocket};
 
 #[path = "matrix_browser.rs"]
 mod matrix_browser;
-pub(crate) use matrix_browser::explicit_existing_chrome_available;
+pub(crate) use matrix_browser::{
+    ExistingTabPresentation, explicit_existing_chrome_available,
+    run_existing_task_scenario_with_presentation,
+};
 pub use matrix_browser::{
     MatrixPage, existing_chrome_available, run_existing_task_scenario, run_scenario,
     run_task_scenario,
 };
 
 pub type BrowserResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+#[derive(Debug)]
+struct CdpProtocolError {
+    method: String,
+    code: Option<i64>,
+    detail: Value,
+}
+
+impl std::fmt::Display for CdpProtocolError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "CDP {} failed: {}", self.method, self.detail)
+    }
+}
+
+impl Error for CdpProtocolError {}
+
+impl CdpProtocolError {
+    fn unsupported_command(&self, method: &str) -> bool {
+        self.method == method && matches!(self.code, Some(-32601 | -32602))
+    }
+}
 
 const COUNTER_HTML: &str = include_str!("../examples/browser-control/counter.html");
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -517,7 +541,12 @@ impl Cdp {
                 continue;
             }
             if let Some(error) = response.get("error") {
-                return Err(failure(format!("CDP {method} failed: {error}")));
+                return Err(CdpProtocolError {
+                    method: method.to_owned(),
+                    code: error["code"].as_i64(),
+                    detail: error.clone(),
+                }
+                .into());
             }
             return response
                 .get("result")
@@ -549,6 +578,15 @@ struct OwnedChrome {
 
 impl OwnedChrome {
     fn launch() -> BrowserResult<Self> {
+        Self::launch_with_headless(true)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    fn launch_headed() -> BrowserResult<Self> {
+        Self::launch_with_headless(false)
+    }
+
+    fn launch_with_headless(headless: bool) -> BrowserResult<Self> {
         let executable = chrome_executable()?;
         let profile = unique_profile()?;
         let mut command = Command::new(executable);
@@ -557,8 +595,10 @@ impl OwnedChrome {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        if headless {
+            command.arg("--headless=new");
+        }
         let child = command
-            .arg("--headless=new")
             .arg("--remote-debugging-port=0")
             .arg("--remote-debugging-address=127.0.0.1")
             .arg(format!("--user-data-dir={}", profile.display()))

@@ -5,6 +5,9 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+- Open task-scoped work in an existing Chrome session in a background tab.
+  Close the task tab at completion and keep the user's active tab in place.
+
 ## [0.2.3] - 2026-11-28
 
 - Allow ordinary tasks in an explicitly selected Chrome session under

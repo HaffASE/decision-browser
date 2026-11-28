@@ -1,4 +1,6 @@
-use super::{BrowserResult, Cdp, OwnedChrome, failure, number_field, string_field};
+use super::{
+    BrowserResult, Cdp, CdpProtocolError, OwnedChrome, failure, number_field, string_field,
+};
 use serde_json::{Value, json};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -6,6 +8,12 @@ use std::time::{Duration, Instant};
 const OBSERVE: &str = include_str!("../assets/matrix_observation.js");
 const CHECK_PUBLIC: &str = include_str!("../assets/functional_observation.js");
 const VIEWPORT: &str = "({width:innerWidth,height:innerHeight})";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExistingTabPresentation {
+    Foreground,
+    Background,
+}
 
 pub struct MatrixPage {
     cdp: Cdp,
@@ -15,6 +23,7 @@ pub struct MatrixPage {
     observed_url: String,
     observed_choices: Vec<Value>,
     task_scope: bool,
+    background_focus_emulation_unavailable: bool,
 }
 
 pub fn run_scenario<T>(
@@ -42,9 +51,25 @@ pub fn run_existing_task_scenario<T>(
     guard: &dyn Fn() -> BrowserResult<()>,
     run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
 ) -> BrowserResult<T> {
+    run_existing_task_scenario_with_presentation(
+        url,
+        timeout,
+        guard,
+        ExistingTabPresentation::Foreground,
+        run,
+    )
+}
+
+pub(crate) fn run_existing_task_scenario_with_presentation<T>(
+    url: &str,
+    timeout: Duration,
+    guard: &dyn Fn() -> BrowserResult<()>,
+    presentation: ExistingTabPresentation,
+    run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
+) -> BrowserResult<T> {
     let path = selected_devtools_file()?;
     let endpoint = read_devtools_file(&path)?;
-    run_existing_endpoint(&endpoint, url, timeout, guard, run)
+    run_existing_endpoint_with_presentation(&endpoint, url, timeout, guard, presentation, run)
 }
 
 pub fn existing_chrome_available() -> bool {
@@ -214,11 +239,99 @@ fn close_existing_target(endpoint: &str, target: &str, before: &[String]) -> Bro
     }
 }
 
+#[cfg(test)]
 fn run_existing_endpoint<T>(
     endpoint: &str,
     url: &str,
     timeout: Duration,
     guard: &dyn Fn() -> BrowserResult<()>,
+    run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
+) -> BrowserResult<T> {
+    run_existing_endpoint_with_presentation(
+        endpoint,
+        url,
+        timeout,
+        guard,
+        ExistingTabPresentation::Foreground,
+        run,
+    )
+}
+
+fn create_existing_target(
+    cdp: &mut Cdp,
+    presentation: ExistingTabPresentation,
+    before: &[String],
+) -> BrowserResult<String> {
+    let mut params = json!({"url":"about:blank"});
+    if presentation == ExistingTabPresentation::Background {
+        params["background"] = json!(true);
+    }
+    let created = cdp
+        .call("Target.createTarget", params, None)
+        .map_err(|error| {
+            if presentation == ExistingTabPresentation::Background
+                && error
+                    .downcast_ref::<CdpProtocolError>()
+                    .is_some_and(|error| error.unsupported_command("Target.createTarget"))
+            {
+                failure("existing_chrome_background_unsupported")
+            } else {
+                failure("cleanup_unknown")
+            }
+        })?;
+    let target = string_field(&created, "targetId").map_err(|_| failure("cleanup_unknown"))?;
+    if before.contains(&target) {
+        return Err(failure("cleanup_unknown"));
+    }
+    Ok(target)
+}
+
+fn enable_background_focus(cdp: &mut Cdp, session: &str) -> BrowserResult<bool> {
+    match cdp.call(
+        "Emulation.setFocusEmulationEnabled",
+        json!({"enabled":true}),
+        Some(session),
+    ) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if error
+                .downcast_ref::<CdpProtocolError>()
+                .is_some_and(|error| {
+                    error.unsupported_command("Emulation.setFocusEmulationEnabled")
+                }) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn run_existing_endpoint_with_presentation<T>(
+    endpoint: &str,
+    url: &str,
+    timeout: Duration,
+    guard: &dyn Fn() -> BrowserResult<()>,
+    presentation: ExistingTabPresentation,
+    run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
+) -> BrowserResult<T> {
+    run_existing_endpoint_with_focus(
+        endpoint,
+        url,
+        timeout,
+        guard,
+        presentation,
+        enable_background_focus,
+        run,
+    )
+}
+
+fn run_existing_endpoint_with_focus<T>(
+    endpoint: &str,
+    url: &str,
+    timeout: Duration,
+    guard: &dyn Fn() -> BrowserResult<()>,
+    presentation: ExistingTabPresentation,
+    enable_focus: impl FnOnce(&mut Cdp, &str) -> BrowserResult<bool>,
     run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
 ) -> BrowserResult<T> {
     guard()?;
@@ -246,13 +359,7 @@ fn run_existing_endpoint<T>(
     let mut cdp = Cdp::connect(endpoint, deadline)?;
     let before = target_inventory(&mut cdp)?;
     guard()?;
-    let created = cdp
-        .call("Target.createTarget", json!({"url":"about:blank"}), None)
-        .map_err(|_| failure("cleanup_unknown"))?;
-    let target = string_field(&created, "targetId").map_err(|_| failure("cleanup_unknown"))?;
-    if before.contains(&target) {
-        return Err(failure("cleanup_unknown"));
-    }
+    let target = create_existing_target(&mut cdp, presentation, &before)?;
     let result = (|| {
         let attached = cdp.call(
             "Target.attachToTarget",
@@ -262,6 +369,9 @@ fn run_existing_endpoint<T>(
         let session = string_field(&attached, "sessionId")?;
         cdp.call("Page.enable", json!({}), Some(&session))?;
         cdp.call("Runtime.enable", json!({}), Some(&session))?;
+        let background_focus_emulation_unavailable = presentation
+            == ExistingTabPresentation::Background
+            && !enable_focus(&mut cdp, &session)?;
         cdp.restrict_origin(&session, &parsed.origin().ascii_serialization())?;
         let mut page = MatrixPage {
             cdp,
@@ -271,6 +381,7 @@ fn run_existing_endpoint<T>(
             observed_url: String::new(),
             observed_choices: Vec::new(),
             task_scope: true,
+            background_focus_emulation_unavailable,
         };
         guard()?;
         let navigation = page
@@ -345,6 +456,7 @@ fn run_page<T>(
             observed_url: String::new(),
             observed_choices: Vec::new(),
             task_scope,
+            background_focus_emulation_unavailable: false,
         };
         let result = (|| {
             guard()?;
@@ -371,6 +483,10 @@ fn run_page<T>(
 }
 
 impl MatrixPage {
+    pub(crate) fn background_focus_emulation_unavailable(&self) -> bool {
+        self.background_focus_emulation_unavailable
+    }
+
     fn ready(&mut self) -> BrowserResult<()> {
         loop {
             let state = if self.task_scope {
@@ -459,10 +575,49 @@ impl MatrixPage {
         ))
     }
 
-    fn geometry(&mut self, target: &str) -> BrowserResult<Value> {
-        let element = self.element_expression(target)?;
+    fn geometry_expression(&self, element: &str) -> BrowserResult<String> {
         let expected_url = serde_json::to_string(&self.observed_url)?;
-        self.eval(&format!("(() => {{if(location.href!=={expected_url})return null; const e={element}; if(!e||!e.isConnected||e.disabled||globalThis.__matrixPrivateControl(e))return null; const r=e.getBoundingClientRect(); const x=r.x+r.width/2,y=r.y+r.height/2; const h=document.elementFromPoint(x,y); if(r.width<=0||r.height<=0||x<0||y<0||x>=innerWidth||y>=innerHeight||!(h===e||e.contains(h)))return null; return {{x,y,label:globalThis.__matrixLabel(e),value:e.value,current:e.type==='checkbox'||e.type==='radio'?String(e.checked):e.value,tag:e.tagName,type:e.type||'',effect:globalThis.__matrixEffect(e)}}; }})()"))
+        Ok(format!(
+            "(() => {{if(location.href!=={expected_url})return null; const e={element}; if(!e||!e.isConnected||e.disabled||globalThis.__matrixPrivateControl(e))return null; const r=e.getBoundingClientRect(); const x=r.x+r.width/2,y=r.y+r.height/2; const h=document.elementFromPoint(x,y); if(r.width<=0||r.height<=0||x<0||y<0||x>=innerWidth||y>=innerHeight||!(h===e||e.contains(h)))return null; return {{x,y,label:globalThis.__matrixLabel(e),value:e.value,current:e.type==='checkbox'||e.type==='radio'?String(e.checked):e.value,tag:e.tagName,type:e.type||'',effect:globalThis.__matrixEffect(e)}}; }})()"
+        ))
+    }
+
+    fn activate_background_control(
+        &mut self,
+        element: &str,
+        geometry_expression: &str,
+        expected_geometry: &Value,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        // Compare the renderer's own serialized observation and activate in one
+        // evaluation so page script cannot replace the checked target in between.
+        let expression = format!(
+            r#"(() => {{
+                if (JSON.stringify({geometry_expression}) !== {expected_geometry}) return false;
+                const e = {element};
+                if (e.matches(':disabled') || e.closest('[hidden],[inert]')) return false;
+                const link = e instanceof HTMLAnchorElement && e.hasAttribute('href');
+                const submitter = (e instanceof HTMLButtonElement || e instanceof HTMLInputElement)
+                    && e.type === 'submit' && e.form;
+                const toggle = e instanceof HTMLInputElement && ['checkbox', 'radio'].includes(e.type);
+                if (!link && !submitter && !toggle) return false;
+                if (link || submitter) {{
+                    const explicitTarget = link ? e.target : e.hasAttribute('formtarget') ? e.formTarget : e.form.target;
+                    const target = explicitTarget || document.querySelector('base[target]')?.target;
+                    if (target && target.toLowerCase() !== '_self') return false;
+                }}
+                if (e.hasAttribute('download')) return false;
+                HTMLElement.prototype.click.call(e);
+                return true;
+            }})()"#
+        );
+        guard()?;
+        if self.eval(&expression)? != true {
+            return Err(failure(
+                "background activation target became stale or unsupported",
+            ));
+        }
+        Ok(())
     }
 
     fn focus(&mut self, target: &str) -> BrowserResult<()> {
@@ -528,7 +683,23 @@ impl MatrixPage {
                 )?;
             }
             "click" | "submit" | "fill" | "select" | "enter" => {
-                let geometry = self.geometry(target)?;
+                let element = self.element_expression(target)?;
+                let geometry_expression = self.geometry_expression(&element)?;
+                let background_activation = self.background_focus_emulation_unavailable
+                    && matches!(operation, "click" | "submit");
+                let observed_geometry;
+                let geometry = if background_activation {
+                    observed_geometry =
+                        self.eval(&format!("JSON.stringify({geometry_expression})"))?;
+                    serde_json::from_str(
+                        observed_geometry
+                            .as_str()
+                            .ok_or_else(|| failure("background activation geometry missing"))?,
+                    )?
+                } else {
+                    observed_geometry = Value::Null;
+                    self.eval(&geometry_expression)?
+                };
                 if geometry.is_null() {
                     return Err(failure("target became stale, obscured or offscreen"));
                 }
@@ -617,6 +788,14 @@ impl MatrixPage {
                                 .call("Input.dispatchKeyEvent", event, Some(&self.session))?;
                         }
                     }
+                    _ if background_activation => {
+                        self.activate_background_control(
+                            &element,
+                            &geometry_expression,
+                            &observed_geometry,
+                            guard,
+                        )?;
+                    }
                     _ => {
                         let x = number_field(&geometry, "x")?;
                         let y = number_field(&geometry, "y")?;
@@ -626,7 +805,7 @@ impl MatrixPage {
                             json!({"type":"mouseMoved","x":x,"y":y}),
                             Some(&self.session),
                         )?;
-                        if self.geometry(target)? != geometry {
+                        if self.eval(&geometry_expression)? != geometry {
                             return Err(failure("target changed after hover"));
                         }
                         for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
@@ -764,6 +943,255 @@ _ => return Err(failure("unsupported matrix check")),
 mod tests {
     use super::*;
     use crate::browser::CounterServer;
+
+    fn stub_existing_run(
+        presentation: ExistingTabPresentation,
+        focus_error: Option<Value>,
+        completion_error: Option<&str>,
+    ) -> BrowserResult<(BrowserResult<bool>, Vec<Value>)> {
+        use std::net::TcpListener;
+        use tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let peer = thread::spawn(move || -> BrowserResult<Vec<Value>> {
+            let mut requests = Vec::new();
+            for connection in 0..2 {
+                let (stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut socket = tungstenite::accept(stream)?;
+                loop {
+                    let message = match socket.read() {
+                        Ok(Message::Text(text)) => text,
+                        Ok(_) => continue,
+                        Err(_) => break,
+                    };
+                    let request: Value = serde_json::from_str(&message)?;
+                    let method = request["method"].as_str().unwrap();
+                    requests.push(request.clone());
+                    let mut reply = json!({"id":request["id"]});
+                    if method == "Emulation.setFocusEmulationEnabled"
+                        && let Some(error) = focus_error.as_ref()
+                    {
+                        reply["error"] = error.clone();
+                    } else {
+                        reply["result"] = match method {
+                            "Target.getTargets" => json!({"targetInfos":[
+                                {"targetId":"foreign-a","type":"page"},
+                                {"targetId":"foreign-b","type":"page"}
+                            ]}),
+                            "Target.createTarget" => json!({"targetId":"owned-task"}),
+                            "Target.attachToTarget" => json!({"sessionId":"owned-session"}),
+                            "Runtime.evaluate" => json!({"result":{"value":true}}),
+                            "Target.closeTarget" => json!({"success":true}),
+                            _ => json!({}),
+                        };
+                    }
+                    socket.send(Message::Text(reply.to_string().into()))?;
+                    if connection == 1 && method == "Target.getTargets" {
+                        break;
+                    }
+                }
+            }
+            Ok(requests)
+        });
+        let result = run_existing_endpoint_with_presentation(
+            &endpoint,
+            "http://127.0.0.1:8080/counter/",
+            Duration::from_secs(5),
+            &|| Ok(()),
+            presentation,
+            |page| {
+                if let Some(reason) = completion_error {
+                    return Err(failure(reason));
+                }
+                Ok(page.background_focus_emulation_unavailable())
+            },
+        );
+        let requests = peer.join().expect("test browser peer panicked")?;
+        Ok((result, requests))
+    }
+
+    fn assert_owned_tab_commands(requests: &[Value], presentation: ExistingTabPresentation) {
+        let creates = requests
+            .iter()
+            .filter(|request| request["method"] == "Target.createTarget")
+            .collect::<Vec<_>>();
+        assert_eq!(creates.len(), 1);
+        let expected = if presentation == ExistingTabPresentation::Background {
+            json!({"url":"about:blank","background":true})
+        } else {
+            json!({"url":"about:blank"})
+        };
+        assert_eq!(creates[0]["params"], expected);
+        let closes = requests
+            .iter()
+            .filter(|request| request["method"] == "Target.closeTarget")
+            .collect::<Vec<_>>();
+        assert_eq!(closes.len(), 1);
+        assert_eq!(closes[0]["params"]["targetId"], "owned-task");
+        assert!(requests.iter().all(|request| !matches!(
+            request["method"].as_str(),
+            Some("Target.activateTarget" | "Browser.close")
+        )));
+        for request in requests {
+            if request.get("sessionId").is_some() {
+                assert_eq!(request["sessionId"], "owned-session");
+            }
+        }
+    }
+
+    #[test]
+    fn background_existing_tab_scopes_focus_and_cleanup_to_its_owned_session() -> BrowserResult<()>
+    {
+        let (result, requests) =
+            stub_existing_run(ExistingTabPresentation::Background, None, None)?;
+        assert!(!result?);
+        assert_owned_tab_commands(&requests, ExistingTabPresentation::Background);
+        let focus = requests
+            .iter()
+            .filter(|request| request["method"] == "Emulation.setFocusEmulationEnabled")
+            .collect::<Vec<_>>();
+        assert_eq!(focus.len(), 1);
+        assert_eq!(focus[0]["sessionId"], "owned-session");
+        assert_eq!(focus[0]["params"], json!({"enabled":true}));
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_existing_tab_keeps_the_original_protocol() -> BrowserResult<()> {
+        let (result, requests) =
+            stub_existing_run(ExistingTabPresentation::Foreground, None, None)?;
+        assert!(!result?);
+        assert_owned_tab_commands(&requests, ExistingTabPresentation::Foreground);
+        assert!(
+            requests
+                .iter()
+                .all(|request| { request["method"] != "Emulation.setFocusEmulationEnabled" })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_focus_emulation_uses_background_without_activating_tabs() -> BrowserResult<()> {
+        for code in [-32601, -32602] {
+            let (result, requests) = stub_existing_run(
+                ExistingTabPresentation::Background,
+                Some(json!({"code":code,"message":"Synthetic unsupported command"})),
+                None,
+            )?;
+            assert!(result?);
+            assert_owned_tab_commands(&requests, ExistingTabPresentation::Background);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn transport_failure_never_becomes_focus_emulation_fallback() -> BrowserResult<()> {
+        use std::net::TcpListener;
+        use tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            let Message::Text(text) = socket.read()? else {
+                return Err(failure("expected focus command"));
+            };
+            let request: Value = serde_json::from_str(&text)?;
+            assert_eq!(request["method"], "Emulation.setFocusEmulationEnabled");
+            assert_eq!(request["sessionId"], "owned-session");
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        assert!(enable_background_focus(&mut cdp, "owned-session").is_err());
+        drop(cdp);
+        peer.join().expect("test browser peer panicked")
+    }
+
+    #[test]
+    fn background_setup_and_execution_failures_still_close_only_the_task_tab() -> BrowserResult<()>
+    {
+        let (result, requests) = stub_existing_run(
+            ExistingTabPresentation::Background,
+            Some(json!({"code":-32000,"message":"Synthetic session failure"})),
+            None,
+        )?;
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .downcast_ref::<CdpProtocolError>()
+                .is_some()
+        );
+        assert_owned_tab_commands(&requests, ExistingTabPresentation::Background);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request["method"] != "Page.navigate")
+        );
+        for reason in ["cancelled", "budget_limit"] {
+            let (result, requests) =
+                stub_existing_run(ExistingTabPresentation::Background, None, Some(reason))?;
+            assert_eq!(result.err().unwrap().to_string(), reason);
+            assert_owned_tab_commands(&requests, ExistingTabPresentation::Background);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_background_creation_is_never_retried() -> BrowserResult<()> {
+        use std::net::TcpListener;
+        use tungstenite::Message;
+
+        for code in [None, Some(-32602), Some(-32000)] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+            let peer = thread::spawn(move || -> BrowserResult<Value> {
+                let (stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut socket = tungstenite::accept(stream)?;
+                let Message::Text(text) = socket.read()? else {
+                    return Err(failure("expected creation command"));
+                };
+                let request: Value = serde_json::from_str(&text)?;
+                if let Some(code) = code {
+                    socket.send(Message::Text(
+                        json!({
+                            "id":request["id"],
+                            "error":{"code":code,"message":"Synthetic creation failure"}
+                        })
+                        .to_string()
+                        .into(),
+                    ))?;
+                    assert!(socket.read().is_err(), "creation was unexpectedly retried");
+                }
+                Ok(request)
+            });
+            let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+            let result = create_existing_target(
+                &mut cdp,
+                ExistingTabPresentation::Background,
+                &["foreign-a".to_owned()],
+            );
+            let expected = if code == Some(-32602) {
+                "existing_chrome_background_unsupported"
+            } else {
+                "cleanup_unknown"
+            };
+            assert_eq!(result.err().unwrap().to_string(), expected);
+            drop(cdp);
+            let request = peer.join().expect("test browser peer panicked")?;
+            assert_eq!(request["method"], "Target.createTarget");
+            assert_eq!(
+                request["params"],
+                json!({"url":"about:blank","background":true})
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires an installed sandboxed Chrome"]
@@ -966,39 +1394,51 @@ mod tests {
             assert_eq!(foreign.call("Network.setCookie",json!({"url":fixture.url,"name":"db_existing_sentinel","value":"retained","sameSite":"Lax"}),Some(&session))?["success"],true);
             foreign.call("Network.setCookie", json!({"name":"owned_test_session","value":"existing-context-marker","url":fixture.url}), Some(&session))?;
             let before = target_inventory(&mut foreign)?;
-            run_existing_endpoint(
-                &endpoint,
-                &fixture.url,
-                Duration::from_secs(15),
-                &|| Ok(()),
-                |page| {
-                    let snapshot = page.snapshot()?;
-                    assert_eq!(
-                        page.cdp.evaluate(
-                            "document.cookie.includes('db_existing_sentinel=retained')",
-                            &page.session
-                        )?,
-                        true
-                    );
-                    assert_eq!(
+            for presentation in [
+                ExistingTabPresentation::Foreground,
+                ExistingTabPresentation::Background,
+            ] {
+                run_existing_endpoint_with_presentation(
+                    &endpoint,
+                    &fixture.url,
+                    Duration::from_secs(15),
+                    &|| Ok(()),
+                    presentation,
+                    |page| {
+                        assert!(!page.background_focus_emulation_unavailable());
+                        let snapshot = page.snapshot()?;
+                        assert_eq!(
+                            page.cdp.evaluate(
+                                "document.cookie.includes('db_existing_sentinel=retained')",
+                                &page.session
+                            )?,
+                            true
+                        );
+                        assert_eq!(
                         page.eval(
                             "document.cookie.includes('owned_test_session=existing-context-marker')"
                         )?,
                         true
                     );
-                    let button = snapshot["choices"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .find(|item| item["label"] == "inc")
-                        .ok_or_else(|| failure("counter missing"))?;
-                    page.act_guarded("click", button["id"].as_str().unwrap(), None, &|| Ok(()))?;
-                    assert!(page.read_check(
-                        &json!({"type":"text_equals","target":"#count","value":"1"})
-                    )?);
-                    Ok(())
-                },
-            )?;
+                        let button = snapshot["choices"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|item| item["label"] == "inc")
+                            .ok_or_else(|| failure("counter missing"))?;
+                        page.act_guarded(
+                            "click",
+                            button["id"].as_str().unwrap(),
+                            None,
+                            &|| Ok(()),
+                        )?;
+                        assert!(page.read_check(
+                            &json!({"type":"text_equals","target":"#count","value":"1"})
+                        )?);
+                        Ok(())
+                    },
+                )?;
+            }
             assert!(foreign.evaluate("location.href==='about:blank' && document.title==='untouched' && document.querySelector('#sentinel').textContent==='foreign marker'",&session)?==true);
             let cookies = foreign.call(
                 "Network.getCookies",
@@ -1025,6 +1465,206 @@ mod tests {
         let cleanup = chrome.finish();
         result.and(cleanup)
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires explicit DECISION_BROWSER_TEST_HEADED=1 and a headed Chrome display"]
+    fn headed_background_task_preserves_the_selected_tab_and_existing_targets() -> BrowserResult<()>
+    {
+        check_headed_background_counter(enable_background_focus, false)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires explicit DECISION_BROWSER_TEST_HEADED=1 and a headed Chrome display"]
+    fn headed_background_task_fallback_preserves_the_selected_tab() -> BrowserResult<()> {
+        check_headed_background_counter(|_, _| Ok(false), true)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_headed_background_counter(
+        enable_focus: fn(&mut Cdp, &str) -> BrowserResult<bool>,
+        fallback: bool,
+    ) -> BrowserResult<()> {
+        if std::env::var("DECISION_BROWSER_TEST_HEADED").as_deref() != Ok("1") {
+            return Ok(());
+        }
+        let fixture = crate::matrix_fixtures::start("counter")?;
+        let mut chrome = OwnedChrome::launch_headed()?;
+        let result = (|| {
+            let endpoint = chrome.debugging_endpoint(Instant::now() + Duration::from_secs(15))?;
+            let mut witness = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(45))?;
+            let original = target_inventory(&mut witness)?;
+            assert_eq!(
+                original.len(),
+                1,
+                "disposable Chrome must own one initial tab"
+            );
+            let active_id = &original[0];
+            let created = witness.call(
+                "Target.createTarget",
+                json!({"url":"about:blank","background":true}),
+                None,
+            )?;
+            let hidden_id = string_field(&created, "targetId")?;
+            witness.call("Target.activateTarget", json!({"targetId":active_id}), None)?;
+            let window = witness.call(
+                "Browser.getWindowForTarget",
+                json!({"targetId":active_id}),
+                None,
+            )?;
+            assert!(window["windowId"].is_u64());
+            let hidden_window = witness.call(
+                "Browser.getWindowForTarget",
+                json!({"targetId":hidden_id}),
+                None,
+            )?;
+            assert_eq!(window["windowId"], hidden_window["windowId"]);
+            let mut sessions = Vec::new();
+            for (target, title) in [(active_id, "sentinel-a"), (&hidden_id, "sentinel-b")] {
+                let attached = witness.call(
+                    "Target.attachToTarget",
+                    json!({"targetId":target,"flatten":true}),
+                    None,
+                )?;
+                let session = string_field(&attached, "sessionId")?;
+                witness.call("Runtime.enable", json!({}), Some(&session))?;
+                witness.evaluate(
+                    &format!(
+                        "document.title={};document.body.textContent=document.title;true",
+                        serde_json::to_string(title)?
+                    ),
+                    &session,
+                )?;
+                sessions.push(session);
+            }
+            let selected = &sessions[0];
+            let hidden = &sessions[1];
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let active_visible =
+                    witness.evaluate("document.visibilityState==='visible'", selected)? == true;
+                let other_hidden =
+                    witness.evaluate("document.visibilityState==='hidden'", hidden)? == true;
+                if active_visible && other_hidden {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "sentinel tab selection did not settle"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            let observe = "({url:location.href,title:document.title,text:document.body.textContent,visibility:document.visibilityState,changes:globalThis.__visibilityChanges})";
+            for session in &sessions {
+                witness.evaluate(
+                    "globalThis.__visibilityChanges=[];document.addEventListener('visibilitychange',()=>globalThis.__visibilityChanges.push(document.visibilityState));true",
+                    session,
+                )?;
+            }
+            let initial_selected = witness.evaluate(observe, selected)?;
+            let initial_hidden = witness.evaluate(observe, hidden)?;
+            let mut before = target_inventory(&mut witness)?;
+            before.sort();
+            assert_eq!(before.len(), 2);
+
+            run_existing_endpoint_with_focus(
+                &endpoint,
+                &format!("{}?control=native", fixture.url),
+                Duration::from_secs(20),
+                &|| Ok(()),
+                ExistingTabPresentation::Background,
+                enable_focus,
+                |page| {
+                    assert_eq!(page.background_focus_emulation_unavailable(), fallback);
+                    let targets = target_inventory(&mut witness)?;
+                    let new_targets: Vec<_> = targets
+                        .iter()
+                        .filter(|target| !before.contains(target))
+                        .collect();
+                    assert_eq!(new_targets.len(), 1);
+                    let task_window = witness.call(
+                        "Browser.getWindowForTarget",
+                        json!({"targetId":new_targets[0]}),
+                        None,
+                    )?;
+                    assert_eq!(window["windowId"], task_window["windowId"]);
+                    for step in 0..3 {
+                        let snapshot = page.snapshot()?;
+                        let button = snapshot["choices"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|choice| choice["label"] == "Increase")
+                            .ok_or_else(|| failure("native counter control missing"))?;
+                        let button_id = string_field(button, "id")?;
+                        if fallback && step == 0 {
+                            let task = witness.call(
+                                "Target.attachToTarget",
+                                json!({"targetId":new_targets[0],"flatten":true}),
+                                None,
+                            )?;
+                            let task_session = string_field(&task, "sessionId")?;
+                            let witness = std::cell::RefCell::new(&mut witness);
+                            let before_validation = std::cell::Cell::new(true);
+                            let error = page
+                                .act_guarded("click", &button_id, None, &|| {
+                                    if !before_validation.replace(false) {
+                                        witness.borrow_mut().evaluate(
+                                            "document.querySelector('#increment').textContent='Changed'",
+                                            &task_session,
+                                        )?;
+                                    }
+                                    Ok(())
+                                })
+                                .unwrap_err();
+                            assert_eq!(
+                                error.to_string(),
+                                "background activation target became stale or unsupported"
+                            );
+                            assert_eq!(fixture.oracle()?["counter"], 0);
+                            witness.borrow_mut().evaluate(
+                                "document.querySelector('#increment').textContent='Increase'",
+                                &task_session,
+                            )?;
+                        }
+                        page.act_guarded("click", &button_id, None, &|| Ok(()))?;
+                        assert_eq!(witness.evaluate(observe, selected)?, initial_selected);
+                        assert_eq!(witness.evaluate(observe, hidden)?, initial_hidden);
+                    }
+                    // Each native submit loads a new document. Bind the checks
+                    // to its snapshot, as the task runner does on its next turn.
+                    page.snapshot()?;
+                    assert!(page.read_public_checks(&[json!({
+                        "kind":"text","target":"#status","expected":"Count: 3"
+                    })])?);
+                    Ok(())
+                },
+            )?;
+            assert_eq!(witness.evaluate(observe, selected)?, initial_selected);
+            assert_eq!(witness.evaluate(observe, hidden)?, initial_hidden);
+            let mut after = target_inventory(&mut witness)?;
+            after.sort();
+            assert_eq!(before, after, "only the task target may be closed");
+            let oracle = fixture.oracle()?;
+            assert_eq!(oracle["counter"], 3);
+            assert_eq!(oracle["success"], true);
+            assert_eq!(oracle["observed"].as_array().unwrap().len(), 3);
+            assert!(
+                oracle["observed"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|event| { event["name"] == "increment" })
+            );
+            // The disposable test owner closes Chrome after recording tab preservation.
+            let _ = witness.call("Browser.close", json!({}), None);
+            Ok(())
+        })();
+        let cleanup = chrome.finish();
+        result.and(cleanup)
+    }
+
     struct HttpProbe {
         url: String,
         hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,

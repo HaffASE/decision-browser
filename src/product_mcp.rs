@@ -1,6 +1,6 @@
 //! Retained six-tool MCP lifecycle with request-bound form admission.
 use crate::{
-    browser::explicit_existing_chrome_available,
+    browser::{ExistingTabPresentation, explicit_existing_chrome_available},
     provider::Provider,
     sha256_hex as sha,
     task_runner::{self, RunControl, TaskOutcome},
@@ -35,6 +35,13 @@ fn body(value: Value, error: bool) -> Value {
 }
 fn domain(code: &str) -> Value {
     body(json!({"error":code}), true)
+}
+fn existing_tab_presentation(admission: &str, request: &Value) -> ExistingTabPresentation {
+    if admission == "task_scope" && request["mode"] == "existing_chrome" {
+        ExistingTabPresentation::Background
+    } else {
+        ExistingTabPresentation::Foreground
+    }
 }
 fn reply(id: &Value, result: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":result})
@@ -291,6 +298,7 @@ impl Server {
                     request["limits"]["max_seconds"].as_f64().unwrap_or(120.0),
                 ),
         });
+        let presentation = existing_tab_presentation(&self.mode, request);
         let request = request.clone();
         let result = json!({"run_id":id,"terminal":"queued","functional":"not_run","visual_diagnostic":if request["visual"]==true{"not_run"}else{"not_requested"},"usage":{"calls":0,"input_bytes":0,"output_bytes":0,"steps":0,"stored_bytes":0},"timings":{},"artifact_ids":[],"reason":"preparing_admission","recovery":null,"admission_class":"unresolved","effect_guarantee":"none","development_only":false,"last_url":null,"evidence":[]});
         let blocked = request["privacy"]["blocked_literals"]
@@ -309,7 +317,12 @@ impl Server {
         let events = self.events.clone();
         let worker = thread::spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                task_runner::execute(&request, provider, worker_gate.as_ref())
+                task_runner::execute_with_existing_tab(
+                    &request,
+                    provider,
+                    worker_gate.as_ref(),
+                    presentation,
+                )
             })).unwrap_or_else(|_| TaskOutcome {
                 terminal:"outcome_unknown".to_owned(), functional:"failed".to_owned(), visual_diagnostic:if request["visual"]==true {"not_run".to_owned()} else {"not_requested".to_owned()},
                 reason:Some("cleanup_unknown".to_owned()), last_url:None,
@@ -795,6 +808,25 @@ mod tests {
             Some(Err("task_scope_expansion_required"))
         );
     }
+    #[test]
+    fn only_task_scoped_work_in_existing_chrome_uses_a_background_tab() {
+        for admission in ["task_scope", "standard_form"] {
+            for request in [
+                json!({}),
+                json!({"mode":"isolated"}),
+                json!({"mode":"existing_chrome"}),
+            ] {
+                assert_eq!(
+                    matches!(
+                        existing_tab_presentation(admission, &request),
+                        ExistingTabPresentation::Background
+                    ),
+                    admission == "task_scope" && request["mode"] == "existing_chrome",
+                );
+            }
+        }
+    }
+
     #[test]
     fn task_scope_requires_the_recorded_origin_and_ordinary_classification() {
         let mut server = server();
