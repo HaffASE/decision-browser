@@ -2,9 +2,8 @@
 
 Version 0.2 starts the native Rust compatibility line. Choose a macOS arm64 or
 Linux x64 archive from the
-[v0.2.3 release](https://github.com/HaffASE/decision-browser/releases/tag/v0.2.3).
-Use that release for task-scoped work in an existing Chrome session. The npm
-commands below install version 0.2.2.
+[v0.3.0 release](https://github.com/HaffASE/decision-browser/releases/tag/v0.3.0).
+The npm commands below install the same version.
 
 Install a reviewed native archive matching the operating system and CPU. Chrome
 or Chromium and the coding client are separate prerequisites. The archive
@@ -16,8 +15,8 @@ See [native build and archive verification](native-installation.md).
 Install Node.js 20 or newer and Chrome or Chromium, then run from your project.
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser@0.2.2 -- decision-browser setup codex
-npm exec --yes --package=@haffa/decision-browser@0.2.2 -- decision-browser configure openai
+npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser setup codex
+npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser configure openai
 ```
 
 Choose `claude` or `both` for the client. The public package contains both
@@ -29,7 +28,7 @@ MCP prompts. Supply provider credentials using the [provider guide](providers.md
 To update a registered project, close its coding client and run the new package.
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser@0.2.2 -- decision-browser upgrade codex
+npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser upgrade codex
 ```
 
 ## Register a project
@@ -124,9 +123,9 @@ registration.
 The task creates and owns an acknowledged tab in that session. Existing account
 cookies are shared. The task's exact-origin scope can prevent cross-origin
 navigation, form submissions and externally hosted resources. The server closes
-its task tab after execution and leaves existing tabs open. The 0.3.0 source
-candidate creates the task tab in the background and keeps the active tab
-selected. [Headed Chrome verification](verification.md#headed-chrome-acceptance)
+its task tab after execution and leaves existing tabs open. Version 0.3.0 opens
+the task tab in the background and keeps the active tab selected.
+[Headed Chrome verification](verification.md#headed-chrome-acceptance)
 
 ## Historical distributions
 

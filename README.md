@@ -6,16 +6,13 @@ controls, selects bounded actions through the configured model, rechecks each
 target through CDP and returns a verifiable result. Scoped page extraction can
 return text, links or tables without a model provider.
 
-[Download v0.2.3](https://github.com/HaffASE/decision-browser/releases/tag/v0.2.3) ·
+[Download v0.3.0](https://github.com/HaffASE/decision-browser/releases/tag/v0.3.0) ·
 [Installation](docs/installation.md) · [MCP tools](#mcp-tools) ·
 [Providers](docs/providers.md) · [Benchmarks](#benchmarks) ·
 [Verification](docs/verification.md) ·
 [Release procedure](docs/releasing.md)
 
 ## Quick start
-
-The commands below install published versions. The 0.3.0 features and
-verification results described on this branch apply to the source candidate.
 
 Release archives are available for macOS arm64 and Linux x86-64. Check the
 archive against the release's `SHA256SUMS`, then extract it. Keep Chrome or
@@ -50,12 +47,11 @@ Chrome and the coding client are separate prerequisites. See the
 
 ### Install through npm
 
-With Node.js 20 or newer, run the published npm version 0.2.2 from your project.
-For task-scoped work in an existing Chrome session, use the v0.2.3 archive above.
+With Node.js 20 or newer, run the published npm version 0.3.0 from your project.
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser@0.2.2 -- decision-browser setup codex
-npm exec --yes --package=@haffa/decision-browser@0.2.2 -- decision-browser configure openai
+npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser setup codex
+npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser configure openai
 ```
 
 The package includes the Rust executables for macOS arm64 and Linux x64 and
@@ -89,15 +85,15 @@ acknowledged task tab in a selected Chrome debugging session and shares that
 session's account access. To admit ordinary actions without a Decision Browser
 form, start the server in `task_scope` and set
 `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT` to the chosen Chrome session's
-`DevToolsActivePort` file. In the 0.3.0 candidate the tab opens in the
-background, the active tab stays selected, and cleanup closes the task tab.
+`DevToolsActivePort` file. In 0.3.0 the tab opens in the background, the active
+tab stays selected, and cleanup closes the task tab.
 Task navigation and requests follow the agreed
 origin, which can block cross-origin resources and transitions. Check
 `capabilities` before selecting a mode. [Browser control](docs/browser-control-stage-one.md)
 
-Ordinary actions in the source candidate wait briefly for relevant UI changes,
-including delayed autocomplete suggestions. The observer recognizes ARIA
-controls, editable fields, viewport text, and controls in open shadow roots.
+Ordinary actions wait briefly for relevant UI changes, including delayed
+autocomplete suggestions. The observer recognizes ARIA controls, editable
+fields, viewport text, and controls in open shadow roots.
 Same-origin iframe actions remain disabled.
 
 The runner enforces the request's step, provider-call, byte and elapsed-time
