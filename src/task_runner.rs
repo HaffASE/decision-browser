@@ -1322,33 +1322,15 @@ mod tests {
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn a_check_free_native_task_can_finish_without_verification() {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        let worker = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    stream
-                        .set_read_timeout(Some(Duration::from_millis(500)))
-                        .unwrap();
-                    let mut request = [0; 1024];
-                    let _ = stream.read(&mut request);
-                    let body = "<!doctype html><h1>Read this heading</h1>";
-                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        });
+        let fixture = crate::matrix_fixtures::start("navigate").unwrap();
+        let url = format!("{}details", fixture.url);
         let control = Admitted {
             allow_actions: true,
             proposals: AtomicUsize::new(0),
         };
         let request = json!({"goal":"Read the heading", "start_url":url});
         let result = execute(&request, Provider::Fixture, &control);
-        worker.join().unwrap();
+        assert!(fixture.verify().unwrap());
         assert_eq!(
             result.terminal, "completed_unverified",
             "{:?}",
