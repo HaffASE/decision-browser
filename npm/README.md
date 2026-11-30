@@ -4,11 +4,12 @@ The public `@haffa/decision-browser` package contains the Rust executables for
 macOS arm64 and Linux x64. The launcher selects the matching executable and
 checks its SHA-256 before running it. Node.js 20 or newer is required.
 
-Install Chrome or Chromium separately, then run from your project.
+Install Chrome or Chromium separately, then run the published 0.3.0 package
+from your project.
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser -- decision-browser setup codex
-npm exec --yes --package=@haffa/decision-browser -- decision-browser configure openai
+npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser setup codex
+npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser configure openai
 ```
 
 Choose `claude` or `both` for the other client registrations. `setup` copies the
@@ -28,6 +29,21 @@ Maintainers can test a reviewed local tarball in a fresh directory.
 ```sh
 npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-VERSION.tgz -- decision-browser --version
 ```
+
+A local package built from the current source offers guided setup in a
+terminal.
+
+```sh
+npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-VERSION.tgz -- decision-browser setup
+```
+
+The wizard asks for an existing project directory, coding client and provider,
+then offers existing credentials or hidden key input for hosted providers.
+Review the choices before installation. A saved key belongs to the shared
+private provider profile, normally in your user configuration directory. Setup reports its progress and
+ends with a readable summary. Supply a client or `--project` to skip the
+corresponding question. For unattended registration and machine output, use
+`install codex --json` with an explicit `--project` path.
 
 The checked-in package template stays private. The release builder creates the
 public package after verifying both platform candidates.

@@ -4,11 +4,305 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 type Environment = BTreeMap<String, String>;
+
+pub(crate) struct ProviderSelection {
+    pub provider: String,
+    pub key_name: &'static str,
+    pub custom_endpoint: bool,
+    pub saved_key: bool,
+    pub profile: PathBuf,
+}
+
+fn canonical_provider(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Jev => "typesafe",
+        Provider::Luna => "openai",
+        Provider::Gemini => "gemini",
+        Provider::OpenRouter => "openrouter",
+        Provider::OpenCode => "opencode",
+        Provider::Local => "local",
+        Provider::Fixture => "fixture",
+    }
+}
+
+pub(crate) fn provider_selection(provider: Option<&str>) -> ProviderResult<ProviderSelection> {
+    selection_for(&environment()?, provider)
+}
+
+fn selection_for(env: &Environment, provider: Option<&str>) -> ProviderResult<ProviderSelection> {
+    let saved = load_profile(env)?;
+    let name = provider
+        .or_else(|| {
+            saved
+                .as_ref()?
+                .get("DECISION_BROWSER_PROVIDER")
+                .map(String::as_str)
+        })
+        .unwrap_or("openai");
+    let provider = Provider::from_name(name)?;
+    if matches!(provider, Provider::Fixture) {
+        return Err(failure("invalid_provider"));
+    }
+    let same_route = saved
+        .as_ref()
+        .and_then(|saved| settings(saved, None).ok())
+        .filter(|saved| saved.provider.name() == provider.name());
+    Ok(ProviderSelection {
+        provider: canonical_provider(provider).to_owned(),
+        key_name: provider_key_name(provider),
+        custom_endpoint: same_route
+            .as_ref()
+            .is_some_and(|saved| !preset_endpoint(provider, &saved.endpoint)),
+        saved_key: same_route.as_ref().is_some_and(|saved| saved.key.is_some()),
+        profile: profile_path(env)?,
+    })
+}
+
+pub(crate) fn save_provider_selection(
+    provider: &str,
+    key: Option<&str>,
+) -> ProviderResult<PathBuf> {
+    save_selection_for(&environment()?, provider, key)
+}
+
+fn save_selection_for(env: &Environment, name: &str, key: Option<&str>) -> ProviderResult<PathBuf> {
+    let provider = Provider::from_name(name)?;
+    if matches!(provider, Provider::Fixture) {
+        return Err(failure("invalid_provider"));
+    }
+    if key.is_some() && validate_key(key)?.is_none() {
+        return Err(failure("invalid_provider_config"));
+    }
+    if cfg!(windows) && key.is_some() {
+        return Err(failure("profile_credentials_unsupported"));
+    }
+    let path = profile_path(env)?;
+    let directory = prepare_profile_directory(&path)?;
+    let saved = load_profile(env)?;
+    let mut selected = saved
+        .filter(|saved| {
+            settings(saved, None).is_ok_and(|saved| saved.provider.name() == provider.name())
+        })
+        .unwrap_or_default();
+    selected.insert(
+        "DECISION_BROWSER_PROVIDER".to_owned(),
+        canonical_provider(provider).to_owned(),
+    );
+    if let Some(key) = key {
+        let previous = settings(&selected, None)?;
+        if !preset_endpoint(provider, &previous.endpoint) {
+            return Err(failure("credential_route_mismatch"));
+        }
+        selected.insert("DECISION_BROWSER_API_KEY".to_owned(), key.to_owned());
+    }
+    settings(&selected, None)?;
+    let mut profile = json!({"version": 1});
+    for (field, variable) in [
+        ("provider", "DECISION_BROWSER_PROVIDER"),
+        ("endpoint", "DECISION_BROWSER_ENDPOINT"),
+        ("model", "DECISION_BROWSER_MODEL"),
+        ("api_key", "DECISION_BROWSER_API_KEY"),
+        ("max_choices", "DECISION_BROWSER_MAX_CHOICES"),
+    ] {
+        if let Some(value) = selected.get(variable) {
+            profile[field] = if field == "max_choices" {
+                json!(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| failure("invalid_profile"))?
+                )
+            } else {
+                json!(value)
+            };
+        }
+    }
+    let payload = serde_json::to_vec_pretty(&profile).map_err(|_| failure("invalid_profile"))?;
+    if payload.len() > 16_384 {
+        return Err(failure("invalid_profile"));
+    }
+    write_profile(&path, &directory, &payload)?;
+    Ok(path)
+}
+
+struct ProfileDirectory {
+    #[cfg(unix)]
+    file: File,
+}
+
+fn prepare_profile_directory(path: &Path) -> ProviderResult<ProfileDirectory> {
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(failure("unsafe_profile_path"));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(failure("profile_unreadable")),
+        }
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| failure("invalid_profile_path"))?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(parent)
+        .map_err(|_| failure("profile_write_failed"))?;
+    check_parents(path)?;
+    private(
+        &fs::metadata(parent).map_err(|_| failure("profile_unreadable"))?,
+        true,
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(parent)
+            .map_err(|_| failure("profile_write_failed"))?;
+        private(
+            &directory
+                .metadata()
+                .map_err(|_| failure("profile_unreadable"))?,
+            true,
+        )?;
+        if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(failure("profile_busy"));
+        }
+        Ok(ProfileDirectory { file: directory })
+    }
+    #[cfg(not(unix))]
+    Ok(ProfileDirectory {})
+}
+
+fn write_profile(path: &Path, directory: &ProfileDirectory, payload: &[u8]) -> ProviderResult<()> {
+    #[cfg(unix)]
+    let directory = &directory.file;
+    #[cfg(not(unix))]
+    let _ = directory;
+    let parent = path
+        .parent()
+        .ok_or_else(|| failure("invalid_profile_path"))?;
+    let name = format!(
+        ".provider-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| failure("profile_write_failed"))?
+            .as_nanos()
+    );
+    #[cfg(not(unix))]
+    let temporary = parent.join(&name);
+    let mut created = false;
+    let result = (|| -> ProviderResult<()> {
+        check_parents(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let held = directory
+                .metadata()
+                .map_err(|_| failure("profile_write_failed"))?;
+            let current =
+                fs::symlink_metadata(parent).map_err(|_| failure("profile_write_failed"))?;
+            private(&current, true)?;
+            if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+                return Err(failure("unsafe_profile_path"));
+            }
+        }
+        #[cfg(unix)]
+        let mut file = {
+            use std::ffi::CString;
+            use std::os::fd::{AsRawFd, FromRawFd};
+            let filename =
+                CString::new(name.as_str()).map_err(|_| failure("invalid_profile_path"))?;
+            let descriptor = unsafe {
+                libc::openat(
+                    directory.as_raw_fd(),
+                    filename.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o600,
+                )
+            };
+            if descriptor < 0 {
+                return Err(failure("profile_write_failed"));
+            }
+            unsafe { File::from_raw_fd(descriptor) }
+        };
+        #[cfg(not(unix))]
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|_| failure("profile_write_failed"))?;
+        created = true;
+        file.write_all(payload)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| failure("profile_write_failed"))?;
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            use std::os::fd::AsRawFd;
+            use std::os::unix::ffi::OsStrExt;
+            let name = CString::new(name.as_str()).map_err(|_| failure("invalid_profile_path"))?;
+            let destination = CString::new(
+                path.file_name()
+                    .ok_or_else(|| failure("invalid_profile_path"))?
+                    .as_bytes(),
+            )
+            .map_err(|_| failure("invalid_profile_path"))?;
+            if unsafe {
+                libc::renameat(
+                    directory.as_raw_fd(),
+                    name.as_ptr(),
+                    directory.as_raw_fd(),
+                    destination.as_ptr(),
+                )
+            } != 0
+            {
+                return Err(failure("profile_write_failed"));
+            }
+            created = false;
+            directory
+                .sync_all()
+                .map_err(|_| failure("profile_write_failed"))?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::rename(&temporary, path).map_err(|_| failure("profile_write_failed"))?;
+            created = false;
+        }
+        Ok(())
+    })();
+    if result.is_err() && created {
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            use std::os::fd::AsRawFd;
+            if let Ok(name) = CString::new(name) {
+                unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
 
 pub(super) struct Settings {
     pub provider: Provider,
@@ -253,7 +547,7 @@ fn validate_model(value: &str) -> ProviderResult<()> {
     Ok(())
 }
 
-fn provider_key_name(provider: Provider) -> &'static str {
+pub(crate) fn provider_key_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Jev => "TYPESAFE_API_KEY",
         Provider::Luna => "OPENAI_API_KEY",
@@ -294,7 +588,7 @@ pub(super) fn status(
                     && keychain_present(settings.provider));
             let ready = present || matches!(settings.provider, Provider::Local);
             json!({
-                "provider": match settings.provider { Provider::Jev => "typesafe", Provider::Luna => "openai", Provider::Gemini => "gemini", Provider::OpenRouter => "openrouter", Provider::OpenCode => "opencode", Provider::Local => "local", Provider::Fixture => "fixture" },
+                "provider": canonical_provider(settings.provider),
                 "api_key_present": present, "provider_ready": ready,
                 "provider_error": if ready { Value::Null } else { json!("missing_api_key") },
                 "text_generation": if matches!(settings.provider, Provider::Luna) { "native" } else if settings.text.is_some() { "configured" } else { "unconfigured" }, "visual": "unsupported"
@@ -376,7 +670,16 @@ fn load_profile(env: &Environment) -> ProviderResult<Option<Environment>> {
         .map_err(|_| failure("profile_unreadable"))?,
         true,
     )?;
-    let file = File::open(&path).map_err(|_| failure("profile_unreadable"))?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(&path)
+        .map_err(|_| failure("profile_unreadable"))?;
     let opened = file.metadata().map_err(|_| failure("profile_unreadable"))?;
     private(&opened, false)?;
     let after = fs::symlink_metadata(&path).map_err(|_| failure("profile_unreadable"))?;
@@ -468,6 +771,185 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    #[cfg(unix)]
+    struct ProfileFixture {
+        root: PathBuf,
+        path: PathBuf,
+        env: Environment,
+    }
+
+    #[cfg(unix)]
+    impl ProfileFixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+                "provider-write-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&root).unwrap();
+            let path = root.join("private/provider.json");
+            let env = env(&[("DECISION_BROWSER_CONFIG_FILE", path.to_str().unwrap())]);
+            Self { root, path, env }
+        }
+
+        fn replace(&self, value: &[u8]) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&self.path, value).unwrap();
+            fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ProfileFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_selection_saves_private_keys_and_clears_switched_route() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = ProfileFixture::new();
+        let initial = selection_for(&fixture.env, None).unwrap();
+        assert_eq!(initial.provider, "openai");
+        assert!(!initial.saved_key);
+        save_selection_for(&fixture.env, "jev", Some("synthetic-profile-key")).unwrap();
+        let saved = load_profile(&fixture.env).unwrap().unwrap();
+        assert_eq!(saved["DECISION_BROWSER_PROVIDER"], "typesafe");
+        assert_eq!(saved["DECISION_BROWSER_API_KEY"], "synthetic-profile-key");
+        assert_eq!(
+            fs::metadata(&fixture.path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(fixture.path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        let selected = selection_for(&fixture.env, None).unwrap();
+        assert_eq!(selected.provider, "typesafe");
+        assert_eq!(selected.key_name, "TYPESAFE_API_KEY");
+        assert!(selected.saved_key);
+        save_selection_for(&fixture.env, "typesafe", None).unwrap();
+        assert_eq!(load_profile(&fixture.env).unwrap().unwrap(), saved);
+        save_selection_for(&fixture.env, "gemini", None).unwrap();
+        let switched = load_profile(&fixture.env).unwrap().unwrap();
+        assert_eq!(switched["DECISION_BROWSER_PROVIDER"], "gemini");
+        assert!(!switched.contains_key("DECISION_BROWSER_API_KEY"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_profile_is_preserved_and_rejects_new_preset_key() {
+        let fixture = ProfileFixture::new();
+        save_selection_for(&fixture.env, "typesafe", None).unwrap();
+        fixture.replace(br#"{"version":1,"provider":"typesafe","endpoint":"https://private.example/v1/systemone","model":"custom-model","max_choices":26,"api_key":"old-custom-secret"}"#);
+        let selected = selection_for(&fixture.env, Some("jev")).unwrap();
+        assert!(selected.custom_endpoint && selected.saved_key);
+        save_selection_for(&fixture.env, "jev", None).unwrap();
+        let before = fs::read(&fixture.path).unwrap();
+        assert_eq!(
+            save_selection_for(&fixture.env, "jev", Some("synthetic-new-key"))
+                .unwrap_err()
+                .to_string(),
+            "credential_route_mismatch"
+        );
+        assert_eq!(fs::read(&fixture.path).unwrap(), before);
+        save_selection_for(&fixture.env, "gemini", Some("synthetic-new-key")).unwrap();
+        let switched = load_profile(&fixture.env).unwrap().unwrap();
+        assert!(!switched.contains_key("DECISION_BROWSER_ENDPOINT"));
+        assert!(!switched.contains_key("DECISION_BROWSER_MODEL"));
+        assert!(!switched.contains_key("DECISION_BROWSER_MAX_CHOICES"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_existing_profiles_and_keys_are_preserved_without_diagnostics_leak() {
+        let fixture = ProfileFixture::new();
+        save_selection_for(&fixture.env, "openai", None).unwrap();
+        for raw in [
+            br#"{"version":1,"provider":"openai","provider":"typesafe"}"#.as_slice(),
+            br#"{"version":1,"provider":"openai","unexpected":"synthetic-secret"}"#,
+            b"{synthetic-secret}",
+        ] {
+            fixture.replace(raw);
+            let error = save_selection_for(&fixture.env, "local", None).unwrap_err();
+            assert!(!error.to_string().contains("synthetic-secret"));
+            assert_eq!(fs::read(&fixture.path).unwrap(), raw);
+        }
+        fixture.replace(br#"{"version":1,"provider":"openai"}"#);
+        let before = fs::read(&fixture.path).unwrap();
+        for key in ["", "synthetic-secret\n", "synthetic secret"] {
+            assert!(save_selection_for(&fixture.env, "openai", Some(key)).is_err());
+            assert_eq!(fs::read(&fixture.path).unwrap(), before);
+        }
+        assert_eq!(
+            fs::read_dir(fixture.path.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_writes_refuse_links_permissions_and_concurrent_writer() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = ProfileFixture::new();
+        save_selection_for(&fixture.env, "local", None).unwrap();
+        let before = fs::read(&fixture.path).unwrap();
+        let _directory = prepare_profile_directory(&fixture.path).unwrap();
+        assert_eq!(
+            save_selection_for(&fixture.env, "openai", None)
+                .unwrap_err()
+                .to_string(),
+            "profile_busy"
+        );
+        drop(_directory);
+        fs::set_permissions(
+            fixture.path.parent().unwrap(),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(save_selection_for(&fixture.env, "openai", None).is_err());
+        fs::set_permissions(
+            fixture.path.parent().unwrap(),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let target = fixture.root.join("target");
+        fs::rename(&fixture.path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &fixture.path).unwrap();
+        assert!(save_selection_for(&fixture.env, "openai", None).is_err());
+        assert_eq!(fs::read(target).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn moved_profile_directory_is_rejected_before_writing_secret() {
+        let fixture = ProfileFixture::new();
+        save_selection_for(&fixture.env, "local", None).unwrap();
+        let directory = prepare_profile_directory(&fixture.path).unwrap();
+        let old_parent = fixture.root.join("moved");
+        fs::rename(fixture.path.parent().unwrap(), &old_parent).unwrap();
+        fs::create_dir(fixture.path.parent().unwrap()).unwrap();
+        assert!(write_profile(&fixture.path, &directory, b"synthetic-secret").is_err());
+        assert_eq!(
+            fs::read_dir(fixture.path.parent().unwrap())
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(fs::read_dir(old_parent).unwrap().count(), 1);
     }
     #[test]
     fn default_and_aliases_resolve_without_provider_calls() {

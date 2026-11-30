@@ -10,6 +10,47 @@ or Chromium and the coding client are separate prerequisites. The archive
 contains a Rust executable, license notices, manifest and SHA-256 checksums.
 See [native build and archive verification](native-installation.md).
 
+## Guided setup from the current source
+
+The current source adds a terminal wizard. Build it locally or use a reviewed
+local package built from this source.
+
+```sh
+cargo build --locked --release --bin decision-browser
+./target/release/decision-browser setup
+```
+
+The wizard asks for an existing project directory, Codex or Claude Code (or
+both), and the provider. Choose a hosted provider to use existing credentials
+or enter a key through hidden input. Choose a local System One service for a
+keyless local route, or keep the current provider settings. Setup displays the
+selected project, client and provider for review before writing files, then
+reports progress and the installed paths in a readable summary.
+
+Supply `--project /absolute/path/project` to skip the directory question, and
+`setup codex`, `setup claude` or `setup both` to skip the client question.
+Running the executable without arguments, or `install` without a client, opens
+the same wizard in a terminal. `install codex` remains available for unattended
+registration. Installation and configuration commands accept `--json` for
+machine output, which is also the default outside a terminal.
+
+Provider settings are shared across projects. On supported Unix hosts, an
+entered key is saved unencrypted in `~/.config/decision-browser/provider.json`
+with private file permissions. An absolute `DECISION_BROWSER_CONFIG_FILE`
+selects another profile. Existing environment or macOS Keychain credentials
+can be used without entering a key. Read the [provider guide](providers.md)
+for credential precedence.
+
+Cancelling before confirmation leaves the project and provider profile
+untouched. Setup saves the selected provider only after the project
+registrations have been verified. A provider-save failure therefore leaves
+the installed project available for retry. Setup performs no model API call.
+Restart the coding client after installation and review its trust and MCP
+prompts. API access and a real browser task require their own verification.
+
+The published 0.3.0 commands below use that release's separate registration
+and provider-selection steps.
+
 ## Install through npm
 
 Install Node.js 20 or newer and Chrome or Chromium, then run from your project.
@@ -33,7 +74,7 @@ npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser upgra
 
 ## Register a project
 
-Extract the archive after checking its outer hash, then check the enclosed
+For the published 0.3.0 archive, check its outer hash, then check the enclosed
 `SHA256SUMS`. Run its executable with the selected project.
 
 ```sh
@@ -67,7 +108,7 @@ decision-browser doctor --json --project /absolute/path/project
 ```
 
 Choose `typesafe`, `gemini`, `openrouter`, `opencode` or `local` for another
-preset. `configure` saves the selected preset in the private profile at
+preset. `configure PROVIDER` saves the selected preset in the private profile at
 `~/.config/decision-browser/provider.json`. Supply credentials through the
 selected route's environment or macOS Keychain settings before the client
 starts the server. Read `doctor.provider` for actual prerequisites and use a

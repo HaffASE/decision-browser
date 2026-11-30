@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -19,19 +19,27 @@ const MAX_CONFIG: u64 = 4 * 1024 * 1024;
 const MAX_INTENT: u64 = 64 * 1024 * 1024;
 const SKILL: &str = include_str!("../assets/native-skill.md");
 mod recovery;
+mod wizard;
+
+pub(crate) fn interactive_terminal() -> bool {
+    std::io::stdin().is_terminal()
+        && std::io::stderr().is_terminal()
+        && std::io::stdout().is_terminal()
+}
 
 pub fn dispatch(args: &[String]) -> Result<()> {
     let mut options = Options::parse(args)?;
-    if args.first().is_some_and(|command| command == "setup") && !options.client_explicit {
-        options.clients = choose_setup_client(
-            std::io::stdin().is_terminal(),
-            &mut std::io::stdin().lock(),
-            &mut std::io::stderr(),
-        )?;
-    }
     if options.command == "configure" {
         return configure(&options);
     }
+    let selection = if options.guided(interactive_terminal()) {
+        wizard::collect(&mut options)?
+    } else {
+        if args[0] == "setup" && !options.client_explicit {
+            return Err("Unattended setup requires a client. Use install codex, install claude or install both.".into());
+        }
+        None
+    };
     let project = options.project.canonicalize()?;
     if !project.is_dir() {
         return Err("project must be an existing directory".into());
@@ -76,34 +84,156 @@ pub fn dispatch(args: &[String]) -> Result<()> {
             Ok(())
         }
         "setup" | "install" | "upgrade" | "uninstall" => {
-            let lease = lock(&project)?;
-            install(
-                &project,
-                &std::env::current_exe()?,
-                &options.clients,
-                options.command == "uninstall",
-            )?;
-            drop(lease);
-            let status = inspect(&project)?;
-            let clear = status["status"] == "clear";
-            println!("{status}");
-            if clear {
-                Ok(())
-            } else {
-                Err("installation barrier requires inspection".into())
-            }
+            install_project(&project, &options, selection)
         }
         _ => Err("unsupported installation command".into()),
     }
 }
 
+fn install_project(
+    project: &Path,
+    options: &Options,
+    selection: Option<wizard::Selection>,
+) -> Result<()> {
+    let human = !options.json && interactive_terminal();
+    let uninstall = options.command == "uninstall";
+    if human {
+        if uninstall {
+            eprintln!("Removing managed MCP registrations and skills…");
+        } else {
+            eprintln!(
+                "Copying and checking the native executable, then registering MCP and the skill…"
+            );
+        }
+    }
+    let lease = lock(project)?;
+    install(
+        project,
+        &std::env::current_exe()?,
+        &options.clients,
+        uninstall,
+    )?;
+    drop(lease);
+    let status = inspect(project)?;
+    if !human {
+        println!("{status}");
+    }
+    if status["status"] != "clear" {
+        return Err("installation barrier requires inspection with install-status".into());
+    }
+    if !uninstall
+        && options.clients.iter().any(|client| {
+            let record = &status["clients"][client];
+            record["registration_matches"] != true || record["executable_present"] != true
+        })
+    {
+        return Err("project registration could not be verified; run install-status".into());
+    }
+    if human {
+        println!(
+            "{} in {}",
+            if uninstall {
+                "Uninstalled"
+            } else {
+                "Installed"
+            },
+            project.display()
+        );
+        for client in &options.clients {
+            println!(
+                "  {}  ({}, {})",
+                client_label(client),
+                configuration_path(client),
+                skill_path(client)
+            );
+        }
+    }
+    if let Some(selection) = selection {
+        finish_provider_setup(project, &options.clients, &selection)?;
+    } else if options.guided(human) {
+        println!("Provider: kept current configuration.");
+    }
+    if human && !uninstall {
+        let labels = options
+            .clients
+            .iter()
+            .map(|client| client_label(client))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        println!(
+            "Next: restart {labels} in this project, review its MCP prompts, and ask it to call capabilities."
+        );
+    }
+    Ok(())
+}
+
+fn finish_provider_setup(
+    project: &Path,
+    clients: &[String],
+    selection: &wizard::Selection,
+) -> Result<()> {
+    let path = crate::provider::save_provider_selection(&selection.provider, selection.key.as_deref())
+        .map_err(|error| format!("The project installation succeeded. Provider setup failed ({error}). Run setup again to finish."))?;
+    println!(
+        "Provider: {} (saved in {})",
+        selection.provider,
+        path.display()
+    );
+    let installed = manifest(project)?;
+    for client in clients {
+        let env = &installed["clients"][client]["config"]["env"];
+        if env.get("DECISION_BROWSER_PROVIDER").is_some()
+            || env.get("DECISION_BROWSER_ENDPOINT").is_some()
+            || env["DECISION_BROWSER_CONFIG_FILE"]
+                .as_str()
+                .is_some_and(|value| Path::new(value) != path)
+        {
+            println!(
+                "{} has a project-level provider override. Review the decision_browser settings in {} to use this profile.",
+                client_label(client),
+                configuration_path(client)
+            );
+        }
+    }
+    if let Some(warning) =
+        provider_environment_warning(&selection.provider, |name| std::env::var_os(name).is_some())?
+    {
+        println!("{warning}");
+    }
+    Ok(())
+}
+
+fn provider_environment_warning(
+    provider: &str,
+    is_set: impl Fn(&str) -> bool,
+) -> Result<Option<String>> {
+    let provider = crate::provider::Provider::from_name(provider)?;
+    let mut names = vec![
+        "DECISION_BROWSER_PROVIDER",
+        "DECISION_BROWSER_ENDPOINT",
+        "DECISION_BROWSER_MODEL",
+        "DECISION_BROWSER_MAX_CHOICES",
+        "DECISION_BROWSER_API_KEY",
+    ];
+    if !matches!(provider, crate::provider::Provider::Local) {
+        names.push(crate::provider::provider_key_name(provider));
+    }
+    names.retain(|name| is_set(name));
+    Ok((!names.is_empty()).then(|| format!(
+        "Environment overrides ({}) may take precedence over the saved profile. Review these variables in the coding client's environment to use the saved settings.",
+        names.join(", ")
+    )))
+}
+
 struct Options {
     command: String,
     project: PathBuf,
+    project_explicit: bool,
     clients: Vec<String>,
     client_explicit: bool,
     provider: Option<String>,
     apply: bool,
+    json: bool,
 }
 
 impl Options {
@@ -111,15 +241,18 @@ impl Options {
         let mut result = Self {
             command: args.first().ok_or("installation command required")?.clone(),
             project: std::env::current_dir()?,
+            project_explicit: false,
             clients: vec!["codex".to_owned()],
             client_explicit: false,
             provider: None,
             apply: false,
+            json: false,
         };
         let mut args = args.iter().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--project" => {
+                    result.project_explicit = true;
                     result.project = PathBuf::from(args.next().ok_or("--project needs a path")?)
                 }
                 "--client" => {
@@ -133,38 +266,34 @@ impl Options {
                 "--upgrade" => result.command = "upgrade".to_owned(),
                 "--uninstall" => result.command = "uninstall".to_owned(),
                 "--apply" => result.apply = true,
-                "--json" => {}
+                "--json" => result.json = true,
                 "jev" | "luna" | "gemini" | "openai" | "typesafe" | "openrouter" | "opencode"
                 | "local" | "nimble"
                     if result.command == "configure" =>
                 {
                     result.provider = Some(arg.clone())
                 }
-                _ => return Err(format!("unknown installation argument: {arg}").into()),
+                _ => {
+                    return Err("unknown installation argument; see decision-browser --help".into());
+                }
             }
         }
         Ok(result)
     }
+
+    fn guided(&self, terminal: bool) -> bool {
+        terminal
+            && !self.json
+            && (self.command == "setup" || self.command == "install" && !self.client_explicit)
+    }
 }
 
-fn choose_setup_client(
-    terminal: bool,
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-) -> Result<Vec<String>> {
-    if !terminal {
-        return Err("setup requires a client in noninteractive mode; use setup codex, setup claude or setup both".into());
+fn client_label(client: &str) -> &'static str {
+    if client == "codex" {
+        "Codex"
+    } else {
+        "Claude Code"
     }
-    write!(
-        output,
-        "Choose the MCP client (codex, claude or both; empty to cancel): "
-    )?;
-    output.flush()?;
-    let mut answer = String::new();
-    if input.read_line(&mut answer)? == 0 || answer.trim().is_empty() {
-        return Err("setup cancelled before installation".into());
-    }
-    clients(answer.trim())
 }
 
 fn clients(name: &str) -> Result<Vec<String>> {
@@ -1036,68 +1165,91 @@ fn configure(options: &Options) -> Result<()> {
         .provider
         .as_deref()
         .ok_or("configure requires openai, typesafe, gemini, openrouter, opencode or local")?;
-    let path = if let Some(path) = std::env::var_os("DECISION_BROWSER_CONFIG_FILE") {
-        PathBuf::from(path)
+    let path = crate::provider::save_provider_selection(provider, None)?;
+    if options.json || !interactive_terminal() {
+        println!(
+            "{}",
+            json!({"status":"configured","provider":provider,"profile":path,"credential_source":"existing_configuration"})
+        );
     } else {
-        PathBuf::from(std::env::var_os("HOME").ok_or("HOME is unavailable")?)
-            .join(".config/decision-browser/provider.json")
-    };
-    if !path.is_absolute() {
-        return Err("provider profile path must be absolute".into());
+        println!("Provider {provider} saved in {}.", path.display());
+        println!(
+            "Use setup to enter an API key, or supply the provider credential in your client environment."
+        );
     }
-    let mut ancestor = Some(path.as_path());
-    while let Some(current) = ancestor {
-        if fs::symlink_metadata(current).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err("symlink in provider profile path".into());
-        }
-        ancestor = current.parent();
-    }
-    #[cfg(unix)]
-    if path.exists() {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = fs::metadata(&path)?;
-        if metadata.mode() & 0o077 != 0 || metadata.uid() != unsafe { libc::geteuid() } {
-            return Err("provider profile must be private and owned by the current user".into());
-        }
-    }
-    let canonical = match provider {
-        "jev" => "typesafe",
-        "luna" => "openai",
-        "nimble" => "local",
-        name => name,
-    };
-    if canonical == "fixture" {
-        return Err("fixture configuration is limited to explicit development runs".into());
-    }
-    let mut profile: Value = match read(&path)? {
-        Some(bytes) => serde_json::from_slice(&bytes)?,
-        None => json!({"version":1}),
-    };
-    let object = profile.as_object_mut().ok_or("invalid provider profile")?;
-    let previous = object.get("provider").and_then(Value::as_str).unwrap_or("");
-    let previous = match previous {
-        "jev" => "typesafe",
-        "luna" => "openai",
-        name => name,
-    };
-    if previous != canonical {
-        for key in ["api_key", "endpoint", "model", "max_choices"] {
-            object.remove(key);
-        }
-    }
-    object.insert("version".to_owned(), json!(1));
-    object.insert("provider".to_owned(), json!(canonical));
-    write_atomic(&path, Some(&serde_json::to_vec(&profile)?))?;
-    println!(
-        "{}",
-        json!({"status":"configured","provider":provider,"profile":path,"credential_source":"macos_keychain"})
-    );
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_override_warning_lists_relevant_names_without_values() -> Result<()> {
+        let canary = "private-key-canary-do-not-display";
+        let env = std::collections::BTreeMap::from([
+            ("DECISION_BROWSER_PROVIDER", "gemini"),
+            (
+                "DECISION_BROWSER_ENDPOINT",
+                "https://private.example/v1/systemone",
+            ),
+            ("DECISION_BROWSER_MODEL", "private-model"),
+            ("DECISION_BROWSER_MAX_CHOICES", "26"),
+            ("DECISION_BROWSER_API_KEY", canary),
+            ("TYPESAFE_API_KEY", canary),
+            ("OPENAI_API_KEY", canary),
+            ("OPENCODE_API_KEY", canary),
+            ("OPENROUTER_API_KEY", canary),
+        ]);
+        for (provider, key) in [
+            ("openai", "OPENAI_API_KEY"),
+            ("luna", "OPENAI_API_KEY"),
+            ("typesafe", "TYPESAFE_API_KEY"),
+            ("jev", "TYPESAFE_API_KEY"),
+            ("gemini", "OPENCODE_API_KEY"),
+            ("opencode", "OPENCODE_API_KEY"),
+            ("openrouter", "OPENROUTER_API_KEY"),
+        ] {
+            let warning = provider_environment_warning(provider, |name| env.contains_key(name))?
+                .expect("configured overrides must be reported");
+            for name in [
+                "DECISION_BROWSER_PROVIDER",
+                "DECISION_BROWSER_ENDPOINT",
+                "DECISION_BROWSER_MODEL",
+                "DECISION_BROWSER_MAX_CHOICES",
+                "DECISION_BROWSER_API_KEY",
+                key,
+            ] {
+                assert!(warning.contains(name));
+            }
+            for other in [
+                "OPENAI_API_KEY",
+                "TYPESAFE_API_KEY",
+                "OPENCODE_API_KEY",
+                "OPENROUTER_API_KEY",
+            ] {
+                assert_eq!(warning.contains(other), other == key);
+            }
+            for value in [canary, "private.example", "private-model"] {
+                assert!(!warning.contains(value));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn provider_override_warning_ignores_unrelated_keys_and_handles_empty_overrides() -> Result<()>
+    {
+        assert!(
+            provider_environment_warning("typesafe", |name| name == "OPENAI_API_KEY")?.is_none()
+        );
+        assert!(provider_environment_warning("local", |name| name == "OPENAI_API_KEY")?.is_none());
+        let env = std::collections::BTreeMap::from([("OPENCODE_API_KEY", "")]);
+        assert!(provider_environment_warning("gemini", |name| env.contains_key(name))?.is_some());
+        assert!(provider_environment_warning("openai", |_| false)?.is_none());
+        Ok(())
+    }
+
     struct Project(PathBuf);
     impl Project {
         fn new() -> Self {
@@ -1452,7 +1604,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_requires_explicit_or_interactive_client_and_respects_cancellation() -> Result<()> {
+    fn installation_entry_points_choose_guided_or_unattended_mode() -> Result<()> {
         let explicit = Options::parse(&[
             "setup".to_owned(),
             "--client".to_owned(),
@@ -1460,18 +1612,20 @@ mod tests {
         ])?;
         assert!(explicit.client_explicit);
         assert_eq!(explicit.clients, vec!["claude"]);
-        let implicit = Options::parse(&["setup".to_owned()])?;
-        assert!(!implicit.client_explicit);
-        let mut output = Vec::new();
-        assert!(
-            choose_setup_client(false, &mut std::io::Cursor::new(b"both\n"), &mut output).is_err()
-        );
-        assert!(output.is_empty());
-        assert!(choose_setup_client(true, &mut std::io::Cursor::new(b"\n"), &mut output).is_err());
-        assert_eq!(
-            choose_setup_client(true, &mut std::io::Cursor::new(b"both\n"), &mut output)?,
-            vec!["codex", "claude"]
-        );
+        assert!(explicit.guided(true));
+        for (args, guided) in [
+            (vec!["setup"], true),
+            (vec!["install"], true),
+            (vec!["install", "--project", "."], true),
+            (vec!["install", "codex"], false),
+            (vec!["setup", "both", "--json"], false),
+            (vec!["setup", "codex", "--uninstall"], false),
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            let options = Options::parse(&args)?;
+            assert_eq!(options.guided(true), guided);
+            assert!(!options.guided(false));
+        }
         Ok(())
     }
     #[cfg(unix)]

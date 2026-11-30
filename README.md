@@ -14,6 +14,34 @@ return text, links or tables without a model provider.
 
 ## Quick start
 
+### Guided setup from the current source
+
+Build the current source with Rust 1.100.0 or newer and Cargo, then start the
+setup wizard in a terminal.
+
+```sh
+cargo build --locked --release --bin decision-browser
+./target/release/decision-browser setup
+```
+
+The wizard asks for an existing project directory, the coding client, and a
+provider. For a hosted provider, choose existing credentials or enter an API
+key through hidden input. A local System One service can run without a key.
+Review the selected settings before installation. Setup shows its progress and
+ends with a readable summary of the installed files and next steps.
+
+Use `--project /absolute/path/project` or a client such as `setup codex` to skip
+that question. Running the executable without arguments, or using `install`
+without a client, also opens the wizard in a terminal. For unattended
+registration, use `install codex --project /absolute/path/project --json`.
+
+The provider profile is shared across projects. A key entered in the wizard is
+saved in a private local file in your user configuration directory by default. You can also keep the current
+provider settings. See the [installation guide](docs/installation.md#guided-setup-from-the-current-source)
+for credential storage and cancellation details.
+
+### Published 0.3.0 release
+
 Release archives are available for macOS arm64 and Linux x86-64. Check the
 archive against the release's `SHA256SUMS`, then extract it. Keep Chrome or
 Chromium installed with its sandbox enabled. Run the executable from your project.
@@ -163,8 +191,8 @@ and model. [Provider configuration](docs/providers.md)
 
 | Command | Purpose |
 | --- | --- |
-| `setup [codex\|claude\|both]` | Register the selected client, prompting for a client when omitted in a terminal |
-| `install codex\|claude\|both` | Register the native server in the selected project |
+| `setup [codex\|claude\|both]` | Guide project, client and provider setup in a terminal |
+| `install [codex\|claude\|both]` | Register a named client, or open guided setup in a terminal |
 | `configure <provider>` | Save the selected provider preset |
 | `serve [--admission standard_form\|task_scope]` | Serve MCP over stdio |
 | `doctor --json` | Inspect local prerequisites |
@@ -176,6 +204,10 @@ Use `--project /absolute/path/project` for installation commands. Edited client
 settings or managed skills stop conflicting changes. The recovery preview
 reports the retained state, and `recover-install --apply` performs eligible
 recovery. See [installation](docs/installation.md).
+
+This table describes the current source. Installation and configuration
+commands print readable summaries in a terminal. Use `--json` for machine
+output. Unattended invocations retain machine output by default.
 
 ## Boundaries
 

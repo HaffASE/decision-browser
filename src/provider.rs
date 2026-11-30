@@ -67,6 +67,10 @@ impl Error for ProviderError {}
 
 pub type ProviderResult<T> = Result<T, ProviderError>;
 
+pub(crate) use native_provider_config::{
+    ProviderSelection, provider_key_name, provider_selection, save_provider_selection,
+};
+
 impl Provider {
     pub fn from_production_environment() -> ProviderResult<Self> {
         Ok(native_provider_config::resolve(&native_provider_config::environment()?)?.provider)
