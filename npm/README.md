@@ -30,20 +30,29 @@ Maintainers can test a reviewed local tarball in a fresh directory.
 npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-VERSION.tgz -- decision-browser --version
 ```
 
-A local package built from the current source offers guided setup in a
-terminal.
+A local package built from the current source can guide client and provider
+setup for all your projects in a terminal.
 
 ```sh
-npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-VERSION.tgz -- decision-browser setup
+npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-VERSION.tgz -- decision-browser setup --global
 ```
 
-The wizard asks for an existing project directory, coding client and provider,
-then offers existing credentials or hidden key input for hosted providers.
-Review the choices before installation. A saved key belongs to the shared
-private provider profile, normally in your user configuration directory. Setup reports its progress and
-ends with a readable summary. Supply a client or `--project` to skip the
-corresponding question. For unattended registration and machine output, use
-`install codex --json` with an explicit `--project` path.
+The wizard starts with the coding client and provider, then offers existing
+credentials or hidden key input for hosted providers. Review the choices
+before installation. A saved key belongs to the shared
+private provider profile, normally in your user configuration directory.
+Setup reports its progress and ends with a readable summary. Omit
+`--global` to choose the scope interactively. The default scope is one
+project and asks for a directory. Supply a client or `--project` to skip
+the corresponding question. For unattended user registration and machine
+output, use `install codex --global --json`.
+
+For a package built from the current source, `--global` is available with
+`setup`, `install`, `upgrade`, `uninstall`, `doctor`, `install-status`
+and `recover-install`. It selects user-level MCP settings and personal
+skills for all your projects. Choose either `--global` or `--project PATH`.
+Continue launching the CLI with `npm exec` or the extracted executable.
+See [user installation locations](https://github.com/HaffASE/decision-browser/blob/main/docs/installation.md#install-for-all-your-projects).
 
 The checked-in package template stays private. The release builder creates the
 public package after verifying both platform candidates.

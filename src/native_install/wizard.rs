@@ -1,5 +1,5 @@
 //! Terminal-only setup questions. File changes start after the final review.
-use super::{Options, Result, clients};
+use super::{Options, Result, Scope, clients};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -77,28 +77,55 @@ fn collect_with(
     metadata: &mut impl FnMut(Option<&str>) -> Result<crate::provider::ProviderSelection>,
 ) -> Result<Option<Selection>> {
     writeln!(output, "\nDecision Browser setup\n")?;
-    writeln!(
-        output,
-        "Choose a project, a coding client and a provider. Type cancel to exit.\n"
-    )?;
-    if options.project_explicit {
-        options.project = project_path("", &options.project)?;
-    } else {
+    if options.scope == Scope::User {
+        writeln!(output, "Installing for all your projects.")?;
+    }
+    writeln!(output, "Type cancel to exit.\n")?;
+    if options.scope == Scope::Project && !options.project_explicit {
+        writeln!(
+            output,
+            "Where to install\n  1. This project only (current directory by default)\n  2. Global — use in all my projects"
+        )?;
         loop {
-            let answer = line(
-                input,
-                output,
-                &format!("Project directory [{}] > ", options.project.display()),
-            )?;
-            match project_path(&answer, &options.project) {
-                Ok(path) => {
-                    options.project = path;
+            match line(input, output, "Installation scope [1] > ")?
+                .to_lowercase()
+                .as_str()
+            {
+                "" | "1" | "project" => {
+                    options.scope = Scope::Project;
                     break;
                 }
-                Err(_) => writeln!(
+                "2" | "global" | "user" => {
+                    options.scope = Scope::User;
+                    break;
+                }
+                _ => writeln!(
                     output,
-                    "Choose an existing project directory. Relative paths and ~/ are accepted."
+                    "Choose 1 for a project or 2 for global installation."
                 )?,
+            }
+        }
+    }
+    if matches!(options.scope, Scope::Project) {
+        if options.project_explicit {
+            options.project = project_path("", &options.project)?;
+        } else {
+            loop {
+                let answer = line(
+                    input,
+                    output,
+                    &format!("Project directory [{}] > ", options.project.display()),
+                )?;
+                match project_path(&answer, &options.project) {
+                    Ok(path) => {
+                        options.project = path;
+                        break;
+                    }
+                    Err(_) => writeln!(
+                        output,
+                        "Choose an existing project directory. Relative paths and ~/ are accepted."
+                    )?,
+                }
             }
         }
     }
@@ -124,7 +151,13 @@ fn collect_with(
     }
     let selected = choose_provider(input, output, secret, metadata)?;
     writeln!(output, "\nReview installation")?;
-    writeln!(output, "  Project  {:?}", options.project)?;
+    match options.scope {
+        Scope::Project => {
+            writeln!(output, "  Scope    project")?;
+            writeln!(output, "  Project  {:?}", options.project)?;
+        }
+        Scope::User => writeln!(output, "  Scope    global (all projects for this user)")?,
+    }
     writeln!(output, "  Clients  {}", options.clients.join(", "))?;
     match &selected {
         Some(selection) => {
@@ -149,7 +182,13 @@ fn collect_with(
     }
     writeln!(
         output,
-        "The executable, MCP registration and skill will be installed in this project."
+        "{}",
+        match options.scope {
+            Scope::Project =>
+                "The executable, MCP registration and skill will be installed in this project.",
+            Scope::User =>
+                "The executable, user-level MCP registration and skill will be installed for this user.",
+        }
     )?;
     loop {
         match line(input, output, "Apply these settings? [y/N] > ")?
@@ -308,16 +347,29 @@ fn choose_provider(
 
 #[cfg(unix)]
 fn hidden_key() -> Result<String> {
-    // Bash's read builtin restores terminal echo on normal completion and
-    // signals. An empty environment disables startup-file injection.
+    // Disable echo before displaying the prompt. Restore the original mode
+    // on cancellation and before writing the response to the parent's pipe.
+    const READ_KEY: &str = r#"
+        mode=$(command -p stty -g) || exit 1
+        trap 'command -p stty "$mode"' EXIT
+        trap 'exit 130' INT TERM HUP QUIT TSTP
+        command -p stty -echo || exit 1
+        printf '%s' 'API key (hidden; empty to keep existing credentials) > ' >&2
+        IFS= read -r key || exit 130
+        command -p stty "$mode" || exit 1
+        trap - EXIT
+        printf '%s' "$key"
+    "#;
     let mut child = Command::new("/bin/bash")
-        .args(["--noprofile", "--norc", "-c", "trap 'exit 130' INT TERM HUP QUIT; IFS= read -r -s -p 'API key (hidden; empty to keep existing credentials) > ' key || exit 130; printf '%s' \"$key\""])
+        .args(["--noprofile", "--norc", "-c", READ_KEY])
         .env_clear()
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|_| "hidden key input is unavailable; use existing credentials or configure later")?;
+        .map_err(
+            |_| "hidden key input is unavailable; use existing credentials or configure later",
+        )?;
     let mut bytes = Vec::new();
     let read = child
         .stdout
@@ -434,7 +486,7 @@ mod tests {
     fn skip_never_reads_a_secret_and_reviews_the_selected_project() -> Result<()> {
         let directory = std::env::temp_dir().canonicalize()?;
         let mut options = options(&directory, false);
-        let mut input = io::Cursor::new(b"\ninvalid\n3\n0\nyes\n");
+        let mut input = io::Cursor::new(b"\n\ninvalid\n3\n0\nyes\n");
         let mut output = Vec::new();
         assert!(
             collect_with(
@@ -490,6 +542,76 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn global_scope_skips_project_path_and_reviews_user_installation() -> Result<()> {
+        for selection in ["2", "global", "user"] {
+            let mut options = options(Path::new("/missing-project-directory"), false);
+            let mut output = Vec::new();
+            let answers = format!("invalid\n{selection}\n2\n0\nyes\n");
+            assert!(
+                collect_with(
+                    &mut options,
+                    &mut io::Cursor::new(answers),
+                    &mut output,
+                    &mut || panic!("unexpected secret input"),
+                    &mut missing_profile,
+                )?
+                .is_none()
+            );
+            assert!(matches!(options.scope, Scope::User));
+            assert_eq!(options.clients, ["claude"]);
+            let output = String::from_utf8(output)?;
+            assert!(output.contains("Choose 1 for a project or 2 for global installation."));
+            assert!(output.contains("global (all projects for this user)"));
+            assert!(output.contains("user-level MCP registration"));
+            assert!(!output.contains("Project directory ["));
+            assert!(!output.contains("missing-project-directory"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_user_scope_skips_scope_and_project_questions() -> Result<()> {
+        let mut options = options(Path::new("/missing-project-directory"), false);
+        options.scope = Scope::User;
+        options.client_explicit = true;
+        let mut output = Vec::new();
+        assert!(
+            collect_with(
+                &mut options,
+                &mut io::Cursor::new(b"0\nyes\n"),
+                &mut output,
+                &mut || panic!("unexpected secret input"),
+                &mut missing_profile,
+            )?
+            .is_none()
+        );
+        let output = String::from_utf8(output)?;
+        assert!(!output.contains("Installation scope ["));
+        assert!(!output.contains("Project directory ["));
+        assert!(output.contains("global (all projects for this user)"));
+        Ok(())
+    }
+
+    #[test]
+    fn scope_question_supports_cancellation_before_other_input() {
+        let mut options = options(Path::new("/missing-project-directory"), false);
+        let mut output = Vec::new();
+        assert!(
+            collect_with(
+                &mut options,
+                &mut io::Cursor::new(b"cancel\n"),
+                &mut output,
+                &mut || panic!("unexpected secret input"),
+                &mut missing_profile,
+            )
+            .is_err()
+        );
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("Installation scope [1] > "));
+        assert!(!output.contains("Project directory ["));
     }
 
     #[test]

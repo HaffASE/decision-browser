@@ -13,22 +13,29 @@ See [native build and archive verification](native-installation.md).
 ## Guided setup from the current source
 
 The current source adds a terminal wizard. Build it locally or use a reviewed
-local package built from this source.
+local package built from this source. To choose a coding client and provider
+for all your projects, run the following.
 
 ```sh
 cargo build --locked --release --bin decision-browser
-./target/release/decision-browser setup
+./target/release/decision-browser setup --global
 ```
 
-The wizard asks for an existing project directory, Codex or Claude Code (or
-both), and the provider. Choose a hosted provider to use existing credentials
+With `--global`, the wizard starts with Codex or Claude Code (or both) and
+the provider. Run `setup` without `--global` to choose the scope first.
+That menu offers installation in one project (the default) or for all your
+projects. Project installation asks for an existing directory.
+Choose a hosted provider to use existing credentials
 or enter a key through hidden input. Choose a local System One service for a
 keyless local route, or keep the current provider settings. Setup displays the
-selected project, client and provider for review before writing files, then
+selected scope, client and provider for review before writing files, then
 reports progress and the installed paths in a readable summary.
 
-Supply `--project /absolute/path/project` to skip the directory question, and
-`setup codex`, `setup claude` or `setup both` to skip the client question.
+Supply `--project /absolute/path/project` to select project installation and
+skip the directory question. Use `--global` to select user installation and
+skip the scope question. Use `setup codex`, `setup claude` or `setup both`
+to skip the client question. The `--global` and `--project` flags are
+mutually exclusive.
 Running the executable without arguments, or `install` without a client, opens
 the same wizard in a terminal. `install codex` remains available for unattended
 registration. Installation and configuration commands accept `--json` for
@@ -41,12 +48,63 @@ selects another profile. Existing environment or macOS Keychain credentials
 can be used without entering a key. Read the [provider guide](providers.md)
 for credential precedence.
 
-Cancelling before confirmation leaves the project and provider profile
-untouched. Setup saves the selected provider only after the project
+Cancelling before confirmation leaves client registrations and the provider
+profile untouched. Setup saves the selected provider only after the client
 registrations have been verified. A provider-save failure therefore leaves
-the installed project available for retry. Setup performs no model API call.
+the installed runtime and client registrations available for retry.
+Setup performs no model API call.
 Restart the coding client after installation and review its trust and MCP
 prompts. API access and a real browser task require their own verification.
+
+### Install for all your projects
+
+In the current source, `--global` selects user-level MCP registration and a
+personal skill. It also selects the same installation for subsequent updates,
+removal, diagnostics and recovery.
+
+Use these commands with the same executable when managing that installation.
+Select `codex`, `claude` or `both` where a client is required.
+
+| Task | Arguments |
+| --- | --- |
+| Register without prompts | `install both --global --json` |
+| Update registered clients | `upgrade both --global` |
+| Check prerequisites | `doctor --global --json` |
+| Inspect installation state | `install-status --global --json` |
+| Preview recovery | `recover-install --global` |
+| Remove registered clients | `uninstall both --global` |
+
+Recovery previews the selected installation. Add `--apply` after inspecting a
+recoverable result. Invoke Decision Browser through the extracted executable
+or `npm exec` as usual. The `--global` flag controls MCP and skill
+destinations.
+
+With the default client configuration directories, Codex uses
+`~/.codex/config.toml` for the MCP server and
+`~/.agents/skills/decision-browser/SKILL.md` for the personal skill.
+[Codex MCP configuration](https://developers.openai.com/codex/mcp) and
+[Codex skill locations](https://developers.openai.com/codex/skills)
+
+Claude Code uses the user-level `mcpServers` entry in `~/.claude.json` and
+`~/.claude/skills/decision-browser/SKILL.md` for the personal skill.
+[Claude Code MCP scopes](https://code.claude.com/docs/en/mcp)
+and [Claude Code skill locations](https://code.claude.com/docs/en/skills)
+
+With `CODEX_HOME` set to an absolute directory, the Codex MCP configuration is
+`$CODEX_HOME/config.toml`. Its personal skill path is
+`~/.agents/skills/decision-browser/SKILL.md`.
+
+With `CLAUDE_CONFIG_DIR` unset, Claude Code uses the two default paths
+above. Setting it to an absolute directory selects
+`$CLAUDE_CONFIG_DIR/.claude.json` and
+`$CLAUDE_CONFIG_DIR/skills/decision-browser/SKILL.md`. This also applies
+when it is explicitly set to `$HOME/.claude`, which selects
+`$HOME/.claude/.claude.json` for the MCP registration.
+
+The installer keeps its managed runtime and recovery state under
+`~/.decision-browser-install`. It reports the selected client destinations
+after installation. Restart the selected client in any project to load its
+user-level registration and skill.
 
 The published 0.3.0 commands below use that release's separate registration
 and provider-selection steps.

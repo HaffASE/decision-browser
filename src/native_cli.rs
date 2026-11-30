@@ -9,15 +9,17 @@ const HELP: &str = concat!(
     "Decision Browser\n\nUsage: decision-browser [command]\n",
     "Run decision-browser or decision-browser setup in a terminal for guided installation.\n\nCommands:\n",
     "  serve [--admission standard_form|task_scope]   Serve MCP over stdio\n",
-    "  setup [codex|claude|both]                      Choose a project, client, provider and credentials\n",
+    "  setup [codex|claude|both]                      Choose installation scope, client and provider\n",
     "  install codex|claude|both                      Register the native server without prompts\n",
-    "  upgrade [codex|claude|both]                     Update a project registration\n",
-    "  uninstall [codex|claude|both]                   Remove a project registration\n",
+    "  upgrade [codex|claude|both]                    Update a managed registration\n",
+    "  uninstall [codex|claude|both]                  Remove a managed registration\n",
     "  configure <provider>                           Save a provider preset\n",
     "  doctor | install-status | recover-install      Inspect or recover an installation\n",
     "  probe-browser [--existing]                      Verify CDP on an owned local fixture\n",
     "  --help | --version                             Print command or release information\n",
-    "\nUse --project PATH to select an existing project. Use --json for machine-readable installation output.",
+    "\nUse --project PATH for one project or --global for all your projects.\n",
+    "Use the same scope on upgrade, uninstall, doctor, install-status or recover-install.\n",
+    "Use --json for machine-readable installation output.",
 );
 
 fn absent<T>(result: io::Result<T>) -> io::Result<Option<T>> {

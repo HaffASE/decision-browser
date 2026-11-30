@@ -1,4 +1,4 @@
-//! Project-scoped installation of the native executable.
+//! Managed project and user installations of the native executable.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,6 +18,8 @@ const OWNER: &str = "decision-browser-native-v1";
 const MAX_CONFIG: u64 = 4 * 1024 * 1024;
 const MAX_INTENT: u64 = 64 * 1024 * 1024;
 const SKILL: &str = include_str!("../assets/native-skill.md");
+mod location;
+use location::{Location, Scope};
 mod recovery;
 mod wizard;
 
@@ -40,13 +42,19 @@ pub fn dispatch(args: &[String]) -> Result<()> {
         }
         None
     };
-    let project = options.project.canonicalize()?;
-    if !project.is_dir() {
-        return Err("project must be an existing directory".into());
-    }
+    let location = match options.scope {
+        Scope::User => Location::user()?,
+        Scope::Project => {
+            let root = options.project.canonicalize()?;
+            if !root.is_dir() {
+                return Err("project must be an existing directory".into());
+            }
+            Location::project(root)
+        }
+    };
     match options.command.as_str() {
         "doctor" | "install-status" => {
-            let mut report = inspect(&project)?;
+            let mut report = inspect_at(&location)?;
             if options.command == "doctor" {
                 report["provider"] = crate::provider::production_provider_status();
                 report["version"] = json!(env!("CARGO_PKG_VERSION"));
@@ -58,40 +66,32 @@ pub fn dispatch(args: &[String]) -> Result<()> {
             Ok(())
         }
         "recover-install" => {
-            let raw = if options.project.is_absolute() {
+            let raw = if options.scope == Scope::User {
+                location.root.clone()
+            } else if options.project.is_absolute() {
                 options.project.clone()
             } else {
                 std::env::current_dir()?.join(&options.project)
             };
-            let barrier = if raw != project || recovery::relevant(&raw) {
-                recovery::inspect(&raw, options.apply)
+            let report = recover_selected(&location, &raw, options.apply)?;
+            println!("{report}");
+            if report["status"] == "blocked"
+                && (options.apply || report["reason"] != "incomplete_native_transaction")
+            {
+                Err("installation recovery remains blocked".into())
             } else {
-                json!({"reason":"clear"})
-            };
-            if barrier["reason"] != "clear" {
-                println!("{barrier}");
-                return if barrier["status"] == "recovered" {
-                    Ok(())
-                } else {
-                    Err("installation recovery remains blocked".into())
-                };
+                Ok(())
             }
-            if options.apply {
-                let _lock = lock(&project)?;
-                recover(&project)?;
-            }
-            println!("{}", inspect(&project)?);
-            Ok(())
         }
         "setup" | "install" | "upgrade" | "uninstall" => {
-            install_project(&project, &options, selection)
+            install_selected(&location, &options, selection)
         }
         _ => Err("unsupported installation command".into()),
     }
 }
 
-fn install_project(
-    project: &Path,
+fn install_selected(
+    location: &Location,
     options: &Options,
     selection: Option<wizard::Selection>,
 ) -> Result<()> {
@@ -106,15 +106,15 @@ fn install_project(
             );
         }
     }
-    let lease = lock(project)?;
-    install(
-        project,
+    let lease = lock(&location.root)?;
+    install_at(
+        location,
         &std::env::current_exe()?,
         &options.clients,
         uninstall,
     )?;
     drop(lease);
-    let status = inspect(project)?;
+    let status = inspect_at(location)?;
     if !human {
         println!("{status}");
     }
@@ -124,32 +124,37 @@ fn install_project(
     if !uninstall
         && options.clients.iter().any(|client| {
             let record = &status["clients"][client];
-            record["registration_matches"] != true || record["executable_present"] != true
+            record["registration_matches"] != true
+                || record["executable_present"] != true
+                || location.scope == Scope::User && record["skill_matches"] != true
         })
     {
-        return Err("project registration could not be verified; run install-status".into());
+        return Err("registration could not be verified; run install-status for this scope".into());
     }
     if human {
         println!(
-            "{} in {}",
+            "{} {}",
             if uninstall {
                 "Uninstalled"
             } else {
                 "Installed"
             },
-            project.display()
+            match location.scope {
+                Scope::Project => format!("in {}", location.root.display()),
+                Scope::User => "for all your projects".to_owned(),
+            }
         );
         for client in &options.clients {
             println!(
                 "  {}  ({}, {})",
                 client_label(client),
-                configuration_path(client),
-                skill_path(client)
+                location.target(location.config_key(client))?.display(),
+                location.target(location.skill_key(client))?.display()
             );
         }
     }
     if let Some(selection) = selection {
-        finish_provider_setup(project, &options.clients, &selection)?;
+        finish_provider_setup(location, &options.clients, &selection)?;
     } else if options.guided(human) {
         println!("Provider: kept current configuration.");
     }
@@ -160,28 +165,40 @@ fn install_project(
             .map(|client| client_label(client))
             .collect::<Vec<_>>()
             .join(" and ");
+        let where_to_restart = if location.scope == Scope::User {
+            "in any project"
+        } else {
+            "in this project"
+        };
         println!(
-            "Next: restart {labels} in this project, review its MCP prompts, and ask it to call capabilities."
+            "Next: restart {labels} {where_to_restart}, review its MCP prompts, and ask it to call capabilities."
         );
     }
     Ok(())
 }
 
 fn finish_provider_setup(
-    project: &Path,
+    location: &Location,
     clients: &[String],
     selection: &wizard::Selection,
 ) -> Result<()> {
-    let path = crate::provider::save_provider_selection(&selection.provider, selection.key.as_deref())
-        .map_err(|error| format!("The project installation succeeded. Provider setup failed ({error}). Run setup again to finish."))?;
+    let path = crate::provider::save_provider_selection(
+        &selection.provider,
+        selection.key.as_deref(),
+    )
+    .map_err(|error| {
+        format!(
+            "Installation succeeded. Provider setup failed ({error}). Run setup again to finish."
+        )
+    })?;
     println!(
         "Provider: {} (saved in {})",
         selection.provider,
         path.display()
     );
-    let installed = manifest(project)?;
+    let installed = manifest(&location.root)?;
     for client in clients {
-        let env = &installed["clients"][client]["config"]["env"];
+        let env = &installed[clients_field(location.scope)][client]["config"]["env"];
         if env.get("DECISION_BROWSER_PROVIDER").is_some()
             || env.get("DECISION_BROWSER_ENDPOINT").is_some()
             || env["DECISION_BROWSER_CONFIG_FILE"]
@@ -189,9 +206,9 @@ fn finish_provider_setup(
                 .is_some_and(|value| Path::new(value) != path)
         {
             println!(
-                "{} has a project-level provider override. Review the decision_browser settings in {} to use this profile.",
+                "{} has a provider override. Review the decision_browser settings in {} to use this profile.",
                 client_label(client),
-                configuration_path(client)
+                location.target(location.config_key(client))?.display()
             );
         }
     }
@@ -226,6 +243,7 @@ fn provider_environment_warning(
 }
 
 struct Options {
+    scope: Scope,
     command: String,
     project: PathBuf,
     project_explicit: bool,
@@ -239,6 +257,7 @@ struct Options {
 impl Options {
     fn parse(args: &[String]) -> Result<Self> {
         let mut result = Self {
+            scope: Scope::Project,
             command: args.first().ok_or("installation command required")?.clone(),
             project: std::env::current_dir()?,
             project_explicit: false,
@@ -253,8 +272,13 @@ impl Options {
             match arg.as_str() {
                 "--project" => {
                     result.project_explicit = true;
-                    result.project = PathBuf::from(args.next().ok_or("--project needs a path")?)
+                    result.project = PathBuf::from(
+                        args.next()
+                            .filter(|value| !value.starts_with("--"))
+                            .ok_or("--project needs a path")?,
+                    )
                 }
+                "--global" => result.scope = Scope::User,
                 "--client" => {
                     result.client_explicit = true;
                     result.clients = clients(args.next().ok_or("--client needs a client")?)?
@@ -277,6 +301,12 @@ impl Options {
                     return Err("unknown installation argument; see decision-browser --help".into());
                 }
             }
+        }
+        if result.scope == Scope::User && result.project_explicit {
+            return Err("choose either --global or --project PATH".into());
+        }
+        if result.scope == Scope::User && result.command == "configure" {
+            return Err("configure already uses your shared provider profile".into());
         }
         Ok(result)
     }
@@ -531,7 +561,10 @@ fn manifest(project: &Path) -> Result<Value> {
         None => legacy_manifest(project),
         Some(bytes) => {
             let value: Value = serde_json::from_slice(&bytes)?;
-            if value["owner"] != OWNER || !value["clients"].is_object() {
+            if value["owner"] != OWNER
+                || !value["clients"].is_object()
+                || value.get("user_clients").is_some_and(|v| !v.is_object())
+            {
                 return Err("invalid native installation manifest".into());
             }
             Ok(value)
@@ -712,50 +745,113 @@ fn skill_path(client: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn transaction(project: &Path, changes: Vec<Value>) -> Result<()> {
-    recovery::ensure_no_additional_barriers(project)?;
-    let intent = checked(project, &format!("{STATE}/native-intent.json"))?;
+    transaction_at(&Location::project(project.to_path_buf()), changes)
+}
+
+fn transaction_at(location: &Location, changes: Vec<Value>) -> Result<()> {
+    recovery::ensure_no_additional_barriers(&location.root)?;
+    let intent = checked(&location.root, &format!("{STATE}/native-intent.json"))?;
     if intent.exists() {
         return Err(
             "incomplete native installation; inspect install-status and recover-install".into(),
         );
     }
-    let body = json!({"owner":OWNER,"changes":changes});
+    let mut body = json!({"owner":OWNER,"changes":changes});
+    if location.scope == Scope::User {
+        body["scope"] = json!("user");
+        body["root"] = json!(location.root);
+        let mut targets = serde_json::Map::new();
+        for change in &changes {
+            let key = change["path"].as_str().ok_or("invalid intent path")?;
+            targets.insert(key.to_owned(), json!(location.target(key)?));
+        }
+        body["targets"] = Value::Object(targets);
+    }
     let bytes = serde_json::to_vec(&body)?;
     if bytes.len() as u64 > MAX_INTENT {
         return Err("native installation journal exceeds its size limit".into());
     }
-    for item in body["changes"]
-        .as_array()
-        .ok_or("invalid installation intent")?
-    {
-        for field in ["before", "after"] {
-            if decode(&item[field])?
-                .as_ref()
-                .is_some_and(|bytes| bytes.len() as u64 > MAX_CONFIG)
-            {
-                return Err("managed configuration exceeds its size limit".into());
-            }
+    let targets = journal_targets(location, &body)?;
+    for target in &targets {
+        if read(&target.path)? != target.before {
+            return Err("configuration changed before installation".into());
         }
     }
     write_atomic(&intent, Some(&bytes))?;
-    for change in body["changes"]
-        .as_array()
-        .ok_or("invalid installation intent")?
-    {
-        recovery::ensure_no_additional_barriers(project)?;
-        let path = checked(
-            project,
-            change["path"].as_str().ok_or("invalid intent path")?,
-        )?;
-        let before = decode(&change["before"])?;
-        if read(&path)? != before {
+    for target in targets {
+        recovery::ensure_no_additional_barriers(&location.root)?;
+        if location.target(&target.key)? != target.path || read(&target.path)? != target.before {
             return Err("configuration changed during installation; recovery retained".into());
         }
-        let after = decode(&change["after"])?;
-        write_atomic(&path, after.as_deref())?;
+        write_atomic(&target.path, target.after.as_deref())?;
     }
     write_atomic(&intent, None)
+}
+
+struct JournalTarget {
+    key: String,
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+}
+
+fn journal_targets(location: &Location, body: &Value) -> Result<Vec<JournalTarget>> {
+    if body["owner"] != OWNER {
+        return Err("unsupported installation recovery record".into());
+    }
+    let user = location.scope == Scope::User;
+    if user {
+        if body["scope"] != "user" || body["root"] != json!(location.root) {
+            return Err("installation recovery scope does not match".into());
+        }
+    } else if body.get("scope").is_some() {
+        return Err("installation recovery scope does not match".into());
+    }
+    let changes = body["changes"]
+        .as_array()
+        .filter(|changes| !changes.is_empty() && changes.len() <= 8)
+        .ok_or("invalid recovery record")?;
+    let bindings = body.get("targets").and_then(Value::as_object);
+    if user && bindings.is_none_or(|bindings| bindings.len() != changes.len()) {
+        return Err("invalid installation target bindings".into());
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    let mut paths = std::collections::BTreeSet::new();
+    let mut targets = Vec::new();
+    for item in changes {
+        let key = item["path"].as_str().ok_or("invalid recovery path")?;
+        if !keys.insert(key)
+            || item.as_object().is_none_or(|object| {
+                object.len() != 3 || !object.contains_key("before") || !object.contains_key("after")
+            })
+        {
+            return Err("invalid recovery record".into());
+        }
+        if key != location.config_key("codex")
+            && key != location.config_key("claude")
+            && key != location.skill_key("codex")
+            && key != location.skill_key("claude")
+            && key != ".decision-browser-install/native-manifest.json"
+        {
+            return Err("unexpected recovery target".into());
+        }
+        let path = location.target(key)?;
+        if !paths.insert(path.clone()) {
+            return Err("ambiguous installation targets".into());
+        }
+        if user && bindings.and_then(|bindings| bindings.get(key)) != Some(&json!(path)) {
+            return Err("installation recovery destination changed".into());
+        }
+        targets.push(JournalTarget {
+            key: key.to_owned(),
+            path,
+            before: decode(&item["before"])?,
+            after: decode(&item["after"])?,
+        });
+    }
+    Ok(targets)
 }
 
 fn decode(value: &Value) -> Result<Option<Vec<u8>>> {
@@ -776,61 +872,92 @@ fn change(path: &str, before: Option<Vec<u8>>, after: Option<Vec<u8>>) -> Value 
     json!({"path":path,"before":before.map(|b|STANDARD.encode(b)),"after":after.map(|b|STANDARD.encode(b))})
 }
 
+#[cfg(test)]
 fn recover(project: &Path) -> Result<()> {
-    let path = checked(project, &format!("{STATE}/native-intent.json"))?;
+    recover_at(&Location::project(project.to_path_buf()))
+}
+
+fn recover_at(location: &Location) -> Result<()> {
+    let path = checked(&location.root, &format!("{STATE}/native-intent.json"))?;
     let Some(bytes) = read_bounded(&path, MAX_INTENT)? else {
         return Ok(());
     };
-    let body: Value = serde_json::from_slice(&bytes)?;
-    if body["owner"] != OWNER {
-        return Err("unsupported installation recovery record".into());
-    }
-    let changes = body["changes"]
-        .as_array()
-        .filter(|c| c.len() <= 8)
-        .ok_or("invalid recovery record")?;
-    let mut targets = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for item in changes.iter().rev() {
-        let relative = item["path"].as_str().ok_or("invalid recovery path")?;
-        if !seen.insert(relative) || item.as_object().is_none_or(|object| object.len() != 3) {
-            return Err("invalid recovery record".into());
-        }
-        if !matches!(
-            relative,
-            ".codex/config.toml"
-                | ".mcp.json"
-                | ".agents/skills/decision-browser/SKILL.md"
-                | ".claude/skills/decision-browser/SKILL.md"
-                | ".decision-browser-install/native-manifest.json"
-        ) {
-            return Err("unexpected recovery target".into());
-        }
-        let target = checked(project, relative)?;
-        let before = decode(&item["before"])?;
-        let after = decode(&item["after"])?;
-        let current = read(&target)?;
-        if current != before && current != after {
+    let body: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid installation recovery record")?;
+    let targets = journal_targets(location, &body)?;
+    for target in &targets {
+        let current = read(&target.path)?;
+        if current != target.before && current != target.after {
             return Err("user-edited file prevents automatic recovery".into());
         }
-        targets.push((relative, current, before));
     }
-    for (relative, expected, before) in targets {
-        let target = checked(project, relative)?;
-        if read(&target)? != expected || read_bounded(&path, MAX_INTENT)?.as_ref() != Some(&bytes) {
+    for target in targets.into_iter().rev() {
+        let current = read(&target.path)?;
+        if location.target(&target.key)? != target.path
+            || (current != target.before && current != target.after)
+            || read_bounded(&path, MAX_INTENT)?.as_ref() != Some(&bytes)
+        {
             return Err("configuration changed during recovery; journal retained".into());
         }
-        write_atomic(&target, before.as_deref())?;
+        write_atomic(&target.path, target.before.as_deref())?;
+    }
+    if location.scope == Scope::User {
+        return write_atomic(&path, None);
     }
     let archive = checked(
-        project,
+        &location.root,
         &format!("{STATE}/native-recovered-{}.json", nonce()?),
     )?;
     fs::rename(&path, archive)?;
     sync_directory(path.parent().unwrap())
 }
 
+#[cfg(test)]
 fn install(project: &Path, source: &Path, clients: &[String], uninstall: bool) -> Result<()> {
+    install_at(
+        &Location::project(project.into()),
+        source,
+        clients,
+        uninstall,
+    )
+}
+
+fn clients_field(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Project => "clients",
+        Scope::User => "user_clients",
+    }
+}
+
+fn receipt_paths(
+    root: &Path,
+    client: &str,
+    scope: Scope,
+    receipt: &Value,
+) -> Result<(PathBuf, PathBuf)> {
+    if scope == Scope::Project {
+        return Ok((
+            root.join(configuration_path(client)),
+            root.join(skill_path(client)),
+        ));
+    }
+    let path = |field: &str| {
+        receipt[field]
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or("invalid user installation receipt")
+    };
+    Ok((path("config_path")?, path("skill_path")?))
+}
+
+fn install_at(
+    location: &Location,
+    source: &Path,
+    clients: &[String],
+    uninstall: bool,
+) -> Result<()> {
+    let project = &location.root;
     recovery::ensure_no_additional_barriers(project)?;
     if checked(project, &format!("{STATE}/native-intent.json"))?.exists() {
         return Err("incomplete installation requires recover-install".into());
@@ -847,6 +974,16 @@ fn install(project: &Path, source: &Path, clients: &[String], uninstall: bool) -
         }
     }
     let mut manifest = manifest(project)?;
+    let field = clients_field(location.scope);
+    let other_scope = if location.scope == Scope::User {
+        Scope::Project
+    } else {
+        Scope::User
+    };
+    let other_field = clients_field(other_scope);
+    if manifest.get(field).is_none() {
+        manifest[field] = json!({});
+    }
     let old = manifest.clone();
     let runtime = (!uninstall)
         .then(|| checked(project, &format!("{STATE}/native-runtimes/{}", nonce()?)))
@@ -873,11 +1010,68 @@ fn install(project: &Path, source: &Path, clients: &[String], uninstall: bool) -
         })
         .collect();
     for client in clients {
-        let config_path = configuration_path(client);
-        let before = read(&checked(project, config_path)?)?;
-        let previous = old["clients"].get(client).and_then(|c| c.get("config"));
+        let config_key = location.config_key(client);
+        let skill_key = location.skill_key(client);
+        let config_path = location.target(config_key)?;
+        let skill_dest = location.target(skill_key)?;
+        let paths = (config_path, skill_dest);
+        let own = old[field].get(client);
+        if let Some(own) = own
+            && receipt_paths(project, client, location.scope, own)? != paths
+        {
+            return Err(format!("{client} was installed with different client configuration paths; restore those settings before changing the installation").into());
+        }
+        if own.is_none() && uninstall && location.scope == Scope::User {
+            continue;
+        }
+        let other = old[other_field].get(client);
+        let other_paths = other
+            .map(|record| receipt_paths(project, client, other_scope, record))
+            .transpose()?;
+        // An older install into HOME already owns Codex's user config and skill.
+        // Transfer that receipt only if both original destinations are identical.
+        let migrate =
+            location.scope == Scope::User && own.is_none() && other_paths.as_ref() == Some(&paths);
+        if !migrate && other_paths.as_ref().is_some_and(|p| p.0 == paths.0) {
+            return Err(
+                format!("{client} registration belongs to the other installation scope").into(),
+            );
+        }
+        let record = if migrate { other } else { own };
+        let shared_skill = !migrate && other_paths.as_ref().is_some_and(|p| p.1 == paths.1);
+        let before = read(&paths.0)?;
+        let previous = record.and_then(|record| record.get("config"));
         let mut desired =
             (!uninstall).then(|| registration(client, &binary, project, &environment));
+        if location.scope == Scope::User
+            && let Some(desired) = desired.as_mut()
+        {
+            desired.as_object_mut().unwrap().remove("cwd");
+            if let Some(args) = previous.and_then(|config| config.get("args"))
+                && (args == &json!(["serve", "--admission", "task_scope"])
+                    || args == &json!(["serve", "--admission", "standard_form"]))
+            {
+                desired["args"] = args.clone();
+            }
+            if client == "codex"
+                && let Some(previous) = previous
+            {
+                // Carry the client's existing tool visibility and approval policy across scopes.
+                for field in [
+                    "tools",
+                    "enabled",
+                    "enabled_tools",
+                    "disabled_tools",
+                    "default_tools_approval_mode",
+                ] {
+                    if let Some(value) = previous.get(field) {
+                        desired[field] = value.clone();
+                    } else {
+                        desired.as_object_mut().unwrap().remove(field);
+                    }
+                }
+            }
+        }
         if let (Some(desired), Some(env)) = (
             desired.as_mut(),
             previous
@@ -897,28 +1091,51 @@ fn install(project: &Path, source: &Path, clients: &[String], uninstall: bool) -
                 }
             }
         }
-        let after = change_config(client, before.as_deref(), previous, desired.as_ref())?;
-        changes.push(change(config_path, before, after));
-        let relative = skill_path(client);
-        let current = read(&checked(project, relative)?)?;
-        let expected = old["clients"][client]["skill_sha256"].as_str();
+        let after = change_config(client, before.as_deref(), previous, desired.as_ref())
+            .map_err(|error| if location.scope == Scope::User {
+                // Client TOML/JSON can contain unrelated account secrets in parser diagnostics.
+                format!("Cannot update {client}'s user configuration. Check for invalid configuration or a conflicting decision_browser registration.").into()
+            } else { error })?;
+        changes.push(change(config_key, before, after));
+        let current = read(&paths.1)?;
+        let expected_skill = record
+            .or(other.filter(|_| shared_skill))
+            .and_then(|r| r["skill_sha256"].as_str());
         if current
             .as_ref()
-            .is_some_and(|bytes| Some(checksum(bytes).as_str()) != expected)
+            .is_some_and(|bytes| Some(checksum(bytes).as_str()) != expected_skill)
         {
             return Err("conflicting or edited managed skill".into());
         }
-        changes.push(change(
-            relative,
-            current,
-            (!uninstall).then(|| SKILL.as_bytes().to_vec()),
-        ));
-        if let Some(desired) = desired {
-            manifest["clients"][client] =
-                json!({"config":desired,"skill_sha256":checksum(SKILL.as_bytes())});
-        } else {
-            manifest["clients"].as_object_mut().unwrap().remove(client);
+        if !uninstall || !shared_skill {
+            changes.push(change(
+                skill_key,
+                current,
+                (!uninstall).then(|| SKILL.as_bytes().to_vec()),
+            ));
         }
+        if let Some(desired) = desired {
+            let hash = checksum(SKILL.as_bytes());
+            let mut receipt = json!({"config": desired, "skill_sha256": hash});
+            if location.scope == Scope::User {
+                receipt["config_path"] = json!(paths.0);
+                receipt["skill_path"] = json!(paths.1);
+            }
+            manifest[field][client] = receipt;
+            if migrate {
+                manifest[other_field]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(client);
+            } else if shared_skill {
+                manifest[other_field][client]["skill_sha256"] = json!(hash);
+            }
+        } else {
+            manifest[field].as_object_mut().unwrap().remove(client);
+        }
+    }
+    if uninstall && changes.is_empty() {
+        return Ok(());
     }
     let relative = format!("{STATE}/native-manifest.json");
     changes.push(change(
@@ -932,7 +1149,7 @@ fn install(project: &Path, source: &Path, clients: &[String], uninstall: bool) -
     let mut staged = runtime
         .map(|runtime| StagedRuntime::prepare(runtime, source))
         .transpose()?;
-    let result = transaction(project, changes);
+    let result = transaction_at(location, changes);
     let intent = checked(project, &format!("{STATE}/native-intent.json"))?;
     if (result.is_ok() || intent.exists())
         && let Some(staged) = staged.as_mut()
@@ -1097,13 +1314,94 @@ fn probe(binary: &Path) -> Result<()> {
     }
 }
 
+#[cfg(test)]
 fn inspect(project: &Path) -> Result<Value> {
+    inspect_at(&Location::project(project.into()))
+}
+
+fn pending_journal_scope(root: &Path) -> Result<Option<Scope>> {
+    let path = checked(root, &format!("{STATE}/native-intent.json"))?;
+    let Some(bytes) = read_bounded(&path, MAX_INTENT)? else {
+        return Ok(None);
+    };
+    let record: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid installation journal")?;
+    if record["owner"] != OWNER {
+        return Err("invalid installation journal".into());
+    }
+    match record.get("scope") {
+        None => Ok(Some(Scope::Project)),
+        Some(scope) if scope == "user" => Ok(Some(Scope::User)),
+        Some(_) => Err("invalid installation journal".into()),
+    }
+}
+
+fn project_recovery_hint(root: &Path) -> String {
+    let path = root.to_string_lossy().replace('\'', "'\\''");
+    format!("recover-install --project '{path}' --apply")
+}
+
+fn recovery_scope_mismatch(location: &Location) -> Result<Option<Value>> {
+    let scope = match pending_journal_scope(&location.root) {
+        Ok(Some(scope)) => scope,
+        Ok(None) => return Ok(None),
+        Err(_) => {
+            return Ok(Some(json!({
+                "status": "blocked", "reason": "invalid_native_journal",
+                "recovery": "inspect the retained native-intent.json before applying recovery",
+                "runtime": "native", "readiness_scope": "on_disk_prerequisites",
+            })));
+        }
+    };
+    if scope == location.scope {
+        return Ok(None);
+    }
+    let hint = if scope == Scope::User {
+        "recover-install --global --apply".to_owned()
+    } else {
+        project_recovery_hint(&location.root)
+    };
+    Ok(Some(json!({
+        "status": "blocked", "reason": "installation_scope_mismatch",
+        "recovery": hint, "runtime": "native", "readiness_scope": "on_disk_prerequisites",
+        "pending_scope": if scope == Scope::User { "user" } else { "project" },
+    })))
+}
+
+fn recover_selected(location: &Location, raw: &Path, apply: bool) -> Result<Value> {
+    if let Some(report) = recovery_scope_mismatch(location)? {
+        return Ok(report);
+    }
+    if raw != location.root || recovery::relevant(raw) {
+        let mut barrier = recovery::inspect(raw, apply && location.scope == Scope::Project);
+        if barrier["reason"] != "clear" {
+            if location.scope == Scope::User {
+                barrier["recovery"] = json!(project_recovery_hint(raw));
+            }
+            return Ok(barrier);
+        }
+    }
+    if apply {
+        let _lock = lock(&location.root)?;
+        recover_at(location)?;
+    }
+    inspect_at(location)
+}
+
+fn inspect_at(location: &Location) -> Result<Value> {
+    let project = &location.root;
+    if let Some(report) = recovery_scope_mismatch(location)? {
+        return Ok(report);
+    }
     if recovery::relevant(project) {
         let barrier = recovery::inspect(project, false);
         if barrier["status"] == "blocked" {
             let mut report = barrier;
             report["runtime"] = json!("native");
             report["readiness_scope"] = json!("on_disk_prerequisites");
+            if location.scope == Scope::User {
+                report["recovery"] = json!(project_recovery_hint(project));
+            }
             return Ok(report);
         }
     }
@@ -1119,13 +1417,18 @@ fn inspect(project: &Path) -> Result<Value> {
                 !bytes.is_empty() && bytes != b"{\"owner\":\"decision-browser-lease-v1\"}\n";
         }
     }
-    let intent = intent || legacy_blocked;
     let manifest = manifest(project)?;
     let mut clients = json!({});
     for client in ["codex", "claude"] {
-        let record = &manifest["clients"][client];
+        let record = &manifest[clients_field(location.scope)][client];
         let registration = if let Some(config) = record.get("config") {
-            let before = read(&checked(project, configuration_path(client))?)?;
+            let current_path = location.target(location.config_key(client))?;
+            let previous_paths = receipt_paths(project, client, location.scope, record)?;
+            let before = if previous_paths.0 == current_path {
+                read(&current_path)?
+            } else {
+                None
+            };
             before
                 .as_deref()
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
@@ -1154,10 +1457,40 @@ fn inspect(project: &Path) -> Result<Value> {
             .is_some_and(|p| Path::new(p).is_file());
         clients[client] =
             json!({"registration_matches":registration,"executable_present":executable});
+        if location.scope == Scope::User {
+            let skill_matches = if let Some(expected) = record["skill_sha256"].as_str() {
+                let destination = location.target(location.skill_key(client))?;
+                receipt_paths(project, client, location.scope, record)?.1 == destination
+                    && read(&destination)?.is_some_and(|bytes| checksum(&bytes) == expected)
+            } else {
+                false
+            };
+            clients[client]["skill_matches"] = json!(skill_matches);
+        }
     }
-    Ok(
-        json!({"status":if intent{"blocked"}else{"clear"},"reason":if legacy_blocked{Some("legacy_recovery_required")}else if intent{Some("incomplete_native_transaction")}else{None},"recovery":if legacy_blocked{Some("legacy_boot_witness_recovery_unavailable_in_native_cli")}else if intent{Some("recover-install --apply")}else{None},"clients":clients,"readiness_scope":"on_disk_prerequisites","runtime":"native"}),
-    )
+    let (reason, recovery) = if legacy_blocked {
+        let hint = match location.scope {
+            Scope::Project => "legacy_boot_witness_recovery_unavailable_in_native_cli".to_owned(),
+            Scope::User => project_recovery_hint(project),
+        };
+        (Some("legacy_recovery_required"), Some(hint))
+    } else if intent {
+        let hint = match location.scope {
+            Scope::Project => "recover-install --apply",
+            Scope::User => "recover-install --global --apply",
+        };
+        (Some("incomplete_native_transaction"), Some(hint.to_owned()))
+    } else {
+        (None, None)
+    };
+    Ok(json!({
+        "status": if reason.is_some() { "blocked" } else { "clear" },
+        "reason": reason,
+        "recovery": recovery,
+        "clients": clients,
+        "readiness_scope": "on_disk_prerequisites",
+        "runtime": "native",
+    }))
 }
 
 fn configure(options: &Options) -> Result<()> {
@@ -1333,6 +1666,87 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn home_project_codex_registration_moves_to_user_scope_with_its_admission_mode() -> Result<()> {
+        let home = Project::new();
+        let global = Location::user_for(home.0.clone(), None, None)?;
+        let names = clients("codex")?;
+        let binary = Path::new("/usr/bin/true");
+        install(&home.0, binary, &names, false)?;
+        let mut old = manifest(&home.0)?;
+        let before = old["clients"]["codex"]["config"].clone();
+        let mut scoped = before.clone();
+        scoped["args"] = json!(["serve", "--admission", "task_scope"]);
+        scoped["tools"]["start_task"]["approval_mode"] = json!("prompt");
+        scoped["disabled_tools"] = json!(["read_artifact"]);
+        let config = home.0.join(configuration_path("codex"));
+        let updated = change_config(
+            "codex",
+            read(&config)?.as_deref(),
+            Some(&before),
+            Some(&scoped),
+        )?;
+        write_atomic(&config, updated.as_deref())?;
+        old["clients"]["codex"]["config"] = scoped;
+        write_atomic(
+            &home.0.join(STATE).join("native-manifest.json"),
+            Some(&serde_json::to_vec(&old)?),
+        )?;
+        install_at(&global, binary, &names, false)?;
+        let receipt = manifest(&home.0)?;
+        assert!(receipt["clients"].get("codex").is_none());
+        let active = &receipt["user_clients"]["codex"]["config"];
+        assert!(active.get("cwd").is_none());
+        assert_eq!(active["tools"]["start_task"]["approval_mode"], "prompt");
+        assert_eq!(active["disabled_tools"], json!(["read_artifact"]));
+        assert_eq!(
+            active["args"],
+            json!(["serve", "--admission", "task_scope"])
+        );
+        assert_eq!(
+            inspect_at(&global)?["clients"]["codex"]["skill_matches"],
+            true
+        );
+        assert!(install(&home.0, binary, &names, true).is_err());
+        install_at(&global, binary, &names, true)?;
+        assert_eq!(
+            inspect_at(&global)?["clients"]["codex"]["registration_matches"],
+            false
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_in_home_and_user_claude_keep_the_shared_skill_until_last_uninstall() -> Result<()> {
+        for global_first in [false, true] {
+            let home = Project::new();
+            let project = Location::project(home.0.clone());
+            let global = Location::user_for(home.0.clone(), None, None)?;
+            let (first, second) = if global_first {
+                (&global, &project)
+            } else {
+                (&project, &global)
+            };
+            let names = clients("claude")?;
+            let binary = Path::new("/usr/bin/true");
+            install_at(first, binary, &names, false)?;
+            install_at(second, binary, &names, false)?;
+            install_at(first, binary, &names, false)?;
+            install_at(first, binary, &names, true)?;
+            assert_eq!(
+                inspect_at(second)?["clients"]["claude"]["registration_matches"],
+                true
+            );
+            let skill = home.0.join(skill_path("claude"));
+            assert_eq!(fs::read_to_string(&skill)?, SKILL);
+            install_at(second, binary, &names, true)?;
+            assert!(!skill.exists());
+        }
+        Ok(())
+    }
+
     #[test]
     fn recovery_rolls_back_only_exact_managed_changes() -> Result<()> {
         let project = Project::new();
@@ -1488,6 +1902,212 @@ mod tests {
         recover(&project.0)?;
         assert_eq!(fs::read(target)?, bytes);
         assert!(!intent.exists());
+        Ok(())
+    }
+
+    fn user_journal(location: &Location, changes: Vec<Value>) -> Result<Value> {
+        let mut targets = serde_json::Map::new();
+        for item in &changes {
+            let key = item["path"].as_str().unwrap();
+            targets.insert(key.to_owned(), json!(location.target(key)?));
+        }
+        Ok(json!({
+            "owner": OWNER,
+            "scope": "user",
+            "root": location.root,
+            "targets": targets,
+            "changes": changes,
+        }))
+    }
+
+    #[test]
+    fn user_transaction_is_bound_to_its_global_configuration() -> Result<()> {
+        let home = Project::new();
+        let location = Location::user_for(home.0.clone(), None, None)?;
+        let config = location.target(location.config_key("claude"))?;
+        transaction_at(
+            &location,
+            vec![change(
+                location.config_key("claude"),
+                None,
+                Some(b"global".to_vec()),
+            )],
+        )?;
+        assert_eq!(fs::read(config)?, b"global");
+        assert!(!home.0.join(STATE).join("native-intent.json").exists());
+        assert!(!home.0.join(".mcp.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn user_recovery_restores_partial_changes_without_archiving_account_contents() -> Result<()> {
+        let home = Project::new();
+        let location = Location::user_for(home.0.clone(), None, None)?;
+        let key = location.config_key("claude");
+        let config = location.target(key)?;
+        let before = b"{\"account\":\"synthetic-private-value\"}".to_vec();
+        let after = b"{\"account\":\"synthetic-private-value\",\"mcpServers\":{}}".to_vec();
+        write_atomic(&config, Some(&after))?;
+        let body = user_journal(
+            &location,
+            vec![change(key, Some(before.clone()), Some(after))],
+        )?;
+        let intent = home.0.join(STATE).join("native-intent.json");
+        write_atomic(&intent, Some(&serde_json::to_vec(&body)?))?;
+        recover_at(&location)?;
+        assert_eq!(fs::read(config)?, before);
+        assert!(!intent.exists());
+        assert_eq!(fs::read_dir(home.0.join(STATE))?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn global_recovery_rejects_changed_scope_root_and_target_binding() -> Result<()> {
+        let home = Project::new();
+        let alternate = Project::new();
+        let location = Location::user_for(home.0.clone(), None, None)?;
+        let key = location.config_key("codex");
+        let config = location.target(key)?;
+        write_atomic(&config, Some(b"after"))?;
+        let original = user_journal(
+            &location,
+            vec![change(
+                key,
+                Some(b"before".to_vec()),
+                Some(b"after".to_vec()),
+            )],
+        )?;
+        let intent = home.0.join(STATE).join("native-intent.json");
+        write_atomic(&intent, Some(&serde_json::to_vec(&original)?))?;
+        assert!(recover_at(&Location::project(home.0.clone())).is_err());
+        let redirected = Location::user_for(home.0.clone(), Some(alternate.0.clone()), None)?;
+        assert!(recover_at(&redirected).is_err());
+        for field in ["scope", "root"] {
+            let mut changed = original.clone();
+            changed[field] = json!("unexpected");
+            write_atomic(&intent, Some(&serde_json::to_vec(&changed)?))?;
+            assert!(recover_at(&location).is_err());
+        }
+        assert_eq!(fs::read(config)?, b"after");
+        assert!(intent.exists());
+        assert!(!alternate.0.join("config.toml").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn global_recovery_keeps_user_edits_and_rejects_duplicate_targets() -> Result<()> {
+        let home = Project::new();
+        let location = Location::user_for(home.0.clone(), None, None)?;
+        let key = location.config_key("claude");
+        let config = location.target(key)?;
+        write_atomic(&config, Some(b"user edit"))?;
+        let body = user_journal(
+            &location,
+            vec![change(
+                key,
+                Some(b"before".to_vec()),
+                Some(b"after".to_vec()),
+            )],
+        )?;
+        let intent = home.0.join(STATE).join("native-intent.json");
+        write_atomic(&intent, Some(&serde_json::to_vec(&body)?))?;
+        assert!(recover_at(&location).is_err());
+        assert_eq!(fs::read(config)?, b"user edit");
+        assert!(intent.exists());
+
+        let duplicate = change(key, None, Some(b"replacement".to_vec()));
+        let body = user_journal(&location, vec![duplicate.clone(), duplicate])?;
+        assert!(journal_targets(&location, &body).is_err());
+        let legacy = json!({"owner": OWNER, "changes": [change(".mcp.json", None, None)]});
+        assert!(journal_targets(&location, &legacy).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn global_apply_only_previews_legacy_home_project_state() -> Result<()> {
+        let home = Project::new();
+        let location = Location::user_for(home.0.clone(), None, None)?;
+        let target = home.0.join(".mcp.json");
+        write_atomic(&target, Some(b"project after"))?;
+        let body = json!({"owner": OWNER, "changes": [change(".mcp.json", Some(b"project before".to_vec()), Some(b"project after".to_vec()))]});
+        let bytes = serde_json::to_vec(&body)?;
+        let intent = home.0.join(STATE).join("native-intent.json");
+        write_atomic(&intent, Some(&bytes))?;
+        let report = recover_selected(&location, &home.0, true)?;
+        assert_eq!(report["status"], "blocked");
+        assert_eq!(report["reason"], "installation_scope_mismatch");
+        let hint = report["recovery"].as_str().unwrap();
+        assert!(hint.contains("--project"));
+        assert!(hint.contains(home.0.to_str().unwrap()));
+        assert_eq!(fs::read(&target)?, b"project after");
+        assert_eq!(fs::read(&intent)?, bytes);
+        assert!(
+            !home
+                .0
+                .join(".decision-browser-install.native.lease")
+                .exists()
+        );
+
+        fs::remove_file(&intent)?;
+        let lease = home.0.join(".decision-browser-stage.lease");
+        write_atomic(&lease, Some(b"{\"active\":\"stage-lifecycle-v1\"}\n"))?;
+        let before = fs::read(&lease)?;
+        let report = recover_selected(&location, &home.0, true)?;
+        assert_eq!(report["status"], "blocked");
+        assert!(report["recovery"].as_str().unwrap().contains("--project"));
+        assert_eq!(fs::read(&lease)?, before);
+        assert!(
+            !home
+                .0
+                .join(".decision-browser-install.native.lease")
+                .exists()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_hints_follow_the_scope_of_the_pending_journal() -> Result<()> {
+        let home = Project::new();
+        let user = Location::user_for(home.0.clone(), None, None)?;
+        let project = Location::project(home.0.clone());
+        let intent = home.0.join(STATE).join("native-intent.json");
+        let key = user.config_key("claude");
+        let body = user_journal(&user, vec![change(key, None, Some(b"after".to_vec()))])?;
+        write_atomic(&intent, Some(&serde_json::to_vec(&body)?))?;
+        let report = inspect_at(&user)?;
+        assert_eq!(report["status"], "blocked");
+        assert_eq!(report["recovery"], "recover-install --global --apply");
+        let report = inspect_at(&project)?;
+        assert_eq!(report["reason"], "installation_scope_mismatch");
+        assert_eq!(report["recovery"], "recover-install --global --apply");
+
+        let body = json!({"owner": OWNER, "changes": [change(".mcp.json", None, Some(b"project after".to_vec()))]});
+        write_atomic(&intent, Some(&serde_json::to_vec(&body)?))?;
+        let report = inspect_at(&project)?;
+        assert_eq!(report["reason"], "incomplete_native_transaction");
+        assert_eq!(report["recovery"], "recover-install --apply");
+        Ok(())
+    }
+
+    #[test]
+    fn journal_scope_hint_handles_bounded_large_payloads_and_sanitizes_invalid_scope() -> Result<()>
+    {
+        let home = Project::new();
+        let intent = home.0.join(STATE).join("native-intent.json");
+        let body = json!({"owner": OWNER, "changes": [change(".mcp.json", None, Some(vec![b'x'; 2 * 1024 * 1024]))]});
+        write_atomic(&intent, Some(&serde_json::to_vec(&body)?))?;
+        assert_eq!(pending_journal_scope(&home.0)?, Some(Scope::Project));
+        write_atomic(
+            &intent,
+            Some(b"{\"scope\":\"private-canary-journal-value\"}"),
+        )?;
+        let error = pending_journal_scope(&home.0).unwrap_err().to_string();
+        assert_eq!(error, "invalid installation journal");
+        assert!(!error.contains("private-canary"));
+        let report = inspect_at(&Location::project(home.0.clone()))?;
+        assert_eq!(report["status"], "blocked");
+        assert_eq!(report["reason"], "invalid_native_journal");
+        assert!(!report.to_string().contains("private-canary"));
         Ok(())
     }
 

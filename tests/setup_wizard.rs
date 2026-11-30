@@ -6,7 +6,7 @@ mod unix {
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::process::{Child, Command, ExitStatus, Output, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -130,22 +130,16 @@ mod unix {
             self.master.flush().unwrap();
         }
 
-        fn echo_is_disabled(&self) -> bool {
+        fn echo_is_enabled(&self) -> bool {
             // SAFETY: tcgetattr fills the provided structure for this open PTY.
             let mut attributes = unsafe { std::mem::zeroed::<libc::termios>() };
             // SAFETY: `slave` is an open terminal descriptor and attributes is writable.
-            if unsafe { libc::tcgetattr(self.slave.as_raw_fd(), &mut attributes) } != 0 {
-                return false;
-            }
-            attributes.c_lflag & libc::ECHO == 0
-        }
-
-        fn assert_echo_disabled(&self) {
-            assert!(
-                self.echo_is_disabled(),
-                "terminal echo was enabled at the hidden key prompt; output was:\n{}",
-                self.output
+            assert_eq!(
+                unsafe { libc::tcgetattr(self.slave.as_raw_fd(), &mut attributes) },
+                0,
+                "could not read PTY echo state"
             );
+            attributes.c_lflag & libc::ECHO != 0
         }
 
         fn finish(&mut self) -> ExitStatus {
@@ -213,6 +207,31 @@ mod unix {
         );
     }
 
+    fn run_redirected(args: &[&str], cwd: &Path, home: &Path) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_decision-browser"))
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap()
+    }
+
+    fn parse_report(output: Output) -> Value {
+        assert!(
+            output.status.success(),
+            "CLI failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "invalid JSON output ({error}):\n{}",
+                String::from_utf8_lossy(&output.stdout)
+            )
+        })
+    }
+
     #[test]
     fn setup_saves_hidden_key_and_installs_in_the_selected_spaced_project() {
         let root = TempDirectory::new("wizard happy");
@@ -222,6 +241,8 @@ mod unix {
         fs::create_dir(&project).unwrap();
 
         let mut process = PtyProcess::start(&["setup"], root.path(), &home);
+        process.wait_for("Installation scope [1] > ");
+        process.send_line("1");
         process.wait_for("Project directory [");
         process.send_line(project.to_str().unwrap());
         process.wait_for("Client [1] > ");
@@ -231,9 +252,17 @@ mod unix {
         process.wait_for("Credentials [2] > ");
         process.send_line("1");
         process.wait_for("API key (hidden; empty to keep existing credentials) > ");
-        process.assert_echo_disabled();
+        assert!(
+            !process.echo_is_enabled(),
+            "terminal echo was enabled at the hidden key prompt; output was:\n{}",
+            process.output
+        );
         process.send_line(KEY);
         process.wait_for("Review installation");
+        assert!(
+            process.echo_is_enabled(),
+            "terminal echo was not restored after key input"
+        );
         process.send_line("yes");
 
         let status = process.finish();
@@ -283,6 +312,8 @@ mod unix {
         fs::create_dir(&project).unwrap();
 
         let mut process = PtyProcess::start(&["setup"], root.path(), &home);
+        process.wait_for("Installation scope [1] > ");
+        process.send_line("1");
         process.wait_for("Project directory [");
         process.send_line(project.to_str().unwrap());
         process.wait_for("Client [1] > ");
@@ -301,6 +332,241 @@ mod unix {
         );
         assert_eq!(fs::read_dir(&project).unwrap().count(), 0);
         assert!(!home.join(".config/decision-browser/provider.json").exists());
+    }
+
+    #[test]
+    fn declining_global_setup_at_review_leaves_home_and_launch_directory_untouched() {
+        let root = TempDirectory::new("global cancel");
+        let home = root.path().join("temporary home");
+        let launch = root.path().join("launch directory");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&launch).unwrap();
+
+        let mut process = PtyProcess::start(&["setup", "--global"], &launch, &home);
+        process.wait_for("Client [1] > ");
+        process.send_line("1");
+        process.wait_for("Provider [openai] > ");
+        process.send_line("keep");
+        process.wait_for("Apply these settings? [y/N] > ");
+        process.send_line("no");
+
+        let status = process.finish();
+        assert!(!status.success());
+        assert!(
+            process
+                .output
+                .contains("setup cancelled before installation")
+        );
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&launch).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn global_and_project_scope_conflict_stops_before_file_changes() {
+        let root = TempDirectory::new("global project conflict");
+        let home = root.path().join("temporary home");
+        let launch = root.path().join("launch directory");
+        let project = root.path().join("project with spaces");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&launch).unwrap();
+        fs::create_dir(&project).unwrap();
+
+        let output = run_redirected(
+            &[
+                "install",
+                "codex",
+                "--global",
+                "--project",
+                project.to_str().unwrap(),
+            ],
+            &launch,
+            &home,
+        );
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("choose either --global or --project PATH")
+        );
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&launch).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&project).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn global_setup_installs_both_clients_under_home_and_survives_other_project_lifecycle() {
+        let root = TempDirectory::new("global setup");
+        let home = root.path().join("temporary home");
+        let launch = root.path().join("launch directory");
+        let other_project = root.path().join("another project");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&launch).unwrap();
+        fs::create_dir(&other_project).unwrap();
+
+        let codex_config = home.join(".codex/config.toml");
+        fs::create_dir_all(codex_config.parent().unwrap()).unwrap();
+        fs::write(&codex_config, "model = \"preserved-model\"\n").unwrap();
+        let claude_config = home.join(".claude.json");
+        fs::write(
+            &claude_config,
+            r#"{"mcpServers":{"other":{"command":"preserved-server"}},"user":true}"#,
+        )
+        .unwrap();
+        let codex_sibling_skill = home.join(".agents/skills/other/SKILL.md");
+        fs::create_dir_all(codex_sibling_skill.parent().unwrap()).unwrap();
+        fs::write(&codex_sibling_skill, "preserved codex skill").unwrap();
+        let claude_sibling_skill = home.join(".claude/skills/other/SKILL.md");
+        fs::create_dir_all(claude_sibling_skill.parent().unwrap()).unwrap();
+        fs::write(&claude_sibling_skill, "preserved claude skill").unwrap();
+
+        let mut setup = PtyProcess::start(&["setup"], &launch, &home);
+        setup.wait_for("Installation scope [1] > ");
+        setup.send_line("2");
+        setup.wait_for("Client [1] > ");
+        assert!(!setup.output.contains("Project directory ["));
+        setup.send_line("3");
+        setup.wait_for("Provider [openai] > ");
+        setup.send_line("keep");
+        setup.wait_for("Apply these settings? [y/N] > ");
+        assert!(
+            setup
+                .output
+                .contains("Scope    global (all projects for this user)")
+        );
+        setup.send_line("yes");
+        let status = setup.finish();
+        assert!(status.success(), "global setup failed: {}", setup.output);
+        assert!(setup.output.contains("Installed for all your projects"));
+        assert!(!setup.output.trim_start().starts_with('{'));
+        assert_eq!(fs::read_dir(&launch).unwrap().count(), 0);
+
+        let installed_codex =
+            toml::from_str::<toml::Value>(&fs::read_to_string(&codex_config).unwrap()).unwrap();
+        assert_eq!(installed_codex["model"].as_str(), Some("preserved-model"));
+        let codex = &installed_codex["mcp_servers"]["decision_browser"];
+        assert!(codex.get("cwd").is_none());
+        let original_binary = PathBuf::from(codex["command"].as_str().unwrap());
+        assert!(original_binary.is_file());
+        assert!(original_binary.starts_with(&home));
+        assert!(!original_binary.starts_with(&launch));
+        assert_eq!(
+            fs::read_to_string(home.join(".agents/skills/decision-browser/SKILL.md")).unwrap(),
+            include_str!("../assets/native-skill.md")
+        );
+
+        let installed_claude: Value =
+            serde_json::from_slice(&fs::read(&claude_config).unwrap()).unwrap();
+        assert_eq!(installed_claude["user"], true);
+        assert_eq!(
+            installed_claude["mcpServers"]["other"]["command"],
+            "preserved-server"
+        );
+        assert_eq!(
+            installed_claude["mcpServers"]["decision_browser"]["command"],
+            original_binary.to_str().unwrap()
+        );
+        assert!(
+            home.join(".claude/skills/decision-browser/SKILL.md")
+                .is_file()
+        );
+        assert_eq!(
+            fs::read_to_string(&codex_sibling_skill).unwrap(),
+            "preserved codex skill"
+        );
+        assert_eq!(
+            fs::read_to_string(&claude_sibling_skill).unwrap(),
+            "preserved claude skill"
+        );
+
+        let initial_status = parse_report(run_redirected(
+            &["install-status", "--global", "--json"],
+            &other_project,
+            &home,
+        ));
+        assert_eq!(initial_status["status"], "clear");
+        assert_eq!(
+            initial_status["clients"]["codex"]["registration_matches"],
+            true
+        );
+        assert_eq!(
+            initial_status["clients"]["claude"]["registration_matches"],
+            true
+        );
+
+        let upgraded = parse_report(run_redirected(
+            &["upgrade", "both", "--global"],
+            &other_project,
+            &home,
+        ));
+        assert_eq!(upgraded["status"], "clear");
+        let upgraded_codex =
+            toml::from_str::<toml::Value>(&fs::read_to_string(&codex_config).unwrap()).unwrap();
+        let upgraded_binary = PathBuf::from(
+            upgraded_codex["mcp_servers"]["decision_browser"]["command"]
+                .as_str()
+                .unwrap(),
+        );
+        assert_ne!(upgraded_binary, original_binary);
+        assert!(upgraded_binary.is_file());
+        assert!(original_binary.is_file());
+
+        let upgraded_status = parse_report(run_redirected(
+            &["install-status", "--global", "--json"],
+            &other_project,
+            &home,
+        ));
+        assert_eq!(upgraded_status["status"], "clear");
+        assert_eq!(
+            upgraded_status["clients"]["codex"]["registration_matches"],
+            true
+        );
+        assert_eq!(
+            upgraded_status["clients"]["claude"]["registration_matches"],
+            true
+        );
+
+        let uninstalled = parse_report(run_redirected(
+            &["uninstall", "both", "--global"],
+            &other_project,
+            &home,
+        ));
+        assert_eq!(uninstalled["status"], "clear");
+        let final_codex =
+            toml::from_str::<toml::Value>(&fs::read_to_string(&codex_config).unwrap()).unwrap();
+        assert_eq!(final_codex["model"].as_str(), Some("preserved-model"));
+        assert!(
+            final_codex
+                .get("mcp_servers")
+                .and_then(|servers| servers.get("decision_browser"))
+                .is_none()
+        );
+        let final_claude: Value =
+            serde_json::from_slice(&fs::read(&claude_config).unwrap()).unwrap();
+        assert_eq!(final_claude["user"], true);
+        assert_eq!(
+            final_claude["mcpServers"]["other"]["command"],
+            "preserved-server"
+        );
+        assert!(final_claude["mcpServers"].get("decision_browser").is_none());
+        assert!(
+            !home
+                .join(".agents/skills/decision-browser/SKILL.md")
+                .exists()
+        );
+        assert!(
+            !home
+                .join(".claude/skills/decision-browser/SKILL.md")
+                .exists()
+        );
+        assert_eq!(
+            fs::read_to_string(&codex_sibling_skill).unwrap(),
+            "preserved codex skill"
+        );
+        assert_eq!(
+            fs::read_to_string(&claude_sibling_skill).unwrap(),
+            "preserved claude skill"
+        );
+        assert_eq!(fs::read_dir(&launch).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&other_project).unwrap().count(), 0);
     }
 
     #[test]
@@ -333,25 +599,17 @@ mod unix {
 
         let redirected_project = root.path().join("redirected project with spaces");
         fs::create_dir(&redirected_project).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_decision-browser"))
-            .args([
+        let output = run_redirected(
+            &[
                 "install",
                 "codex",
                 "--project",
                 redirected_project.to_str().unwrap(),
-            ])
-            .current_dir(root.path())
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            ],
+            root.path(),
+            &home,
         );
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = parse_report(output);
         assert_eq!(report["status"], "clear");
         assert_eq!(report["clients"]["codex"]["registration_matches"], true);
     }

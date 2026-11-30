@@ -16,28 +16,37 @@ return text, links or tables without a model provider.
 
 ### Guided setup from the current source
 
-Build the current source with Rust 1.100.0 or newer and Cargo, then start the
-setup wizard in a terminal.
+Build the current source with Rust 1.100.0 or newer and Cargo, then choose
+your coding client and provider for all your projects.
 
 ```sh
 cargo build --locked --release --bin decision-browser
-./target/release/decision-browser setup
+./target/release/decision-browser setup --global
 ```
 
-The wizard asks for an existing project directory, the coding client, and a
-provider. For a hosted provider, choose existing credentials or enter an API
-key through hidden input. A local System One service can run without a key.
+The `--global` option starts with the coding client and provider questions.
+For a hosted provider, choose existing credentials or enter an API key through
+hidden input. A local System One service can run without a key.
 Review the selected settings before installation. Setup shows its progress and
 ends with a readable summary of the installed files and next steps.
 
-Use `--project /absolute/path/project` or a client such as `setup codex` to skip
-that question. Running the executable without arguments, or using `install`
-without a client, also opens the wizard in a terminal. For unattended
-registration, use `install codex --project /absolute/path/project --json`.
+Run `setup` without `--global` to choose the installation scope in the
+wizard. Its default is one project, followed by a project-directory question.
+Use `--project /absolute/path/project` to select that project directly.
+A client such as `setup codex` skips the client question. Running the
+executable without arguments, or using `install` without a client, also
+opens the wizard in a terminal. For unattended registration, use
+`install codex --global --json` or select a project with `--project PATH`.
+
+The `--global` flag registers MCP and the skill in your user configuration.
+Use it with `setup`, `install`, `upgrade`, `uninstall`, `doctor`,
+`install-status` or `recover-install`. Choose either `--global` or
+`--project PATH` for a command. Launch the CLI through the executable path or
+`npm exec` as usual. See [user installation locations](docs/installation.md#install-for-all-your-projects).
 
 The provider profile is shared across projects. A key entered in the wizard is
-saved in a private local file in your user configuration directory by default. You can also keep the current
-provider settings. See the [installation guide](docs/installation.md#guided-setup-from-the-current-source)
+saved in a private local file in your user configuration directory by default.
+You can also keep the current provider settings. See the [installation guide](docs/installation.md#guided-setup-from-the-current-source)
 for credential storage and cancellation details.
 
 ### Published 0.3.0 release
