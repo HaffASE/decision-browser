@@ -1,0 +1,140 @@
+#!/bin/sh
+set -eu
+
+native=/opt/decision-browser/bin/decision-browser
+export DECISION_BROWSER_CHROME=/opt/decision-browser/bin/chromium-glama
+unset DB_CHROMIUM_PROBE_LOG
+
+umask 077
+probe_dir=$(mktemp -d /tmp/decision-browser-chromium.XXXXXX)
+warmup_done="$probe_dir/warmup-finished"
+monitor_pid=
+monitor_status=0
+stop_warmup_monitor() {
+    if [ -n "$monitor_pid" ]; then
+        : > "$warmup_done"
+        wait "$monitor_pid" || monitor_status=$?
+        monitor_pid=
+    fi
+}
+cleanup() {
+    stop_warmup_monitor
+    rm -rf -- "$probe_dir"
+}
+trap cleanup 0
+trap 'exit 1' 1 2 15
+probe_log="$probe_dir/stderr"
+: > "$probe_log"
+
+print_chromium_log() {
+    printf '%s\n' 'CHROMIUM_STARTUP_STDERR_BEGIN' >&2
+    tail -c 32768 "$probe_log" |
+        sed -E 's#(https?|wss?)://[^[:space:]]+#[redacted-url]#g' >&2 || :
+    printf '\n%s\n' 'CHROMIUM_STARTUP_STDERR_END' >&2
+}
+
+fail_startup() {
+    failure_status=$1
+    print_chromium_log
+    id >&2 || :
+    df -h /tmp /dev/shm >&2 2>&1 || :
+    for cgroup_file in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events; do
+        if [ -r "$cgroup_file" ]; then
+            printf '%s\n' "$cgroup_file" >&2
+            cat "$cgroup_file" >&2 || :
+        fi
+    done
+    exit "$failure_status"
+}
+
+# A cold microVM can need longer than the native probe's CDP startup deadline.
+# Warm Chromium once, then require the native page-and-click probe to pass.
+warmup_started=$(date +%s%3N)
+(
+    while :; do
+        if [ -s "$probe_dir/warmup-profile/DevToolsActivePort" ]; then
+            ready_elapsed=$(($(date +%s%3N) - warmup_started))
+            printf 'CHROMIUM_WARMUP devtools_ready_ms=%s\n' "$ready_elapsed" >&2
+            exec node - "$probe_dir/warmup-profile/DevToolsActivePort" <<'NODE'
+const fs = require("node:fs");
+const [portText, browserPath] = fs.readFileSync(process.argv[2], "utf8").trim().split(/\r?\n/);
+const port = Number(portText);
+if (!/^\d+$/.test(portText) || !Number.isInteger(port) || port < 1 || port > 65535 ||
+    !/^\/devtools\/browser\/[A-Za-z0-9_-]+$/.test(browserPath)) {
+    console.error("CHROMIUM_WARMUP invalid local CDP endpoint");
+    process.exit(1);
+}
+let sent = false;
+const deadline = setTimeout(() => {
+    console.error("CHROMIUM_WARMUP CDP close timed out");
+    process.exit(1);
+}, 5000);
+const socket = new WebSocket(`ws://127.0.0.1:${port}${browserPath}`);
+socket.addEventListener("open", () => {
+    socket.send(JSON.stringify({ id: 1, method: "Browser.close" }));
+    sent = true;
+});
+socket.addEventListener("error", event => {
+    // Browser.close can end TCP before a WebSocket close handshake arrives.
+    // The foreground timeout must still observe Chromium exiting cleanly.
+    if (sent) {
+        clearTimeout(deadline);
+        process.exit(0);
+    }
+    const detail = String(event.error?.message || "unknown error")
+        .replace(/(?:https?|wss?):\/\/\S+/g, "[redacted-url]");
+    console.error(`CHROMIUM_WARMUP CDP connection failed: ${detail}`);
+    process.exit(1);
+});
+socket.addEventListener("close", () => {
+    clearTimeout(deadline);
+    process.exit(sent ? 0 : 1);
+});
+NODE
+        fi
+        if [ -f "$warmup_done" ]; then
+            exit 1
+        fi
+        sleep 0.2
+    done
+) &
+monitor_pid=$!
+if DB_CHROMIUM_PROBE_LOG="$probe_log" timeout --kill-after=3s 45s \
+    "$DECISION_BROWSER_CHROME" \
+    --headless=new \
+    --remote-debugging-port=0 \
+    --remote-debugging-address=127.0.0.1 \
+    --user-data-dir="$probe_dir/warmup-profile" \
+    --no-first-run \
+    --no-default-browser-check \
+    --disable-background-networking \
+    --disable-component-update \
+    --disable-sync \
+    --metrics-recording-only \
+    --window-size=900,700 \
+    about:blank > /dev/null
+then
+    stop_warmup_monitor
+    if [ "$monitor_status" -ne 0 ]; then
+        fail_startup "$monitor_status"
+    fi
+    warmup_elapsed=$(($(date +%s%3N) - warmup_started))
+    printf 'CHROMIUM_WARMUP status=complete elapsed_ms=%s\n' "$warmup_elapsed" >&2
+else
+    status=$?
+    stop_warmup_monitor
+    warmup_elapsed=$(($(date +%s%3N) - warmup_started))
+    printf 'CHROMIUM_WARMUP status=failed elapsed_ms=%s exit=%s\n' \
+        "$warmup_elapsed" "$status" >&2
+    fail_startup "$status"
+fi
+
+if DB_CHROMIUM_PROBE_LOG="$probe_log" "$native" probe-browser >&2; then
+    print_chromium_log
+    rm -rf -- "$probe_dir"
+    trap - 0 1 2 15
+    exec "$native" serve --admission standard_form
+else
+    status=$?
+    fail_startup "$status"
+fi
