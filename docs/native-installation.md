@@ -53,8 +53,14 @@ provider choices. The global installation stores its runtime under
 `~/.decision-browser-install` and registers the selected clients at user scope.
 
 Choose `claude` or `both` when the corresponding clients are installed. Use
-`serve --admission standard_form` for direct stdio MCP registration. The native
-installer copies its executable to a persistent runtime before writing
+`serve` for direct stdio MCP registration. The source candidate defaults to
+`task_scope`, which starts ordinary tasks without a Decision Browser form.
+Published 0.3.0 defaults to `standard_form`. To request a scope form with the
+candidate, add `--admission standard_form` to `serve`, `setup`, `install` or
+`upgrade`. Managed installations retain an explicitly selected mode across
+later installations and upgrades. [Admission configuration](installation.md#choose-an-admission-mode)
+
+The native installer copies its executable to a persistent runtime before writing
 managed client configuration. `doctor` reports local installation state.
 Consult the CLI's help for current configuration and recovery commands.
 

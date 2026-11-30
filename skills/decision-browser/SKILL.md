@@ -19,7 +19,8 @@ shares account access. Recognized consequential actions are blocked by policy.
 2. If the start response is lost, use `get_task` without a run ID to recover the
    single retained run. A missing result provides insufficient evidence to
    repeat a potentially completed action.
-3. Poll `get_task`. When a pending proposal exists, call `present_admission`
+3. Poll `get_task`. Ordinary tasks under `task_scope` run without a form. When
+   a pending proposal exists under `standard_form`, call `present_admission`
    with its exact run ID, proposal ID and digest. The host presents the scope to
    the user. Never submit the host answer or synthesize its `reviewed` field.
 4. Read evidence through `read_artifact` using returned IDs. Keep functional
@@ -28,7 +29,10 @@ shares account access. Recognized consequential actions are blocked by policy.
 5. When asked to stop, call `cancel_task` for the retained run and poll until
    cleanup settles. Preserve the original deadline and budgets.
 
-The operator selects `standard_form` or `task_scope` at server startup.
+The source candidate defaults to `task_scope`. The operator can select
+`standard_form` at server startup or during managed setup, install or upgrade.
+Published 0.3.0 installations default to `standard_form`. Read the connected
+server's `capabilities` for its active policy.
 Task-scoped work follows the exact initial origin, allowed operations, limits
 and deadline reported by the server. For `existing_chrome`, the server requires
 an explicit `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT` selection. Ordinary actions

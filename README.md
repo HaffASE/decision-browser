@@ -14,6 +14,10 @@ return text, links or tables without a model provider.
 
 ## Quick start
 
+The source candidate starts ordinary tasks in `task_scope` without a Decision
+Browser form. Published 0.3.0 installations use `standard_form` by default.
+Build this checkout to use the new default before its release.
+
 ### Guided setup from the current source
 
 Build the current source with Rust 1.100.0 or newer and Cargo, then choose
@@ -49,6 +53,12 @@ saved in a private local file in your user configuration directory by default.
 You can also keep the current provider settings. See the [installation guide](docs/installation.md#guided-setup-from-the-current-source)
 for credential storage and cancellation details.
 
+To request scope confirmation, add `--admission standard_form` to `setup`,
+`install` or `upgrade`. The installer records an explicit choice for later
+installations and upgrades. An older registration with no recorded choice
+adopts `task_scope` when upgraded by this candidate. For direct server startup,
+use `serve --admission standard_form`. [Admission modes](docs/task-scoped-admission.md)
+
 ### Published 0.3.0 release
 
 Release archives are available for macOS arm64 and Linux x86-64. Check the
@@ -69,13 +79,6 @@ Restart the coding client, review its trust and MCP prompts, and ask it to call
 `capabilities`. Installation, API access, client approval and verified browser
 execution each have their own checks. Use the executable's `doctor --json`
 command to inspect local installation prerequisites.
-
-A source build requires Rust 1.100.0 or newer and Cargo.
-
-```sh
-cargo build --locked --release --bin decision-browser
-./target/release/decision-browser install codex --project /absolute/path/project
-```
 
 The native archive runs without Python, uv or Node.js. A source build downloads
 the dependencies pinned by Cargo.lock when they are absent from the local cache.
@@ -158,8 +161,9 @@ read the `page_extract` artifact and verify its hash. [Extraction contract](docs
 | `read_artifact` | `run_id`, `artifact_id`, optional `channel`, `offset` and `limit` | Reads bounded task evidence or page extraction by server ID |
 
 Start once and poll `queued`, `awaiting_human_admission` and `running` results.
-When a pending proposal exists, pass its exact identifiers to `present_admission`
-and let the user answer the client form. Under `standard_form`, one confirmation
+Under `task_scope`, ordinary tasks start without a Decision Browser form.
+When a pending proposal exists under `standard_form`, pass its exact identifiers
+to `present_admission` and let the user answer the client form. One confirmation
 covers ordinary actions for an isolated task within the displayed origin,
 operations and limits. Ambiguous effects and actions in existing Chrome receive
 individual review in that mode. Read a terminal result's reason and recovery fields.
@@ -200,19 +204,19 @@ and model. [Provider configuration](docs/providers.md)
 
 | Command | Purpose |
 | --- | --- |
-| `setup [codex\|claude\|both]` | Guide project, client and provider setup in a terminal |
+| `setup [codex\|claude\|both]` | Guide installation scope, client and provider setup in a terminal |
 | `install [codex\|claude\|both]` | Register a named client, or open guided setup in a terminal |
 | `configure <provider>` | Save the selected provider preset |
 | `serve [--admission standard_form\|task_scope]` | Serve MCP over stdio |
 | `doctor --json` | Inspect local prerequisites |
-| `upgrade codex\|claude\|both` / `uninstall codex\|claude\|both` | Update or remove owned project registrations |
+| `upgrade codex\|claude\|both` / `uninstall codex\|claude\|both` | Update or remove owned client registrations |
 | `install-status` / `recover-install` | Inspect interrupted installation and recovery |
 | `probe-browser [--existing]` | Verify CDP against an owned local fixture and report phase and elapsed time if it fails |
 
-Use `--project /absolute/path/project` for installation commands. Edited client
-settings or managed skills stop conflicting changes. The recovery preview
-reports the retained state, and `recover-install --apply` performs eligible
-recovery. See [installation](docs/installation.md).
+Use `--project /absolute/path/project` or `--global` to select the installation
+for management commands. Edited client settings or managed skills stop
+conflicting changes. The recovery preview reports the retained state, and
+`recover-install --apply` performs eligible recovery. See [installation](docs/installation.md).
 
 This table describes the current source. Installation and configuration
 commands print readable summaries in a terminal. Use `--json` for machine

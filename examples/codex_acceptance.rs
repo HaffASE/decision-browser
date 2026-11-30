@@ -20,6 +20,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 enum Surface {
     Regression,
     Counter,
+    Default,
     Existing,
     Public,
 }
@@ -46,7 +47,7 @@ impl AppServer {
         scratch: &Path,
         output: &Path,
         provider: &str,
-        product: bool,
+        surface: Surface,
     ) -> TestResult<Self> {
         // Codex merges configuration tables, so disable inherited entries explicitly.
         let inventory = Command::new("codex")
@@ -68,10 +69,10 @@ impl AppServer {
         let inherited = inventory
             .as_array()
             .ok_or("unexpected Codex MCP inventory")?;
-        let arguments = if product {
-            r#"["serve", "--admission", "standard_form"]"#
-        } else {
-            "[]"
+        let arguments = match surface {
+            Surface::Regression => "[]",
+            Surface::Default => r#"["serve"]"#,
+            _ => r#"["serve", "--admission", "standard_form"]"#,
         };
         let config = format!(
             "mcp_servers = {{ {SERVER_NAME} = {{ command = {}, args = {arguments}, startup_timeout_sec = 15, tool_timeout_sec = 60, env_vars = [\"DECISION_BROWSER_CHROME\", \"DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT\"], env = {{ DECISION_BROWSER_PROVIDER = {} }} }} }}",
@@ -272,7 +273,7 @@ fn write_json(path: &Path, value: &Value) -> TestResult<()> {
 
 fn main() -> TestResult<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: codex_acceptance MCP_BINARY [EVIDENCE_DIRECTORY] [fixture|jev|luna|gemini] [--product|--product-existing|--product-public]";
+    let usage = "usage: codex_acceptance MCP_BINARY [EVIDENCE_DIRECTORY] [fixture|jev|luna|gemini] [--product|--product-default|--product-existing|--product-public]";
     let binary = args.next().ok_or(usage)?;
     let binary = PathBuf::from(binary).canonicalize()?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -288,6 +289,7 @@ fn main() -> TestResult<()> {
     let surface = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         None => Surface::Regression,
         Some("--product") => Surface::Counter,
+        Some("--product-default") => Surface::Default,
         Some("--product-existing") => Surface::Existing,
         Some("--product-public") => Surface::Public,
         _ => return Err(usage.into()),
@@ -321,7 +323,7 @@ fn run(
     surface: Surface,
 ) -> TestResult<()> {
     let product = surface != Surface::Regression;
-    let mut app = AppServer::start(binary, scratch, output, provider, product)?;
+    let mut app = AppServer::start(binary, scratch, output, provider, surface)?;
     app.request("initialize", json!({
         "clientInfo": {"name": "rust_cdp_acceptance", "title": "Rust CDP acceptance test", "version": "0.1.0"},
         "capabilities": {"experimentalApi": true}
@@ -456,20 +458,35 @@ fn product_task(
     } else {
         "isolated"
     };
-    let start_url = fixture
+    let mut start_url = fixture
         .as_ref()
-        .map_or(PUBLIC_START_URL, |fixture| &fixture.url);
+        .map_or(PUBLIC_START_URL, |fixture| &fixture.url)
+        .to_owned();
+    if surface == Surface::Default {
+        start_url.push_str("?control=native");
+    }
     app.form_scope = Some(FormScope {
-        origin: reqwest::Url::parse(start_url)?
+        origin: reqwest::Url::parse(&start_url)?
             .origin()
             .ascii_serialization(),
-        start: start_url.to_owned(),
+        start: start_url.clone(),
         mode,
         public: surface == Surface::Public,
     });
     let call = |tool: &str, arguments: Value| json!({"threadId":thread,"server":SERVER_NAME,"tool":tool,"arguments":arguments});
     let capabilities = app.request("mcpServer/tool/call", call("capabilities", json!({})))?;
     write_json(&output.join("capabilities.json"), &capabilities)?;
+    let admission = if surface == Surface::Default {
+        "task_scope"
+    } else {
+        "standard_form"
+    };
+    if capabilities["structuredContent"]["admission_mode"] != admission
+        || (surface == Surface::Default
+            && !capabilities["structuredContent"]["human_grant_channel"].is_null())
+    {
+        return Err("product capabilities reported an unexpected admission policy".into());
+    }
     let (goal, checks) = match &fixture {
         Some(fixture) => (
             fixture.goal.as_str(),
@@ -488,6 +505,12 @@ fn product_task(
         call("start_task", json!({"request":request})),
     )?;
     write_json(&output.join("started.json"), &started)?;
+    if surface == Surface::Default
+        && (!started["structuredContent"]["pending_proposal"].is_null()
+            || started["structuredContent"]["result"]["terminal"] == "awaiting_human_admission")
+    {
+        return Err("default product requested an admission form".into());
+    }
     let run_id = started
         .pointer("/structuredContent/result/run_id")
         .and_then(Value::as_str)
@@ -503,6 +526,11 @@ fn product_task(
         )?;
         let snapshot = &result["structuredContent"];
         let proposal = &snapshot["pending_proposal"];
+        if surface == Surface::Default
+            && (!proposal.is_null() || snapshot["result"]["terminal"] == "awaiting_human_admission")
+        {
+            return Err("default product requested an admission form".into());
+        }
         if !proposal.is_null() && *proposal != previous {
             let approval = json!({
                 "run_id":run_id,"proposal_id":proposal["proposal_id"],"digest":proposal["digest"]
@@ -523,10 +551,11 @@ fn product_task(
         thread::sleep(Duration::from_millis(75));
     };
     write_json(&output.join("terminal.json"), &terminal)?;
-    let forms_verified = if surface == Surface::Public {
-        app.forms.len() == 1
-    } else {
-        app.forms.len() >= 2
+    write_json(&output.join("forms.json"), &json!(app.forms))?;
+    let forms_verified = match surface {
+        Surface::Default => app.forms.is_empty(),
+        Surface::Public => app.forms.len() == 1,
+        _ => app.forms.len() >= 2,
     };
     if terminal["terminal"] != "verified"
         || terminal["functional"] != "verified"
@@ -567,7 +596,8 @@ fn product_task(
     fs::write(output.join("checks.json"), &report)?;
     let mut summary = json!({
         "status":"verified", "host":"Codex app-server", "provider":provider,
-        "approvalSource":"programmatic acceptance test", "forms":app.forms.len(),
+        "approvalSource":if surface == Surface::Default {"task_scope policy"} else {"programmatic acceptance test"},
+        "admissionMode":admission, "forms":app.forms.len(),
         "elapsedMs":started_at.elapsed().as_millis() as u64, "mode":mode,
         "artifactBytes":report.len(), "artifactType":"application/json", "usage":terminal["usage"]
     });

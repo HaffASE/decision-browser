@@ -8,7 +8,7 @@ const MAX_POLICY_BYTES: u64 = 65_536;
 const HELP: &str = concat!(
     "Decision Browser\n\nUsage: decision-browser [command]\n",
     "Run decision-browser or decision-browser setup in a terminal for guided installation.\n\nCommands:\n",
-    "  serve [--admission standard_form|task_scope]   Serve MCP over stdio\n",
+    "  serve [--admission task_scope|standard_form]   Serve MCP over stdio (default: task_scope)\n",
     "  setup [codex|claude|both]                      Choose installation scope, client and provider\n",
     "  install codex|claude|both                      Register the native server without prompts\n",
     "  upgrade [codex|claude|both]                    Update a managed registration\n",
@@ -19,6 +19,8 @@ const HELP: &str = concat!(
     "  --help | --version                             Print command or release information\n",
     "\nUse --project PATH for one project or --global for all your projects.\n",
     "Use the same scope on upgrade, uninstall, doctor, install-status or recover-install.\n",
+    "Use --admission task_scope|standard_form with setup, install or upgrade to select the registered mode.\n",
+    "New registrations default to task_scope. Select standard_form to request task confirmation forms.\n",
     "Use --json for machine-readable installation output.",
 );
 
@@ -137,7 +139,7 @@ fn project_mode(
     root: &Path,
     executable: &Path,
 ) -> Result<(&'static str, &'static str), &'static str> {
-    let default = ("standard_form", "default_standard_form");
+    let default = ("task_scope", "default_task_scope");
     let Some(policy) = read_project_policy(root)? else {
         return Ok(default);
     };
@@ -162,7 +164,7 @@ fn project_mode(
         return Ok(default);
     }
     match args.as_slice() {
-        [_] => Ok(("standard_form", "project_launcher")),
+        [_] => Ok(("task_scope", "project_launcher")),
         [_, flag, value] if flag.as_str() == Some("--admission") => Ok((
             mode(value.as_str().ok_or("project_policy_invalid")?)?,
             "project_launcher",
@@ -320,11 +322,94 @@ pub fn run(args: &[String]) -> ExitCode {
 mod tests {
     use super::*;
 
+    struct ProjectPolicy(std::path::PathBuf);
+
+    impl ProjectPolicy {
+        fn new() -> Self {
+            let path = env::temp_dir().join(format!(
+                "decision-browser-policy-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&path).unwrap();
+            let path = path.canonicalize().unwrap();
+            let directory = path.join(".codex");
+            std::fs::create_dir(&directory).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+            }
+            Self(path)
+        }
+
+        fn write(&self, args: &[&str]) {
+            let executable = env::current_exe().unwrap().canonicalize().unwrap();
+            let policy = serde_json::json!({
+                "mcp_servers": {"decision_browser": {
+                    "command": executable,
+                    "cwd": self.0,
+                    "args": args
+                }}
+            });
+            std::fs::write(
+                self.0.join(".codex/config.toml"),
+                toml::to_string(&policy).unwrap(),
+            )
+            .unwrap();
+        }
+
+        fn resolve(&self) -> Result<(&'static str, &'static str), &'static str> {
+            let executable = env::current_exe().unwrap().canonicalize().unwrap();
+            project_mode(&self.0, &executable)
+        }
+    }
+
+    impl Drop for ProjectPolicy {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn missing_policy_and_bare_launcher_use_task_scope() {
+        let project = ProjectPolicy::new();
+        assert_eq!(project.resolve(), Ok(("task_scope", "default_task_scope")));
+        project.write(&["serve"]);
+        assert_eq!(project.resolve(), Ok(("task_scope", "project_launcher")));
+    }
+
+    #[test]
+    fn matching_project_policy_keeps_explicit_standard_form() {
+        let project = ProjectPolicy::new();
+        project.write(&["serve", "--admission", "standard_form"]);
+        assert_eq!(project.resolve(), Ok(("standard_form", "project_launcher")));
+        project.write(&["serve", "--admission", "task_scope"]);
+        assert_eq!(project.resolve(), Ok(("task_scope", "project_launcher")));
+    }
+
+    #[test]
+    fn invalid_project_policy_still_stops_startup() {
+        let project = ProjectPolicy::new();
+        project.write(&["serve", "--admission", "unknown"]);
+        assert_eq!(project.resolve(), Err("project_policy_invalid"));
+        std::fs::write(project.0.join(".codex/config.toml"), "[malformed").unwrap();
+        assert_eq!(project.resolve(), Err("project_policy_invalid"));
+    }
+
     #[test]
     fn explicit_policy_keeps_a_strict_enum() {
         assert_eq!(
             serve_mode(&["--admission".to_owned(), "task_scope".to_owned()]),
             Ok(("task_scope", "explicit_cli"))
+        );
+        assert_eq!(
+            serve_mode(&["--admission=standard_form".to_owned()]),
+            Ok(("standard_form", "explicit_cli"))
         );
         assert!(serve_mode(&["--admission=unknown".to_owned()]).is_err());
         assert!(serve_mode(&["--admission".to_owned()]).is_err());

@@ -5,6 +5,11 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+- Start ordinary browser tasks without a Decision Browser form by default.
+  Use `--admission standard_form` during setup, installation, upgrade or server
+  startup to request scope confirmation. Preserve an explicitly selected mode
+  across later managed installations and upgrades.
+
 ## [0.3.0] - 2026-11-28
 
 - Open task-scoped work in an existing Chrome session in a background tab.

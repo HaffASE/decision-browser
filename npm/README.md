@@ -17,6 +17,12 @@ native executable into the project's persistent runtime and writes managed MCP
 settings. Restart the coding client, review its trust and MCP prompts, and
 supply credentials through the [provider guide](https://github.com/HaffASE/decision-browser/blob/main/docs/providers.md).
 
+The source candidate defaults to `task_scope`, so ordinary tasks start without
+a Decision Browser form. Published 0.3.0 packages default to `standard_form`.
+When testing a package built from this candidate, add `--admission standard_form`
+to `setup`, `install` or `upgrade` to request scope confirmation. The installer
+keeps an explicitly selected mode across later installations and upgrades.
+
 The package has no lifecycle hooks or npm dependencies. Installation and launch
 use the bundled executable and local files. Set `DECISION_BROWSER_CHROME` to the
 browser executable when automatic discovery is insufficient.

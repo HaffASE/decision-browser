@@ -9,7 +9,9 @@ inside a string fails validation. An omitted or JSON-null `get_task.run_id`
 recovers the current retained run. Tool domain errors use `isError: true` and the
 fixed `{"error": "code"}` envelope.
 
-Standard-form admission uses `elicitation/create`. The client must support form
+The source candidate defaults to `task_scope`, which starts ordinary tasks
+without an admission form. Standard-form admission is optional and uses
+`elicitation/create`. The client must support form
 elicitation. Each response binds its form ID, pending proposal, digest and
 expiry, with strict `reviewed: true` content. Decline, cancel and expiry retain
 their terminal reason after worker cleanup. URL-only clients receive an explicit
@@ -28,8 +30,9 @@ stored-artifact budget. Mode-specific structural minimums are 146, 150, 152
 and 154 bytes, respectively.
 
 Set `values` to `{}` and leave `visual` false (or omit it). Keep the required
-`checks`, `limits` and `privacy` fields. Existing admission still applies;
-the extraction proposal lists only `navigate` and `read`. A rejected or expired
+`checks`, `limits` and `privacy` fields. The selected admission mode applies.
+Under `standard_form`, the extraction proposal lists only `navigate` and `read`.
+A rejected or expired
 admission does not start page capture. Extraction does not call a configured
 provider, and works when no provider is ready. If `extract` is omitted, the
 existing model-provider requirement remains.
