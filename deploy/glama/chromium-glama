@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+# Glama's isolated image uses this wrapper as its Chromium executable.
+if [ -n "${DB_CHROMIUM_PROBE_LOG:-}" ]; then
+    exec /usr/bin/chromium --no-sandbox "$@" 2>>"$DB_CHROMIUM_PROBE_LOG"
+fi
+
+exec /usr/bin/chromium --no-sandbox "$@"
