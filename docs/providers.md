@@ -20,6 +20,15 @@ configured OpenCode Console credential.
 
 ## Credentials
 
+The current source's `decision-browser setup` wizard combines project
+registration with provider selection. For a hosted provider, it offers existing
+credentials or hidden API-key input. The entered key is saved unencrypted in
+the shared private profile, normally in your user configuration directory, with private file permissions
+on supported Unix hosts. You can also keep the current provider settings.
+The local System One route can be used without a key. Setup saves the selected
+profile after verifying the project registrations and performs no model API
+call. See [guided setup](installation.md#guided-setup-from-the-current-source).
+
 `configure openai` selects the OpenAI preset. Use `typesafe`, `gemini`,
 `openrouter`, `opencode` or `local` for the other presets. On supported Unix
 hosts, the command saves that selection in a private profile outside projects
