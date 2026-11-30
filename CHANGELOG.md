@@ -5,10 +5,18 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-30
+
 - Start ordinary browser tasks without a Decision Browser form by default.
   Use `--admission standard_form` during setup, installation, upgrade or server
   startup to request scope confirmation. Preserve an explicitly selected mode
   across later managed installations and upgrades.
+- Run `decision-browser setup` to choose a coding client, provider and installation
+  scope in the terminal. Choose one project or use `--global` to register Codex,
+  Claude Code or both across projects.
+- Document how to select the Gemini Decision API route and credentials for
+  OpenCode Console and OpenCode Go. Add templates for bug reports and pull
+  requests and a contributor code of conduct.
 
 ## [0.3.0] - 2026-11-28
 

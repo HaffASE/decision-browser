@@ -51,7 +51,7 @@ changing its environment. The Go endpoint is a different path on the same
 HTTPS origin, so the preset's named key works with this override. No adapter
 change is required; without the override the preset still uses Console.
 
-Before attempting inference, check the key against the [Go usage API](https://opencode.ai/docs/console/go/#usage-api):
+Before attempting inference, check the key against the [Go usage API](https://opencode.ai/docs/console/go/#usage):
 
 ```sh
 curl -sS -w '\nHTTP %{http_code}\n' \
@@ -65,14 +65,14 @@ Decision request. `doctor` and `capabilities` check local prerequisites only.
 
 ## Credentials
 
-The current source's `decision-browser setup` wizard combines project
-registration with provider selection. For a hosted provider, it offers existing
+The `decision-browser setup` wizard registers clients for one project or for
+all your projects and lets you select a provider. For a hosted provider, it offers existing
 credentials or hidden API-key input. The entered key is saved unencrypted in
 the shared private profile, normally in your user configuration directory, with private file permissions
 on supported Unix hosts. You can also keep the current provider settings.
 The local System One route can be used without a key. Setup saves the selected
-profile after verifying the project registrations and performs no model API
-call. See [guided setup](installation.md#guided-setup-from-the-current-source).
+profile after verifying the selected registrations and performs no model API
+call. See [guided setup](installation.md#guided-setup).
 
 `configure openai` selects the OpenAI preset. Use `typesafe`, `gemini`,
 `openrouter`, `opencode` or `local` for the other presets. On supported Unix

@@ -1,29 +1,38 @@
 # Installation
 
-Version 0.2 starts the native Rust compatibility line. Choose a macOS arm64 or
-Linux x64 archive from the
-[v0.3.0 release](https://github.com/HaffASE/decision-browser/releases/tag/v0.3.0).
-The npm commands below install the same version.
+Version 0.4.0 provides guided installation for one project or all your projects.
+Use the npm package with Node.js 20 or newer, or choose a macOS arm64 or Linux
+x64 archive from the
+[v0.4.0 release](https://github.com/HaffASE/decision-browser/releases/tag/v0.4.0).
+Chrome or Chromium and the coding client are separate prerequisites.
 
-The source candidate changes the default admission mode to `task_scope`, which
-starts ordinary browser tasks without a Decision Browser form. Published 0.3.0
-installations default to `standard_form`. Build the candidate from source to use
-the new default and the installation options described below.
+New installations and direct server startup default to `task_scope`, which
+starts ordinary browser tasks without a Decision Browser form. Select
+`standard_form` to request scope confirmation. Version 0.3.0 defaulted to
+`standard_form`; an older managed registration with no recorded choice adopts
+`task_scope` on upgrade to 0.4.0. Explicitly selected modes are retained.
 
-Install a reviewed native archive matching the operating system and CPU. Chrome
-or Chromium and the coding client are separate prerequisites. The archive
-contains a Rust executable, license notices, manifest and SHA-256 checksums.
-See [native build and archive verification](native-installation.md).
+## Guided setup
 
-## Guided setup from the current source
-
-The current source adds a terminal wizard. Build it locally or use a reviewed
-local package built from this source. To choose a coding client and provider
-for all your projects, run the following.
+With Node.js 20 or newer and Chrome or Chromium installed, run:
 
 ```sh
-cargo build --locked --release --bin decision-browser
-./target/release/decision-browser setup --global
+npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup
+```
+
+Or [verify and extract a native archive](native-installation.md#verify-and-install),
+then run its executable:
+
+```sh
+/absolute/path/to/bundle/bin/decision-browser setup
+```
+
+The wizard asks for the installation scope, coding client and provider. To
+install for all your projects and skip the scope question, add `--global`.
+For example:
+
+```sh
+npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup --global
 ```
 
 With `--global`, the wizard starts with Codex or Claude Code (or both) and
@@ -63,9 +72,9 @@ prompts. API access and a real browser task require their own verification.
 
 ### Install for all your projects
 
-In the current source, `--global` selects user-level MCP registration and a
-personal skill. It also selects the same installation for subsequent updates,
-removal, diagnostics and recovery.
+`--global` selects user-level MCP registration and a personal skill. It also
+selects the same installation for subsequent updates, removal, diagnostics and
+recovery.
 
 Use these commands with the same executable when managing that installation.
 Select `codex`, `claude` or `both` where a client is required.
@@ -111,63 +120,66 @@ The installer keeps its managed runtime and recovery state under
 after installation. Restart the selected client in any project to load its
 user-level registration and skill.
 
-The published 0.3.0 commands below use that release's separate registration
-and provider-selection steps.
-
 ## Install through npm
 
-Install Node.js 20 or newer and Chrome or Chromium, then run from your project.
+The public package contains the macOS arm64 and Linux x64 executables and
+checks the selected executable's SHA-256 before launch. Guided setup copies
+the Rust executable into a persistent runtime and registers the chosen clients.
+It installs the agent skill at the selected project or user location.
+
+To update a registered project, close its coding client and run:
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser setup codex
-npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser configure openai
+npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser upgrade codex --project /absolute/path/project
 ```
 
-Choose `claude` or `both` for the client. The public package contains both
-supported native executables and checks the selected executable's SHA-256
-before launch. `setup` copies the Rust executable into the persistent project
-runtime and registers the client. Restart the client and review its trust and
-MCP prompts. Supply provider credentials using the [provider guide](providers.md).
-
-To update a registered project, close its coding client and run the new package.
-
-```sh
-npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser upgrade codex
-```
+Use `--global` instead of `--project PATH` to update a user installation.
+Choose `claude` or `both` for the corresponding client registrations.
 
 ## Register a project
 
-For the published 0.3.0 archive, check its outer hash, then check the enclosed
-`SHA256SUMS`. Run its executable with the selected project.
+Select an existing project directory to skip the scope and directory questions.
+The setup wizard still asks for the provider; a named client skips the client
+question.
 
 ```sh
 /absolute/path/to/bundle/bin/decision-browser setup codex --project /absolute/path/project
 ```
 
-Choose `claude` or `both` for the client. Bare `setup` asks for the client in a
-terminal. `setup codex` and `install codex` register that client directly.
-Configure the provider in a separate command after installation.
+For unattended registration, use `install` with an explicit client. Configure
+the provider separately if needed.
+
+```sh
+/absolute/path/to/bundle/bin/decision-browser install codex --project /absolute/path/project
+/absolute/path/to/bundle/bin/decision-browser configure openai
+```
+
 The native installer copies its executable into a persistent project runtime,
 then writes managed client configuration and the skill. Restart the coding
 client and review its project trust and MCP prompts.
 
 The archive can install and run on a prepared machine without Python, uv,
 Node.js or package downloads. Model-driven tasks still need network access and
-credentials for their selected provider. Source builds require Rust and Cargo.
+credentials for their selected provider.
+
+## Build from source
+
+Source builds require Rust 1.100.0 or newer and Cargo. The first build may
+download dependencies pinned by Cargo.lock.
 
 ```sh
 cargo build --locked --release --bin decision-browser
-./target/release/decision-browser install both --project /absolute/path/project
+./target/release/decision-browser setup
 ```
 
 ## Choose an admission mode
 
-The source candidate uses `task_scope` for a new installation. To request a
+Version 0.4.0 uses `task_scope` for a new installation. To request a
 scope form, supply `--admission standard_form` to `setup`, `install` or `upgrade`.
 
 ```sh
-./target/release/decision-browser setup codex --admission standard_form
-./target/release/decision-browser upgrade codex --admission standard_form
+decision-browser setup codex --project /absolute/path/project --admission standard_form
+decision-browser upgrade codex --project /absolute/path/project --admission standard_form
 ```
 
 The installer saves an explicit admission-mode choice for each selected client.
@@ -177,14 +189,17 @@ managed registration with no recorded choice adopts `task_scope` on upgrade.
 Change the mode through these commands so the managed registration and its
 ownership record stay consistent.
 
-For a direct stdio registration, use `args = ["serve"]` for the source candidate's
+For a direct stdio registration, use `args = ["serve"]` for the 0.4.0
 default or `args = ["serve", "--admission", "standard_form"]` for scope forms.
 An explicit startup argument or matching saved project policy selects its
 configured mode. [Admission modes](task-scoped-admission.md)
 
 ## Configure a provider
 
-In the commands below, use the extracted executable's absolute path in place
+For a user installation, replace `--project PATH` with `--global` in the
+installation, diagnostic and recovery commands below.
+
+In these commands, use the extracted executable's absolute path in place
 of `decision-browser`, or add its `bin` directory to your executable search path.
 
 ```sh
@@ -249,8 +264,8 @@ registration.
 The task creates and owns an acknowledged tab in that session. Existing account
 cookies are shared. The task's exact-origin scope can prevent cross-origin
 navigation, form submissions and externally hosted resources. The server closes
-its task tab after execution and leaves existing tabs open. Version 0.3.0 opens
-the task tab in the background and keeps the active tab selected.
+its task tab after execution and leaves existing tabs open. The task tab opens
+in the background and keeps the active tab selected.
 [Headed Chrome verification](verification.md#headed-chrome-acceptance)
 
 ## Historical distributions

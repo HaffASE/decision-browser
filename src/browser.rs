@@ -1802,31 +1802,56 @@ mod cdp_probe_tests {
         let (release, wait) = std::sync::mpsc::channel();
         let peer = thread::spawn(move || -> BrowserResult<()> {
             let (stream, _) = listener.accept()?;
-            let socket = tungstenite::accept(stream)?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
             set_socket_buffer(socket.get_ref(), libc::SO_RCVBUF)?;
             ready.send(())?;
-            wait.recv_timeout(Duration::from_secs(2))?;
-            assert!(socket.get_ref().peek(&mut [0])? > 0);
+            let queued = wait.recv_timeout(Duration::from_secs(2))?;
+            for _ in 0..queued {
+                assert!(matches!(socket.read()?, Message::Binary(_)));
+            }
+            let request: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+            assert_eq!(request["method"], "Runtime.evaluate");
+            // Flushing the pending frame must not queue the request again.
+            assert!(matches!(socket.read()?, Message::Close(_)));
             Ok(())
         });
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
         wait_ready.recv_timeout(Duration::from_secs(2))?;
         set_socket_buffer(cdp.socket.get_ref(), libc::SO_SNDBUF)?;
-        let payload = json!({"expression":"x".repeat(512 * 1024)});
+        cdp.socket.get_ref().set_nonblocking(true)?;
+        // Establish backpressure before starting the cutoff, rather than
+        // spending the short probe budget serializing a large JSON request.
+        let padding = Message::Binary(vec![0; 64 * 1024].into());
+        let mut queued = 0;
+        loop {
+            queued += 1;
+            match cdp.socket.write(padding.clone()) {
+                Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
+                    break;
+                }
+                Ok(()) if queued < 16 => {}
+                result => panic!("fixture did not establish write backpressure: {result:?}"),
+            }
+        }
+        let params = json!({"expression":"true"});
         let started = Instant::now();
         let error = cdp
             .call_until(
                 "Runtime.evaluate",
-                payload,
+                params,
                 None,
                 started + Duration::from_millis(50),
                 &|| Ok(()),
             )
             .unwrap_err();
-        release.send(())?;
+        let elapsed = started.elapsed();
+        release.send(queued)?;
+        cdp.socket.flush()?;
+        cdp.socket.close(None)?;
         assert!(error.downcast_ref::<CdpProbeTimeout>().is_none());
         assert_eq!(error.to_string(), "CDP probe write deadline exceeded");
-        assert!(started.elapsed() < Duration::from_millis(150));
+        assert!(elapsed < Duration::from_millis(150));
         peer.join().expect("test WebSocket peer panicked")
     }
 }

@@ -29,9 +29,9 @@ shares account access. Recognized consequential actions are blocked by policy.
 5. When asked to stop, call `cancel_task` for the retained run and poll until
    cleanup settles. Preserve the original deadline and budgets.
 
-The source candidate defaults to `task_scope`. The operator can select
+Version 0.4.0 defaults to `task_scope`. The operator can select
 `standard_form` at server startup or during managed setup, install or upgrade.
-Published 0.3.0 installations default to `standard_form`. Read the connected
+Version 0.3.0 defaulted to `standard_form`. Read the connected
 server's `capabilities` for its active policy.
 Task-scoped work follows the exact initial origin, allowed operations, limits
 and deadline reported by the server. For `existing_chrome`, the server requires
