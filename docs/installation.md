@@ -5,6 +5,11 @@ Linux x64 archive from the
 [v0.3.0 release](https://github.com/HaffASE/decision-browser/releases/tag/v0.3.0).
 The npm commands below install the same version.
 
+The source candidate changes the default admission mode to `task_scope`, which
+starts ordinary browser tasks without a Decision Browser form. Published 0.3.0
+installations default to `standard_form`. Build the candidate from source to use
+the new default and the installation options described below.
+
 Install a reviewed native archive matching the operating system and CPU. Chrome
 or Chromium and the coding client are separate prerequisites. The archive
 contains a Rust executable, license notices, manifest and SHA-256 checksums.
@@ -55,6 +60,28 @@ credentials for their selected provider. Source builds require Rust and Cargo.
 cargo build --locked --release --bin decision-browser
 ./target/release/decision-browser install both --project /absolute/path/project
 ```
+
+## Choose an admission mode
+
+The source candidate uses `task_scope` for a new installation. To request a
+scope form, supply `--admission standard_form` to `setup`, `install` or `upgrade`.
+
+```sh
+./target/release/decision-browser setup codex --admission standard_form
+./target/release/decision-browser upgrade codex --admission standard_form
+```
+
+The installer saves an explicit admission-mode choice for each selected client.
+Later installations and upgrades keep that choice when `--admission` is omitted.
+Use `--admission task_scope` to select the mode without a form again. An older
+managed registration with no recorded choice adopts `task_scope` on upgrade.
+Change the mode through these commands so the managed registration and its
+ownership record stay consistent.
+
+For a direct stdio registration, use `args = ["serve"]` for the source candidate's
+default or `args = ["serve", "--admission", "standard_form"]` for scope forms.
+An explicit startup argument or matching saved project policy selects its
+configured mode. [Admission modes](task-scoped-admission.md)
 
 ## Configure a provider
 
@@ -134,7 +161,8 @@ run the new native executable's `upgrade` command for the installed clients.
 The installer checks the previous ownership record before replacing its managed
 registration. Resolve a reported configuration conflict or retained recovery
 barrier before trying the upgrade again. Custom launch commands need to point
-to the native executable with `args = ["serve", "--admission", "standard_form"]`.
+to the native executable. Select the admission mode using the
+[current configuration](#choose-an-admission-mode).
 
 Versions 0.1.4 and 0.1.5 introduced the Rust cutover. Version 0.2.0 assigns that
 incompatible installation and runtime change a minor-version boundary.

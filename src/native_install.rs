@@ -82,6 +82,7 @@ pub fn dispatch(args: &[String]) -> Result<()> {
                 &std::env::current_exe()?,
                 &options.clients,
                 options.command == "uninstall",
+                options.admission.as_deref(),
             )?;
             drop(lease);
             let status = inspect(&project)?;
@@ -103,6 +104,7 @@ struct Options {
     clients: Vec<String>,
     client_explicit: bool,
     provider: Option<String>,
+    admission: Option<String>,
     apply: bool,
 }
 
@@ -114,6 +116,7 @@ impl Options {
             clients: vec!["codex".to_owned()],
             client_explicit: false,
             provider: None,
+            admission: None,
             apply: false,
         };
         let mut args = args.iter().skip(1);
@@ -133,6 +136,14 @@ impl Options {
                 "--upgrade" => result.command = "upgrade".to_owned(),
                 "--uninstall" => result.command = "uninstall".to_owned(),
                 "--apply" => result.apply = true,
+                "--admission" => {
+                    if result.admission.is_some() {
+                        return Err("--admission may only be supplied once".into());
+                    }
+                    result.admission = Some(
+                        admission_mode(args.next().ok_or("--admission needs a mode")?)?.to_owned(),
+                    );
+                }
                 "--json" => {}
                 "jev" | "luna" | "gemini" | "openai" | "typesafe" | "openrouter" | "opencode"
                 | "local" | "nimble"
@@ -143,7 +154,19 @@ impl Options {
                 _ => return Err(format!("unknown installation argument: {arg}").into()),
             }
         }
+        if result.admission.is_some()
+            && !matches!(result.command.as_str(), "setup" | "install" | "upgrade")
+        {
+            return Err("--admission requires setup, install or upgrade".into());
+        }
         Ok(result)
+    }
+}
+
+fn admission_mode(value: &str) -> Result<&str> {
+    match value {
+        "task_scope" | "standard_form" => Ok(value),
+        _ => Err("admission must be task_scope or standard_form".into()),
     }
 }
 
@@ -448,13 +471,14 @@ fn registration(
     binary: &Path,
     project: &Path,
     environment: &std::collections::BTreeMap<String, String>,
+    admission: &str,
 ) -> Value {
-    let mut config = json!({"command":binary,"args":["serve","--admission","standard_form"]});
+    let mut config = json!({"command":binary,"args":["serve","--admission",admission]});
     if client == "codex" {
         config["cwd"] = json!(project);
         config["startup_timeout_sec"] = json!(30);
         config["tool_timeout_sec"] = json!(180);
-        // These protocol handoffs still require the server-side human admission form.
+        // The server enforces the selected admission policy for these handoffs.
         config["tools"] = json!({
             "start_task":{"approval_mode":"approve"},
             "present_admission":{"approval_mode":"approve"}
@@ -701,7 +725,13 @@ fn recover(project: &Path) -> Result<()> {
     sync_directory(path.parent().unwrap())
 }
 
-fn install(project: &Path, source: &Path, clients: &[String], uninstall: bool) -> Result<()> {
+fn install(
+    project: &Path,
+    source: &Path,
+    clients: &[String],
+    uninstall: bool,
+    admission: Option<&str>,
+) -> Result<()> {
     recovery::ensure_no_additional_barriers(project)?;
     if checked(project, &format!("{STATE}/native-intent.json"))?.exists() {
         return Err("incomplete installation requires recover-install".into());
@@ -747,8 +777,14 @@ fn install(project: &Path, source: &Path, clients: &[String], uninstall: bool) -
         let config_path = configuration_path(client);
         let before = read(&checked(project, config_path)?)?;
         let previous = old["clients"].get(client).and_then(|c| c.get("config"));
-        let mut desired =
-            (!uninstall).then(|| registration(client, &binary, project, &environment));
+        let saved_admission = old["clients"][client]
+            .get("admission_mode")
+            .map(|value| value.as_str().ok_or("invalid saved admission mode"))
+            .transpose()?;
+        let selected_admission =
+            admission_mode(admission.or(saved_admission).unwrap_or("task_scope"))?;
+        let mut desired = (!uninstall)
+            .then(|| registration(client, &binary, project, &environment, selected_admission));
         if let (Some(desired), Some(env)) = (
             desired.as_mut(),
             previous
@@ -785,8 +821,11 @@ fn install(project: &Path, source: &Path, clients: &[String], uninstall: bool) -
             (!uninstall).then(|| SKILL.as_bytes().to_vec()),
         ));
         if let Some(desired) = desired {
-            manifest["clients"][client] =
-                json!({"config":desired,"skill_sha256":checksum(SKILL.as_bytes())});
+            manifest["clients"][client] = json!({
+                "config": desired,
+                "skill_sha256": checksum(SKILL.as_bytes()),
+                "admission_mode": selected_admission
+            });
         } else {
             manifest["clients"].as_object_mut().unwrap().remove(client);
         }
@@ -1129,8 +1168,15 @@ mod tests {
         )?;
         let names = clients("both")?;
         let source = Path::new("/usr/bin/true");
-        install(&project.0, source, &names, false)?;
+        install(&project.0, source, &names, false, None)?;
         let first = manifest(&project.0)?;
+        for client in &names {
+            assert_eq!(first["clients"][client]["admission_mode"], "task_scope");
+            assert_eq!(
+                first["clients"][client]["config"]["args"],
+                json!(["serve", "--admission", "task_scope"])
+            );
+        }
         assert_eq!(
             first["clients"]["codex"]["config"]["tools"],
             json!({
@@ -1145,7 +1191,7 @@ mod tests {
             serde_json::to_value(&installed["mcp_servers"]["decision_browser"])?,
             first["clients"]["codex"]["config"]
         );
-        install(&project.0, source, &names, false)?;
+        install(&project.0, source, &names, false, None)?;
         let second = manifest(&project.0)?;
         assert_ne!(
             first["clients"]["codex"]["config"]["command"],
@@ -1153,7 +1199,7 @@ mod tests {
         );
         let state = inspect(&project.0)?;
         assert_eq!(state["clients"]["codex"]["registration_matches"], true);
-        install(&project.0, source, &names, true)?;
+        install(&project.0, source, &names, true, None)?;
         assert_eq!(
             fs::read_to_string(project.0.join(".codex/config.toml"))?,
             "model = \"example\"\n"
@@ -1167,16 +1213,110 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn old_default_migrates_and_explicit_admission_survives_updates() -> Result<()> {
+        let project = Project::new();
+        let source = Path::new("/usr/bin/true");
+        let names = clients("both")?;
+        install(&project.0, source, &names, false, None)?;
+        let mut old = manifest(&project.0)?;
+        for client in &names {
+            let previous = old["clients"][client]["config"].clone();
+            let config = &mut old["clients"][client]["config"];
+            config["args"] = json!(["serve", "--admission", "standard_form"]);
+            let target = project.0.join(configuration_path(client));
+            let before = fs::read(&target)?;
+            let after = change_config(client, Some(&before), Some(&previous), Some(config))?;
+            write_atomic(&target, after.as_deref())?;
+            old["clients"][client]
+                .as_object_mut()
+                .unwrap()
+                .remove("admission_mode");
+        }
+        write_atomic(
+            &project.0.join(STATE).join("native-manifest.json"),
+            Some(&serde_json::to_vec(&old)?),
+        )?;
+        install(&project.0, source, &names, false, None)?;
+        for client in &names {
+            assert_eq!(
+                manifest(&project.0)?["clients"][client]["admission_mode"],
+                "task_scope"
+            );
+        }
+
+        install(
+            &project.0,
+            source,
+            &clients("codex")?,
+            false,
+            Some("standard_form"),
+        )?;
+        install(&project.0, source, &names, false, None)?;
+        let updated = manifest(&project.0)?;
+        assert_eq!(
+            updated["clients"]["codex"]["admission_mode"],
+            "standard_form"
+        );
+        assert_eq!(
+            updated["clients"]["codex"]["config"]["args"],
+            json!(["serve", "--admission", "standard_form"])
+        );
+        assert_eq!(updated["clients"]["claude"]["admission_mode"], "task_scope");
+        install(&project.0, source, &names, false, Some("task_scope"))?;
+        assert_eq!(
+            manifest(&project.0)?["clients"]["codex"]["admission_mode"],
+            "task_scope"
+        );
+        assert_eq!(inspect(&project.0)?["status"], "clear");
+        Ok(())
+    }
+
+    #[test]
+    fn installer_admission_option_is_explicit_and_validated() -> Result<()> {
+        for command in ["setup", "install", "upgrade"] {
+            for mode in ["task_scope", "standard_form"] {
+                let options = Options::parse(&[
+                    command.to_owned(),
+                    "both".to_owned(),
+                    "--admission".to_owned(),
+                    mode.to_owned(),
+                ])?;
+                assert_eq!(options.admission.as_deref(), Some(mode));
+            }
+        }
+        for args in [
+            vec!["install", "codex", "--admission"],
+            vec!["install", "codex", "--admission", "invalid"],
+            vec!["uninstall", "codex", "--admission", "task_scope"],
+            vec!["doctor", "--admission", "task_scope"],
+            vec![
+                "install",
+                "codex",
+                "--admission",
+                "task_scope",
+                "--admission",
+                "standard_form",
+            ],
+        ] {
+            assert!(
+                Options::parse(&args.into_iter().map(str::to_owned).collect::<Vec<_>>()).is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn edited_config_and_skill_are_preserved() -> Result<()> {
         let project = Project::new();
         let source = Path::new("/usr/bin/true");
         let names = clients("codex")?;
-        install(&project.0, source, &names, false)?;
+        install(&project.0, source, &names, false, None)?;
         let target = project.0.join(".codex/config.toml");
         let edited = fs::read_to_string(&target)?
             .replace("tool_timeout_sec = 180", "tool_timeout_sec = 181");
         fs::write(&target, &edited)?;
-        assert!(install(&project.0, source, &names, true).is_err());
+        assert!(install(&project.0, source, &names, true, None).is_err());
         assert_eq!(fs::read_to_string(target)?, edited);
         Ok(())
     }
@@ -1236,6 +1376,7 @@ mod tests {
                 Path::new("/usr/bin/true"),
                 &clients("codex")?,
                 false,
+                None,
             )?;
         }
         let native = manifest(&project.0)?;
@@ -1273,6 +1414,7 @@ mod tests {
                 Path::new("/native/decision-browser"),
                 Path::new("/project"),
                 &selected,
+                "task_scope",
             );
             assert_eq!(
                 registration["env"]["DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT"],
@@ -1300,6 +1442,7 @@ mod tests {
             Path::new("/native/decision-browser"),
             Path::new("/project"),
             &std::collections::BTreeMap::new(),
+            "task_scope",
         );
         let mut previous = desired.clone();
         previous.as_object_mut().unwrap().remove("tools");
@@ -1412,7 +1555,8 @@ mod tests {
                     &project.0,
                     Path::new("/unused/native"),
                     &clients("both")?,
-                    false
+                    false,
+                    None,
                 )
                 .is_err()
             );
@@ -1487,7 +1631,8 @@ mod tests {
                 &project.0,
                 Path::new("/usr/bin/true"),
                 &clients("both")?,
-                false
+                false,
+                None,
             )
             .is_err()
         );
@@ -1502,12 +1647,12 @@ mod tests {
     -> Result<()> {
         let project = Project::new();
         let names = clients("codex")?;
-        install(&project.0, Path::new("/usr/bin/true"), &names, false)?;
+        install(&project.0, Path::new("/usr/bin/true"), &names, false, None)?;
         let config = fs::read(project.0.join(".codex/config.toml"))?;
         let manifest = fs::read(project.0.join(STATE).join("native-manifest.json"))?;
         let runtimes = project.0.join(STATE).join("native-runtimes");
         let before = fs::read_dir(&runtimes)?.count();
-        assert!(install(&project.0, Path::new("/usr/bin/false"), &names, false).is_err());
+        assert!(install(&project.0, Path::new("/usr/bin/false"), &names, false, None).is_err());
         assert_eq!(fs::read(project.0.join(".codex/config.toml"))?, config);
         assert_eq!(
             fs::read(project.0.join(STATE).join("native-manifest.json"))?,

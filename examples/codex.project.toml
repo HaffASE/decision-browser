@@ -1,6 +1,7 @@
 # Project-local registration. Replace the absolute executable and project paths.
 [mcp_servers.decision_browser]
 command = "/absolute/path/to/decision-browser"
-args = ["serve", "--admission", "standard_form"]
+args = ["serve", "--admission", "task_scope"]
+# Use standard_form to request a scope form before browser work.
 cwd = "/absolute/path/to/project"
 env_vars = ["OPENAI_API_KEY"]

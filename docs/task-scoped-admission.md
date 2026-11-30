@@ -1,30 +1,28 @@
 # Admission modes
 
 The server operator selects an admission mode at startup. MCP task arguments
-cannot change that policy.
+cannot change that policy. The source candidate defaults to `task_scope` for
+server startup and new managed installations. Published 0.3.0 installations
+default to `standard_form`.
 
 ```sh
-decision-browser serve --admission standard_form
+decision-browser serve
 decision-browser serve --admission task_scope
+decision-browser serve --admission standard_form
 ```
 
-## Standard forms
+An explicit startup argument or matching saved project policy selects its
+configured mode. For managed registrations built from the source candidate,
+select a mode through `setup`, `install` or `upgrade`.
 
-`standard_form` is the default. Start a task once and poll its retained run.
-When `pending_proposal` is present, call `present_admission` with its exact
-identifiers. The coding client asks the user to review the goal, origin,
-operations and limits. For an isolated task, the accepted form covers ordinary
-actions at that exact origin until the task deadline. Controls with unresolved
-effects and actions in existing Chrome are reviewed individually. The agent
-must never synthesize a host response or its `reviewed` value.
+```sh
+decision-browser setup codex --admission standard_form
+decision-browser upgrade codex --admission task_scope
+```
 
-In a managed Codex registration, `start_task` queues the request directly and
-`present_admission` opens the form. That form controls when provider and
-browser work can begin.
-
-The accepted form is bound to the live proposal and expiry. Decline, cancel,
-expiry and unsupported form clients stop with a specific reason. Protocol
-acceptance alone provides no evidence of a native user click.
+An explicitly selected mode is recorded per client and retained across later
+managed installations and upgrades. An older registration with no recorded
+choice adopts `task_scope` when upgraded by the candidate.
 
 ## Task scope
 
@@ -45,6 +43,25 @@ See the [Chrome setup](installation.md#existing-chrome).
 Read the connected server's `capabilities` for available modes and operations.
 To work on a different origin, start a separately agreed task there with its
 own finite limits and admission.
+
+## Standard forms
+
+Select `standard_form` to request scope confirmation. Start a task once and
+poll its retained run. When `pending_proposal` is present, call
+`present_admission` with its exact identifiers. The coding client asks the user
+to review the goal, origin, operations and limits. For an isolated task, the
+accepted form covers ordinary actions at that exact origin until the task
+deadline. Controls with unresolved effects and actions in existing Chrome are
+reviewed individually. The agent must never synthesize a host response or its
+`reviewed` value.
+
+In a managed Codex registration, `start_task` queues the request directly and
+`present_admission` opens the form. That form controls when provider and
+browser work can begin.
+
+The accepted form is bound to the live proposal and expiry. Decline, cancel,
+expiry and unsupported form clients stop with a specific reason. Protocol
+acceptance alone provides no evidence of a native user click.
 
 ## Cancellation and uncertainty
 

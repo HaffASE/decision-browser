@@ -38,6 +38,7 @@ for command in install upgrade; do
     PATH="$work/empty-path" "$binary" doctor --json --project "$project" > "$work/doctor.json"
     grep -q '"status":"clear"' "$work/doctor.json"
     grep -q '"registration_matches":true' "$work/doctor.json"
+    grep -Fq 'args = ["serve", "--admission", "task_scope"]' "$project/.codex/config.toml"
 done
 PATH="$work/empty-path" "$binary" recover-install --project "$project"
 PATH="$work/empty-path" "$binary" uninstall both --project "$project"
@@ -52,9 +53,11 @@ fi
 printf '%s\n' \
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"archive-smoke","version":"1"}}}' \
     '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
-    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' |
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"capabilities","arguments":{}}}' |
     DECISION_BROWSER_PROVIDER=local DECISION_BROWSER_CONFIG_FILE="$work/absent-profile.json" \
-        PATH="$work/empty-path" "$binary" serve --admission standard_form > "$work/discovery.jsonl"
+        PATH="$work/empty-path" "$binary" serve > "$work/discovery.jsonl"
+grep -Fq '"admission_mode":"task_scope"' "$work/discovery.jsonl"
 for name in capabilities start_task get_task cancel_task read_artifact present_admission; do
     grep -q "\"name\":\"$name\"" "$work/discovery.jsonl"
 done
