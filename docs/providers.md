@@ -14,9 +14,54 @@ operator configuration. The six MCP tools accept browser task arguments.
 | `local` / `nimble` | `http://127.0.0.1:8000/v1/systemone` | `nimble-latest` | Optional |
 
 A preset identifies the configured route and request contract. Model access,
-quota and billing depend on the provider account. OpenCode Console and an
-OpenCode Go subscription have separate entitlements. Gemini Decision uses the
-configured OpenCode Console credential.
+quota and billing depend on the provider account.
+
+## Gemini Decision 1
+
+Choose the API provider before getting a key. The same model ID can be served
+by different APIs with different billing and credentials:
+
+| API provider | Where to get the key | Decision Browser support |
+| --- | --- | --- |
+| OpenCode Console | [OpenCode Console](https://opencode.ai/console). Sign in to the pay-as-you-go workspace and copy its API key. | Built-in `gemini` preset with `OPENCODE_API_KEY`; Console endpoint and billing. |
+| OpenCode Go | [OpenCode Console](https://opencode.ai/console). Use a key eligible for your [Go subscription](https://opencode.ai/docs/console/go/#decision-models). | Go serves `gemini-decision-1` at `https://opencode.ai/inference/go/systemone/v1/systemone`. The built-in `gemini` preset does not select that endpoint by default. |
+| Google Gemini Developer API | [Google AI Studio API keys](https://aistudio.google.com/apikey). Create a Gemini API key for your project. | Google's [Gemini Decisions API](https://codelabs.developers.google.com/getting-started-with-gemini-decisions-api) is a separate integration. A Google key is not accepted by the OpenCode-backed `gemini` preset. |
+
+For the built-in Console route, select `decision-browser configure gemini` and
+supply the OpenCode Console key using one of the credential sources below.
+Do not enter a Google key for this preset. Google AI Pro/Ultra quotas for the
+Gemini app or Google Antigravity are not documented as quotas for direct
+Decisions API calls. Google publishes a [separate API no-cost tier and paid
+pricing](https://blog.google/innovation-and-ai/technology/developers-tools/gemini-decisions-api/)
+for the model.
+
+### Use an existing OpenCode Go subscription
+
+In the Decision Browser MCP server environment, set:
+
+```sh
+DECISION_BROWSER_PROVIDER=gemini
+DECISION_BROWSER_ENDPOINT=https://opencode.ai/inference/go/systemone/v1/systemone
+```
+
+Pass your Go-enabled key to that same server as `OPENCODE_API_KEY` through your
+credential configuration; do not commit it. Leave `DECISION_BROWSER_MODEL`
+unset to keep the preset's `gemini-decision-1`. Restart the MCP server after
+changing its environment. The Go endpoint is a different path on the same
+HTTPS origin, so the preset's named key works with this override. No adapter
+change is required; without the override the preset still uses Console.
+
+Before attempting inference, check the key against the [Go usage API](https://opencode.ai/docs/console/go/#usage-api):
+
+```sh
+curl -sS -w '\nHTTP %{http_code}\n' \
+  -H "Authorization: Bearer ${OPENCODE_API_KEY:?Set OPENCODE_API_KEY first}" \
+  https://opencode.ai/inference/go/v1/usage
+```
+
+A `200` returns Go usage windows; `401` means the key is invalid and `403`
+means it is not covered by Go. This does not invoke the model or verify a
+Decision request. `doctor` and `capabilities` check local prerequisites only.
 
 ## Credentials
 
