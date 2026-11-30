@@ -6,7 +6,7 @@ controls, selects bounded actions through the configured model, rechecks each
 target through CDP and returns a verifiable result. Scoped page extraction can
 return text, links or tables without a model provider.
 
-[Download v0.3.0](https://github.com/HaffASE/decision-browser/releases/tag/v0.3.0) ·
+[Download v0.4.0](https://github.com/HaffASE/decision-browser/releases/tag/v0.4.0) ·
 [Installation](docs/installation.md) · [MCP tools](#mcp-tools) ·
 [Providers](docs/providers.md) · [Benchmarks](#benchmarks) ·
 [Verification](docs/verification.md) ·
@@ -14,105 +14,97 @@ return text, links or tables without a model provider.
 
 ## Quick start
 
-The source candidate starts ordinary tasks in `task_scope` without a Decision
-Browser form. Published 0.3.0 installations use `standard_form` by default.
-Build this checkout to use the new default before its release.
-
-### Guided setup from the current source
-
-Build the current source with Rust 1.100.0 or newer and Cargo, then choose
-your coding client and provider for all your projects.
-
-```sh
-cargo build --locked --release --bin decision-browser
-./target/release/decision-browser setup --global
-```
-
-The `--global` option starts with the coding client and provider questions.
-For a hosted provider, choose existing credentials or enter an API key through
-hidden input. A local System One service can run without a key.
-Review the selected settings before installation. Setup shows its progress and
-ends with a readable summary of the installed files and next steps.
-
-Run `setup` without `--global` to choose the installation scope in the
-wizard. Its default is one project, followed by a project-directory question.
-Use `--project /absolute/path/project` to select that project directly.
-A client such as `setup codex` skips the client question. Running the
-executable without arguments, or using `install` without a client, also
-opens the wizard in a terminal. For unattended registration, use
-`install codex --global --json` or select a project with `--project PATH`.
-
-The `--global` flag registers MCP and the skill in your user configuration.
-Use it with `setup`, `install`, `upgrade`, `uninstall`, `doctor`,
-`install-status` or `recover-install`. Choose either `--global` or
-`--project PATH` for a command. Launch the CLI through the executable path or
-`npm exec` as usual. See [user installation locations](docs/installation.md#install-for-all-your-projects).
-
-The provider profile is shared across projects. A key entered in the wizard is
-saved in a private local file in your user configuration directory by default.
-You can also keep the current provider settings. See the [installation guide](docs/installation.md#guided-setup-from-the-current-source)
-for credential storage and cancellation details.
-
-To request scope confirmation, add `--admission standard_form` to `setup`,
-`install` or `upgrade`. The installer records an explicit choice for later
-installations and upgrades. An older registration with no recorded choice
-adopts `task_scope` when upgraded by this candidate. For direct server startup,
-use `serve --admission standard_form`. [Admission modes](docs/task-scoped-admission.md)
-
-### Published 0.3.0 release
-
-Release archives are available for macOS arm64 and Linux x86-64. Check the
-archive against the release's `SHA256SUMS`, then extract it. Keep Chrome or
-Chromium installed with its sandbox enabled. Run the executable from your project.
-
-```sh
-/absolute/path/to/decision-browser/bin/decision-browser setup codex
-/absolute/path/to/decision-browser/bin/decision-browser configure openai
-```
-
-Choose `claude` or `both` for the other client registrations. `setup` installs
-project-local MCP settings and a skill. `configure` selects the provider preset.
-Supply credentials separately using the [provider guide](docs/providers.md).
-Use `install codex --project /absolute/path/project` for unattended registration.
-
-Restart the coding client, review its trust and MCP prompts, and ask it to call
-`capabilities`. Installation, API access, client approval and verified browser
-execution each have their own checks. Use the executable's `doctor --json`
-command to inspect local installation prerequisites.
-
-The native archive runs without Python, uv or Node.js. A source build downloads
-the dependencies pinned by Cargo.lock when they are absent from the local cache.
-Chrome and the coding client are separate prerequisites. See the
-[installation guide](docs/installation.md) for configuration, upgrades and recovery.
+Version 0.4.0 includes guided setup for one project or all your projects.
+Ordinary tasks use `task_scope` without a Decision Browser form. Choose
+`standard_form` if you want scope confirmation before browser work.
 
 ### Install through npm
 
-With Node.js 20 or newer, run the published npm version 0.3.0 from your project.
+Install Node.js 20 or newer and Chrome or Chromium, then run:
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser setup codex
-npm exec --yes --package=@haffa/decision-browser@0.3.0 -- decision-browser configure openai
+npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup
+```
+
+The wizard asks where to install, which coding client to use (Codex, Claude
+Code or both), and which provider to configure. Choose an existing project
+directory or install for all your projects. For a hosted provider, use existing
+credentials or enter an API key through hidden input. A local System One
+service can run without a key. Review the choices before installation.
+
+To install for all your projects and skip the scope question, use:
+
+```sh
+npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup --global
 ```
 
 The package includes the Rust executables for macOS arm64 and Linux x64 and
-verifies the matching executable before launch. `setup` copies it into the
-project's persistent runtime. Install Chrome or Chromium separately and supply
-provider credentials as described above.
+verifies the matching executable before launch. Setup copies it into a
+persistent runtime, registers MCP and installs the agent skill. Restart your
+coding client, review its trust and MCP prompts, then ask it to call
+`capabilities`. Setup performs no model API call; provider access and a real
+browser task require their own verification.
 
-### Upgrade an existing project
+### Install a native archive
 
-Close the coding client and run `upgrade` using the executable from the new
-archive. Select the same client or clients as the old registration.
+[Download the 0.4.0 archive](https://github.com/HaffASE/decision-browser/releases/tag/v0.4.0)
+for macOS arm64 or Linux x86-64. Verify the archive against the release's
+`SHA256SUMS`, extract it, and verify the enclosed checksums. With Chrome or
+Chromium installed, run:
 
 ```sh
-/absolute/path/to/decision-browser/bin/decision-browser upgrade codex --project /absolute/path/project
-/absolute/path/to/decision-browser/bin/decision-browser doctor --json --project /absolute/path/project
+/absolute/path/to/decision-browser/bin/decision-browser setup
 ```
 
+The archive provides the same wizard without Node.js, Python or uv. Add
+`--global` to install for all your projects, or
+`--project /absolute/path/project` to select a project directly. A client such
+as `setup codex` skips the client question.
+
+### Manage the installation
+
+Use the same installation scope for upgrades, removal, diagnostics and
+recovery: `--project PATH` for one project or `--global` for your user
+installation. For unattended registration, use `install codex` with the
+selected scope; add `--json` for machine output. See
+[installation locations](docs/installation.md#install-for-all-your-projects).
+
+The provider profile is shared across projects. An entered key is saved in a
+private local file in your user configuration directory by default. You can
+also keep the current provider settings. See the
+[installation guide](docs/installation.md#guided-setup) for credential storage
+and cancellation details.
+
+To request scope confirmation, add `--admission standard_form` to `setup`,
+`install` or `upgrade`. An explicit choice is retained across later managed
+installations and upgrades. An older registration with no recorded choice
+adopts `task_scope` on upgrade to 0.4.0. For direct server startup, use
+`serve --admission standard_form`. [Admission modes](docs/task-scoped-admission.md)
+
+Close the coding client before upgrading. For example, update a user
+installation with:
+
+```sh
+npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser upgrade codex --global
+npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser doctor --global --json
+```
+
+Choose `claude` or `both` to manage the corresponding registrations.
 Version 0.2 marks the compatibility break from the Python distribution. The
 native installer can migrate recognized, unchanged project registrations.
-For custom MCP registrations, use the native executable with `serve` and follow
-the [installation guide](docs/installation.md).
+Edited client settings or managed skills stop conflicting changes.
+
+### Build from source
+
+A source build requires Rust 1.100.0 or newer and Cargo. The first build may
+download dependencies pinned by Cargo.lock.
+
+```sh
+cargo build --locked --release --bin decision-browser
+./target/release/decision-browser setup
+```
+
+See the [installation guide](docs/installation.md) for configuration and recovery.
 
 ## Browser tasks
 
@@ -125,8 +117,8 @@ acknowledged task tab in a selected Chrome debugging session and shares that
 session's account access. To admit ordinary actions without a Decision Browser
 form, start the server in `task_scope` and set
 `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT` to the chosen Chrome session's
-`DevToolsActivePort` file. In 0.3.0 the tab opens in the background, the active
-tab stays selected, and cleanup closes the task tab.
+`DevToolsActivePort` file. The tab opens in the background, the active tab
+stays selected, and cleanup closes the task tab.
 Task navigation and requests follow the agreed
 origin, which can block cross-origin resources and transitions. Check
 `capabilities` before selecting a mode. [Browser control](docs/browser-control-stage-one.md)
@@ -218,7 +210,7 @@ for management commands. Edited client settings or managed skills stop
 conflicting changes. The recovery preview reports the retained state, and
 `recover-install --apply` performs eligible recovery. See [installation](docs/installation.md).
 
-This table describes the current source. Installation and configuration
+This table describes version 0.4.0. Installation and configuration
 commands print readable summaries in a terminal. Use `--json` for machine
 output. Unattended invocations retain machine output by default.
 
@@ -240,8 +232,8 @@ Geometry diagnostics can report `incomplete` and do not establish visual success
 
 ## Native validation
 
-Codex App Server exercised a local counter in visible Chrome with focus
-emulation unavailable. All three clicks completed in 3.735 s with zero
+The 0.3.0 acceptance run through Codex App Server exercised a local counter in
+visible Chrome with focus emulation unavailable. All three clicks completed in 3.735 s with zero
 Decision Browser forms. The originally selected tab stayed active and only
 the task tab closed. A separate Codex App Server run read the expected page
 content, verified the artifact SHA-256 and made zero model calls.

@@ -2,7 +2,7 @@
 
 Use a reviewed archive matching your operating system and CPU. The native
 archive contains a Rust executable, license notices, a manifest and SHA-256
-checksums. The published 0.3.0 archives target macOS arm64 and Linux x64. Chrome
+checksums. The 0.4.0 archives target macOS arm64 and Linux x64. Chrome
 is a separate prerequisite. The build script creates local candidates.
 
 ## Build a candidate
@@ -25,7 +25,7 @@ the builder also checks that `--version` matches the executable version.
 ```sh
 sh scripts/build-native-release.sh \
   --binary /absolute/path/reviewed/decision-browser \
-  --target aarch64-apple-darwin --version 0.3.0 \
+  --target aarch64-apple-darwin --version 0.4.0 \
   --output /absolute/path/new-native-candidate
 ```
 
@@ -43,32 +43,36 @@ tar -xzf decision-browser-VERSION-TARGET.tar.gz
 cd decision-browser-VERSION-TARGET
 shasum -a 256 -c SHA256SUMS
 ./bin/decision-browser --help
-./bin/decision-browser install codex --project /absolute/path/project
+./bin/decision-browser setup
 ```
 
-For a locally built archive from the current source, run
-`./bin/decision-browser setup` to choose one project or all your projects.
+Guided setup lets you choose one project or all your projects, the coding
+client and the provider. Use `--project /absolute/path/project` to select a
+project directly.
 `./bin/decision-browser setup --global` goes straight to the client and
 provider choices. The global installation stores its runtime under
 `~/.decision-browser-install` and registers the selected clients at user scope.
 
 Choose `claude` or `both` when the corresponding clients are installed. Use
-`serve` for direct stdio MCP registration. The source candidate defaults to
+`serve` for direct stdio MCP registration. Version 0.4.0 defaults to
 `task_scope`, which starts ordinary tasks without a Decision Browser form.
-Published 0.3.0 defaults to `standard_form`. To request a scope form with the
-candidate, add `--admission standard_form` to `serve`, `setup`, `install` or
+To request a scope form, add `--admission standard_form` to `serve`, `setup`, `install` or
 `upgrade`. Managed installations retain an explicitly selected mode across
 later installations and upgrades. [Admission configuration](installation.md#choose-an-admission-mode)
 
 The native installer copies its executable to a persistent runtime before writing
 managed client configuration. `doctor` reports local installation state.
-Consult the CLI's help for current configuration and recovery commands.
+For unattended registration, use `install codex` with `--project PATH` or
+`--global`. See [guided setup](installation.md#guided-setup) for provider
+credentials, review and cancellation. Consult the CLI's help for configuration
+and recovery commands.
 
 ## Recover an interrupted installation
 
 `decision-browser install-status --project /absolute/path/project --json`
 inspects the installation and retained barrier without changing either.
-`recover-install` uses the same preview unless `--apply` is supplied.
+`recover-install` uses the same preview unless `--apply` is supplied. Use
+`--global` instead of `--project PATH` for a user installation.
 
 For a native interrupted configuration transaction, `recover-install --apply`
 restores exact journalled files after checking every target for user edits.
@@ -142,6 +146,6 @@ when preparing a release. That mode also requires exactly one matching dated
 CHANGELOG heading with a valid calendar date.
 
 ```sh
-cargo run --locked --bin check-native-release -- --tag v0.3.0
-sh scripts/build-native-release.sh --tag v0.3.0 --output /absolute/path/new-release
+cargo run --locked --bin check-native-release -- --tag v0.4.0
+sh scripts/build-native-release.sh --tag v0.4.0 --output /absolute/path/new-release
 ```

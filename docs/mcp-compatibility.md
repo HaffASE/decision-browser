@@ -9,7 +9,7 @@ inside a string fails validation. An omitted or JSON-null `get_task.run_id`
 recovers the current retained run. Tool domain errors use `isError: true` and the
 fixed `{"error": "code"}` envelope.
 
-The source candidate defaults to `task_scope`, which starts ordinary tasks
+Version 0.4.0 defaults to `task_scope`, which starts ordinary tasks
 without an admission form. Standard-form admission is optional and uses
 `elicitation/create`. The client must support form
 elicitation. Each response binds its form ID, pending proposal, digest and

@@ -1,9 +1,9 @@
 # Admission modes
 
 The server operator selects an admission mode at startup. MCP task arguments
-cannot change that policy. The source candidate defaults to `task_scope` for
-server startup and new managed installations. Published 0.3.0 installations
-default to `standard_form`.
+cannot change that policy. Version 0.4.0 defaults to `task_scope` for
+server startup and new managed installations. Version 0.3.0 defaulted to
+`standard_form`.
 
 ```sh
 decision-browser serve
@@ -12,17 +12,18 @@ decision-browser serve --admission standard_form
 ```
 
 An explicit startup argument or matching saved project policy selects its
-configured mode. For managed registrations built from the source candidate,
-select a mode through `setup`, `install` or `upgrade`.
+configured mode. For managed registrations, select a mode through `setup`,
+`install` or `upgrade`.
 
 ```sh
-decision-browser setup codex --admission standard_form
-decision-browser upgrade codex --admission task_scope
+decision-browser setup codex --global --admission standard_form
+decision-browser upgrade codex --global --admission task_scope
 ```
 
 An explicitly selected mode is recorded per client and retained across later
 managed installations and upgrades. An older registration with no recorded
-choice adopts `task_scope` when upgraded by the candidate.
+choice adopts `task_scope` when upgraded to 0.4.0. Select the installation
+with `--project PATH` or `--global` when managing its admission mode.
 
 ## Task scope
 
