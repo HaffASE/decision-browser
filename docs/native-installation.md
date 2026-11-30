@@ -46,6 +46,12 @@ shasum -a 256 -c SHA256SUMS
 ./bin/decision-browser install codex --project /absolute/path/project
 ```
 
+For a locally built archive from the current source, run
+`./bin/decision-browser setup` to choose one project or all your projects.
+`./bin/decision-browser setup --global` goes straight to the client and
+provider choices. The global installation stores its runtime under
+`~/.decision-browser-install` and registers the selected clients at user scope.
+
 Choose `claude` or `both` when the corresponding clients are installed. Use
 `serve` for direct stdio MCP registration. The source candidate defaults to
 `task_scope`, which starts ordinary tasks without a Decision Browser form.
@@ -54,7 +60,7 @@ candidate, add `--admission standard_form` to `serve`, `setup`, `install` or
 `upgrade`. Managed installations retain an explicitly selected mode across
 later installations and upgrades. [Admission configuration](installation.md#choose-an-admission-mode)
 
-The native installer copies its executable to a persistent project runtime before writing
+The native installer copies its executable to a persistent runtime before writing
 managed client configuration. `doctor` reports local installation state.
 Consult the CLI's help for current configuration and recovery commands.
 

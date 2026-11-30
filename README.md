@@ -18,6 +18,49 @@ The source candidate starts ordinary tasks in `task_scope` without a Decision
 Browser form. Published 0.3.0 installations use `standard_form` by default.
 Build this checkout to use the new default before its release.
 
+### Guided setup from the current source
+
+Build the current source with Rust 1.100.0 or newer and Cargo, then choose
+your coding client and provider for all your projects.
+
+```sh
+cargo build --locked --release --bin decision-browser
+./target/release/decision-browser setup --global
+```
+
+The `--global` option starts with the coding client and provider questions.
+For a hosted provider, choose existing credentials or enter an API key through
+hidden input. A local System One service can run without a key.
+Review the selected settings before installation. Setup shows its progress and
+ends with a readable summary of the installed files and next steps.
+
+Run `setup` without `--global` to choose the installation scope in the
+wizard. Its default is one project, followed by a project-directory question.
+Use `--project /absolute/path/project` to select that project directly.
+A client such as `setup codex` skips the client question. Running the
+executable without arguments, or using `install` without a client, also
+opens the wizard in a terminal. For unattended registration, use
+`install codex --global --json` or select a project with `--project PATH`.
+
+The `--global` flag registers MCP and the skill in your user configuration.
+Use it with `setup`, `install`, `upgrade`, `uninstall`, `doctor`,
+`install-status` or `recover-install`. Choose either `--global` or
+`--project PATH` for a command. Launch the CLI through the executable path or
+`npm exec` as usual. See [user installation locations](docs/installation.md#install-for-all-your-projects).
+
+The provider profile is shared across projects. A key entered in the wizard is
+saved in a private local file in your user configuration directory by default.
+You can also keep the current provider settings. See the [installation guide](docs/installation.md#guided-setup-from-the-current-source)
+for credential storage and cancellation details.
+
+To request scope confirmation, add `--admission standard_form` to `setup`,
+`install` or `upgrade`. The installer records an explicit choice for later
+installations and upgrades. An older registration with no recorded choice
+adopts `task_scope` when upgraded by this candidate. For direct server startup,
+use `serve --admission standard_form`. [Admission modes](docs/task-scoped-admission.md)
+
+### Published 0.3.0 release
+
 Release archives are available for macOS arm64 and Linux x86-64. Check the
 archive against the release's `SHA256SUMS`, then extract it. Keep Chrome or
 Chromium installed with its sandbox enabled. Run the executable from your project.
@@ -36,19 +79,6 @@ Restart the coding client, review its trust and MCP prompts, and ask it to call
 `capabilities`. Installation, API access, client approval and verified browser
 execution each have their own checks. Use the executable's `doctor --json`
 command to inspect local installation prerequisites.
-
-A source build requires Rust 1.100.0 or newer and Cargo.
-
-```sh
-cargo build --locked --release --bin decision-browser
-./target/release/decision-browser install codex --project /absolute/path/project
-```
-
-To request scope confirmation, add `--admission standard_form` to `setup`,
-`install` or `upgrade`. The installer records an explicit choice for later
-installations and upgrades. An older registration with no recorded choice
-adopts `task_scope` when upgraded by this candidate. For direct server startup,
-use `serve --admission standard_form`. [Admission modes](docs/task-scoped-admission.md)
 
 The native archive runs without Python, uv or Node.js. A source build downloads
 the dependencies pinned by Cargo.lock when they are absent from the local cache.
@@ -174,19 +204,23 @@ and model. [Provider configuration](docs/providers.md)
 
 | Command | Purpose |
 | --- | --- |
-| `setup [codex\|claude\|both]` | Register the selected client, prompting for a client when omitted in a terminal |
-| `install codex\|claude\|both` | Register the native server in the selected project |
+| `setup [codex\|claude\|both]` | Guide installation scope, client and provider setup in a terminal |
+| `install [codex\|claude\|both]` | Register a named client, or open guided setup in a terminal |
 | `configure <provider>` | Save the selected provider preset |
 | `serve [--admission standard_form\|task_scope]` | Serve MCP over stdio |
 | `doctor --json` | Inspect local prerequisites |
-| `upgrade codex\|claude\|both` / `uninstall codex\|claude\|both` | Update or remove owned project registrations |
+| `upgrade codex\|claude\|both` / `uninstall codex\|claude\|both` | Update or remove owned client registrations |
 | `install-status` / `recover-install` | Inspect interrupted installation and recovery |
 | `probe-browser [--existing]` | Verify CDP against an owned local fixture and report phase and elapsed time if it fails |
 
-Use `--project /absolute/path/project` for installation commands. Edited client
-settings or managed skills stop conflicting changes. The recovery preview
-reports the retained state, and `recover-install --apply` performs eligible
-recovery. See [installation](docs/installation.md).
+Use `--project /absolute/path/project` or `--global` to select the installation
+for management commands. Edited client settings or managed skills stop
+conflicting changes. The recovery preview reports the retained state, and
+`recover-install --apply` performs eligible recovery. See [installation](docs/installation.md).
+
+This table describes the current source. Installation and configuration
+commands print readable summaries in a terminal. Use `--json` for machine
+output. Unattended invocations retain machine output by default.
 
 ## Boundaries
 
