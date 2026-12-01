@@ -266,6 +266,15 @@ content, verified the artifact SHA-256 and made zero model calls.
 
 ## Benchmarks
 
+### Published 0.4.0 through MCP
+
+The 1 December check confirmed **8/63 first attempts** through the published
+MCP executable with `task_scope`. The standalone runner built from the same
+release source confirmed **63/63**. Product failures include admission-scope
+stops, exhausted budgets, failed checks and uncertain action outcomes.
+The [0.4.0 qualification report](docs/benchmarks/2026-12-01-product-0.4.0/report.md)
+records both execution paths, provider-call counts and every original outcome.
+
 ### Live browser matrix for 0.3.0
 
 **63/63 first attempts passed** across three live APIs. Each model ran all
