@@ -453,20 +453,18 @@ fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
         settings.push(format!("{omitted} more"));
     }
     if settings.is_empty() {
-        base.to_owned()
-    } else {
-        let kind = if includes_select {
-            "current form settings"
-        } else {
-            "checkbox settings"
-        };
-        // Name the submission explicitly while preserving the full button or Enter caption.
-        let (verb, caption) = match base.strip_prefix("Click ") {
-            Some(button) => ("Submit ", button),
-            None => ("", base),
-        };
-        format!("{verb}{caption} with {kind}: {}", settings.join(", "))
+        return base.to_owned();
     }
+    let settings = settings.join(", ");
+    if let Some(button) = base.strip_prefix("Click ") {
+        return format!("Submit {button} to apply these settings and continue: {settings}");
+    }
+    let kind = if includes_select {
+        "current form settings"
+    } else {
+        "checkbox settings"
+    };
+    format!("{base} with {kind}: {settings}")
 }
 
 fn base_labels(offered: &[Action], reconsidering_done: bool) -> Vec<String> {
@@ -2264,7 +2262,7 @@ mod tests {
         let labels = decision_labels(&menu, page["choices"].as_array().unwrap(), false, false);
         assert_eq!(
             labels[index],
-            r#"Submit "Save" with current form settings: "Visit time" selected "12:30", "Step-free access" checked"#
+            r#"Submit "Save" to apply these settings and continue: "Visit time" selected "12:30", "Step-free access" checked"#
         );
         assert_eq!(base_labels(&menu, false)[index], r#"Click "Save""#);
         assert_eq!(menu[index].operation, "submit");
@@ -2286,8 +2284,14 @@ mod tests {
             let menu = actions(&page, &json!({"Ticket number":"R-214"}), false).unwrap();
             let labels = decision_labels(&menu, page["choices"].as_array().unwrap(), false, false);
             for (operation, caption) in [
-                ("enter", r#"Press Enter in "Ticket number""#),
-                ("submit", r#"Submit "Search tickets""#),
+                (
+                    "enter",
+                    r#"Press Enter in "Ticket number" with current form settings"#,
+                ),
+                (
+                    "submit",
+                    r#"Submit "Search tickets" to apply these settings and continue"#,
+                ),
             ] {
                 let index = menu
                     .iter()
@@ -2295,9 +2299,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     labels[index],
-                    format!(
-                        r#"{caption} with current form settings: "Queue" selected "{selected}""#
-                    )
+                    format!(r#"{caption}: "Queue" selected "{selected}""#)
                 );
             }
             assert!(menu.iter().any(|action| {

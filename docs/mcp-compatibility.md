@@ -95,8 +95,9 @@ Direct fills, buttons on other forms and buttons that bypass native validation
 remain available. Field values stay out of the preparatory caption.
 
 The model's submit choice can also show the current settings of that form.
-When these settings are visible in the caption, a native submit button is
-labelled `Submit` and keyboard submission is labelled `Press Enter`.
+When these settings are visible in the caption, the native button's
+`Submit` choice explains that it applies the displayed settings. The
+keyboard choice describes pressing Enter.
 For a visible single-select control it uses the displayed label of the
 selected option. Empty placeholders, disabled options and ambiguous matches
 are omitted. Checkbox settings appear alongside the selected label. The
