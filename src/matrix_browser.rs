@@ -986,6 +986,10 @@ impl MatrixPage {
         result
     }
 
+    pub(crate) fn observation_context(&self) -> Option<i64> {
+        self.world
+    }
+
     fn settle_network(
         &mut self,
         guard: Option<&dyn Fn() -> BrowserResult<()>>,

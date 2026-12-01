@@ -6,6 +6,8 @@ use crate::native_policy::{Classification, classify, validate_url};
 use crate::provider::Provider;
 use crate::tool_contracts::EXTRACT_DEFAULT_MAX_BYTES;
 use serde_json::{Value, json};
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 pub trait RunControl {
@@ -51,6 +53,124 @@ struct Budget {
     max_stored: usize,
 }
 
+impl Budget {
+    fn decision_limit(&self) -> Option<&'static str> {
+        match (self.steps >= self.max_steps, self.calls >= self.max_calls) {
+            (true, true) => Some("steps+provider_calls"),
+            (true, false) => Some("steps"),
+            (false, true) => Some("provider_calls"),
+            (false, false) => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct BrowserStepCounts {
+    wait: u64,
+    scroll: u64,
+    input: u64,
+}
+
+#[derive(Clone, Copy)]
+enum BrowserStep {
+    Wait,
+    Scroll,
+    Input,
+}
+
+impl BrowserStepCounts {
+    fn count(&mut self, step: BrowserStep) {
+        match step {
+            BrowserStep::Wait => self.wait += 1,
+            BrowserStep::Scroll => self.scroll += 1,
+            BrowserStep::Input => self.input += 1,
+        }
+    }
+}
+
+#[derive(Default)]
+struct BudgetProgress {
+    steps: BrowserStepCounts,
+    more_controls: u64,
+    unchanged: u64,
+    repeated: BrowserStepCounts,
+    streak: u64,
+    longest_unchanged: u64,
+    // Keys are local to one run and never included in evidence or model input.
+    state: Option<String>,
+    pending: Option<(BrowserStep, String)>,
+    unchanged_actions: HashSet<String>,
+}
+
+impl BudgetProgress {
+    fn observe(&mut self, snapshot: &Value, context: Option<i64>) -> BrowserResult<()> {
+        let complete = context.is_some()
+            && snapshot["textTruncated"] == false
+            && snapshot["depthTruncated"] == false
+            && snapshot["oversized"] == false
+            && snapshot["scroll"]["x"].is_number()
+            && snapshot["scroll"]["y"].is_number();
+        let state = if complete {
+            // Includes URL, visible text, controls and their state, and scroll position.
+            Some(crate::sha256_hex(&serde_json::to_vec(&(
+                context, snapshot,
+            ))?))
+        } else {
+            None
+        };
+        let pending = self.pending.take();
+        if state.is_none() || state != self.state {
+            self.streak = 0;
+            self.unchanged_actions.clear();
+        } else if let Some((step, key)) = pending {
+            self.unchanged += 1;
+            self.streak += 1;
+            self.longest_unchanged = self.longest_unchanged.max(self.streak);
+            if !self.unchanged_actions.insert(key) {
+                self.repeated.count(step);
+            }
+        }
+        self.state = state;
+        Ok(())
+    }
+
+    fn start_browser_step(&mut self, action: &Action) -> BrowserResult<()> {
+        let step = match action.operation.as_str() {
+            "wait" => BrowserStep::Wait,
+            "scroll" => BrowserStep::Scroll,
+            _ => BrowserStep::Input,
+        };
+        self.steps.count(step);
+        if self.state.is_some() {
+            let key = crate::sha256_hex(&serde_json::to_vec(&(
+                &action.operation,
+                &action.target,
+                &action.value,
+            ))?);
+            self.pending = Some((step, key));
+        }
+        Ok(())
+    }
+
+    fn evidence(&self, exhausted: &'static str) -> [String; 3] {
+        [
+            format!("budget:exhausted={exhausted}"),
+            format!(
+                "budget:steps wait={} scroll={} more_controls={} browser_input={}",
+                self.steps.wait, self.steps.scroll, self.more_controls, self.steps.input
+            ),
+            format!(
+                "budget:progress unchanged={} repeated_wait={} repeated_scroll={} repeated_browser_input={} longest_unchanged={}",
+                self.unchanged,
+                self.repeated.wait,
+                self.repeated.scroll,
+                self.repeated.input,
+                self.longest_unchanged
+            ),
+        ]
+    }
+}
+
 fn bounded(request: &Value, key: &str, default: u64, upper: u64) -> BrowserResult<u64> {
     match request["limits"].get(key) {
         Some(value) => value
@@ -63,16 +183,6 @@ fn bounded(request: &Value, key: &str, default: u64, upper: u64) -> BrowserResul
 
 fn reject<T>(reason: &'static str) -> BrowserResult<T> {
     Err(reason.into())
-}
-
-fn alive(control: &dyn RunControl, deadline: Instant) -> BrowserResult<()> {
-    if control.cancelled() {
-        return reject("cancelled");
-    }
-    if Instant::now() >= deadline {
-        return reject("budget_limit");
-    }
-    Ok(())
 }
 
 fn private_text(value: &Value, blocked: &[String]) -> BrowserResult<()> {
@@ -95,6 +205,30 @@ fn private_text(value: &Value, blocked: &[String]) -> BrowserResult<()> {
     }
 }
 
+#[derive(PartialEq)]
+enum DoneRecovery {
+    Available,
+    Pending,
+    Used,
+}
+
+impl DoneRecovery {
+    fn request(&mut self, operation: &str, model_with_checks: bool, budget: &Budget) -> bool {
+        if *self == Self::Available
+            && operation == "done"
+            && model_with_checks
+            && budget.calls < budget.max_calls
+            && budget.steps < budget.max_steps
+            && budget.input_bytes < budget.max_input
+            && budget.output_bytes < budget.max_output
+        {
+            *self = Self::Pending;
+            return true;
+        }
+        false
+    }
+}
+
 #[derive(Default)]
 struct PageHistory {
     pages: Vec<(String, String)>,
@@ -106,6 +240,7 @@ impl PageHistory {
         snapshot: &Value,
         actions: &[String],
         blocked: &[String],
+        reconsidering_done: bool,
         fits: impl Fn(&Value) -> BrowserResult<bool>,
     ) -> BrowserResult<Value> {
         let url = snapshot["url"].as_str().ok_or("observation_failed")?;
@@ -115,6 +250,11 @@ impl PageHistory {
             "page": {"url": url, "text": text},
             "recent_actions": actions.iter().rev().take(8).collect::<Vec<_>>(),
         });
+        if reconsidering_done {
+            state["completion_feedback"] = json!(
+                "The previous DONE did not pass the independent completion checks. Choose an offered action that advances the goal, or choose UNABLE if you cannot proceed."
+            );
+        }
         if snapshot["choices"].as_array().is_some_and(|choices| {
             choices.iter().any(|choice| {
                 choice["formOwner"].is_u64() && native_checkbox_state(choice).is_some()
@@ -551,6 +691,18 @@ pub(crate) fn execute_with_existing_tab(
     };
     let mut counters = None;
     let mut unobserved_input = false;
+    let mut progress = BudgetProgress::default();
+    let exhausted = Cell::new("unknown");
+    let alive = |deadline: Instant| -> BrowserResult<()> {
+        if control.cancelled() {
+            return reject("cancelled");
+        }
+        if Instant::now() >= deadline {
+            exhausted.set("deadline");
+            return reject("budget_limit");
+        }
+        Ok(())
+    };
     let result = (|| -> BrowserResult<()> {
         let mode = request["mode"].as_str().unwrap_or("isolated");
         if !matches!(mode, "isolated" | "existing_chrome") {
@@ -629,7 +781,7 @@ pub(crate) fn execute_with_existing_tab(
             ),
             TaskExecution::Extract => ("none", &["navigate", "read"]),
         };
-        alive(control, budget.deadline)?;
+        alive(budget.deadline)?;
         control.approve(json!({
             "kind": "alpha",
             "mode": mode,
@@ -647,7 +799,7 @@ pub(crate) fn execute_with_existing_tab(
                 "max_stored_bytes": budget.max_stored
             }
         }))?;
-        alive(control, budget.deadline)?;
+        alive(budget.deadline)?;
         let provider = match execution {
             TaskExecution::Model(provider) => provider,
             TaskExecution::Extract => {
@@ -659,7 +811,7 @@ pub(crate) fn execute_with_existing_tab(
                     .unwrap_or(EXTRACT_DEFAULT_MAX_BYTES) as usize;
                 let max_bytes = max_bytes.min(budget.max_stored);
                 let deadline = budget.deadline;
-                let guard = || alive(control, deadline);
+                let guard = || alive(deadline);
                 let existing = (mode == "existing_chrome").then_some(presentation);
                 counters = Some(budget);
                 let captured = run_extraction_scenario(
@@ -707,7 +859,7 @@ pub(crate) fn execute_with_existing_tab(
         } else {
             Some(provider.session()?)
         };
-        alive(control, budget.deadline)?;
+        alive(budget.deadline)?;
         let deadline = budget.deadline;
         let run = {
             let run_page = |page: &mut MatrixPage| {
@@ -718,12 +870,13 @@ pub(crate) fn execute_with_existing_tab(
                 }
                 let mut history = Vec::<String>::new();
                 let mut page_history = PageHistory::default();
+                let mut done_recovery = DoneRecovery::Available;
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
                 let mut control_offset = 0usize;
                 let mut control_state = String::new();
                 loop {
-                    alive(control, budget.deadline)?;
+                    alive(budget.deadline)?;
                     let snapshot = page.snapshot()?;
                     if snapshot["oversized"] == true {
                         return reject("observation_limit");
@@ -747,8 +900,9 @@ pub(crate) fn execute_with_existing_tab(
                     previous_url = observed;
                     outcome.last_url = snapshot["url"].as_str().map(str::to_owned);
                     let verified = checks(page, requested)?;
-                    alive(control, budget.deadline)?;
+                    alive(budget.deadline)?;
                     unobserved_input = false;
+                    progress.observe(&snapshot, page.observation_context())?;
                     if verified {
                         let report = serde_json::to_vec(&json!({"checks_passed":requested.len()}))?;
                         if report.len() > budget.max_stored {
@@ -768,7 +922,7 @@ pub(crate) fn execute_with_existing_tab(
                                 .filter(|v| !v.is_empty() && v.len() <= 3)
                                 .ok_or("invalid_request")?;
                             for viewport in viewports {
-                                alive(control, budget.deadline)?;
+                                alive(budget.deadline)?;
                                 let geometry = page.inspect_geometry(
                                     viewport["width"].as_u64().ok_or("invalid_request")?,
                                     viewport["height"].as_u64().ok_or("invalid_request")?,
@@ -787,15 +941,16 @@ pub(crate) fn execute_with_existing_tab(
                                     .push(("application/json".to_owned(), bytes));
                             }
                         }
-                        alive(control, budget.deadline)?;
+                        alive(budget.deadline)?;
                         outcome.functional = "verified".to_owned();
-                        alive(control, budget.deadline)?;
+                        alive(budget.deadline)?;
                         outcome
                             .evidence
                             .push("All independent completion checks passed.".to_owned());
                         return Ok(());
                     }
-                    if budget.steps >= budget.max_steps || budget.calls >= budget.max_calls {
+                    if let Some(limit) = budget.decision_limit() {
+                        exhausted.set(limit);
                         return reject("budget_limit");
                     }
                     let available = actions(
@@ -844,6 +999,7 @@ pub(crate) fn execute_with_existing_tab(
                             &snapshot,
                             &history,
                             &blocked,
+                            done_recovery == DoneRecovery::Pending,
                             |state| {
                                 Ok(session.decision_request_bytes(goal, state, &labels)?.len()
                                     <= remaining_input / calls_left)
@@ -855,6 +1011,20 @@ pub(crate) fn execute_with_existing_tab(
                         {
                             labels = base_labels;
                         }
+                        if done_recovery == DoneRecovery::Pending {
+                            if private_text(&state, &blocked).is_err()
+                                || session.decision_request_bytes(goal, &state, &labels)?.len()
+                                    > remaining_input
+                            {
+                                alive(budget.deadline)?;
+                                outcome.evidence.push("model:done".to_owned());
+                                finish(&mut outcome, true, false);
+                                return Ok(());
+                            }
+                            alive(budget.deadline)?;
+                            done_recovery = DoneRecovery::Used;
+                            outcome.evidence.push("model:done_reconsidered".to_owned());
+                        }
                         budget.calls += 1;
                         let answer = session.decide_with_timeout(
                             goal,
@@ -864,7 +1034,7 @@ pub(crate) fn execute_with_existing_tab(
                             budget.max_output.saturating_sub(budget.output_bytes),
                             budget.deadline.saturating_duration_since(Instant::now()),
                         );
-                        alive(control, budget.deadline)?;
+                        alive(budget.deadline)?;
                         let answer = answer?;
                         budget.input_bytes += answer.request_bytes;
                         budget.output_bytes += answer.response_bytes;
@@ -876,7 +1046,7 @@ pub(crate) fn execute_with_existing_tab(
                             .ok_or("no_choices")?
                     }
                     .clone();
-                    alive(control, budget.deadline)?;
+                    alive(budget.deadline)?;
                     if selected.operation == "more_controls" {
                         control_offset += offered
                             .iter()
@@ -888,10 +1058,15 @@ pub(crate) fn execute_with_existing_tab(
                             })
                             .count();
                         budget.steps += 1;
+                        progress.more_controls += 1;
                         continue;
                     }
                     if matches!(selected.operation.as_str(), "done" | "unable") {
-                        if session.is_some() && !requested.is_empty() {
+                        let model_with_checks = session.is_some() && !requested.is_empty();
+                        if done_recovery.request(&selected.operation, model_with_checks, &budget) {
+                            continue;
+                        }
+                        if model_with_checks {
                             outcome
                                 .evidence
                                 .push(format!("model:{}", selected.operation));
@@ -907,6 +1082,7 @@ pub(crate) fn execute_with_existing_tab(
                     private_text(&scope, &blocked)?;
                     if selected.operation == "fill" && selected.value.is_none() {
                         if budget.calls >= budget.max_calls {
+                            exhausted.set("provider_calls");
                             return reject("budget_limit");
                         }
                         let choice = snapshot["choices"]
@@ -930,15 +1106,15 @@ pub(crate) fn execute_with_existing_tab(
                             ),
                             budget.deadline.saturating_duration_since(Instant::now()),
                         );
-                        alive(control, budget.deadline)?;
+                        alive(budget.deadline)?;
                         let generated = generated?;
                         budget.input_bytes += generated.request_bytes;
                         budget.output_bytes += generated.response_bytes;
                         selected.value = Some(generated.value);
-                        alive(control, budget.deadline)?;
+                        alive(budget.deadline)?;
                     }
                     control.approve(proposal(&snapshot, &selected)?)?;
-                    alive(control, budget.deadline)?;
+                    alive(budget.deadline)?;
                     if !matches!(selected.operation.as_str(), "wait" | "scroll") {
                         let scope = proposal(&snapshot, &selected)?;
                         let query_allowed =
@@ -960,12 +1136,13 @@ pub(crate) fn execute_with_existing_tab(
                         );
                     }
                     budget.steps += 1;
+                    progress.start_browser_step(&selected)?;
                     unobserved_input = !matches!(selected.operation.as_str(), "wait" | "scroll");
                     if let Err(error) = page.act_guarded(
                         &selected.operation,
                         &selected.target,
                         selected.value.as_deref(),
-                        &|| alive(control, budget.deadline),
+                        &|| alive(budget.deadline),
                     ) {
                         if matches!(selected.operation.as_str(), "scroll" | "wait") {
                             return Err(error);
@@ -984,7 +1161,7 @@ pub(crate) fn execute_with_existing_tab(
                 }
             };
             let timeout = deadline.saturating_duration_since(Instant::now());
-            let guard = || alive(control, deadline);
+            let guard = || alive(deadline);
             if mode == "existing_chrome" {
                 run_existing_task_scenario_with_presentation(
                     url,
@@ -1089,6 +1266,14 @@ pub(crate) fn execute_with_existing_tab(
                 }
                 .to_owned(),
             );
+            if outcome.reason.as_deref() == Some("budget_limit") {
+                let limit = if text == "provider_input_budget_exhausted" {
+                    "input_bytes"
+                } else {
+                    exhausted.get()
+                };
+                outcome.evidence.extend(progress.evidence(limit));
+            }
         }
     }
     outcome.timings = json!({"total":started.elapsed().as_secs_f64()});
@@ -1187,13 +1372,110 @@ mod tests {
         assert!(private_text(&json!(["ordinary"]), &blocked).is_ok());
     }
 
+    fn progress_snapshot() -> Value {
+        json!({"url":"https://example.test/private-route","text":"private page text",
+               "choices":[{"id":"e1","current":"private value"}], "textTruncated":false,
+               "depthTruncated":false, "oversized":false, "scroll":{"x":0,"y":0}})
+    }
+
+    fn progress_action(operation: &str, target: &str, value: Option<&str>) -> Action {
+        Action {
+            operation: operation.into(),
+            target: target.into(),
+            value: value.map(str::to_owned),
+            description: "private description".into(),
+        }
+    }
+
+    #[test]
+    fn budget_progress_counts_only_reobserved_unchanged_actions_and_exports_only_totals() {
+        let mut progress = BudgetProgress::default();
+        let page = progress_snapshot();
+        progress.observe(&page, Some(1)).unwrap();
+        for step in [
+            progress_action("wait", "", None),
+            progress_action("scroll", "", Some("down")),
+            progress_action("wait", "", None),
+            progress_action("scroll", "", Some("up")),
+            progress_action("scroll", "", Some("down")),
+            progress_action("select", "e1", Some("private option")),
+            progress_action("select", "e2", Some("private option")),
+            progress_action("select", "e1", Some("different option")),
+            progress_action("select", "e1", Some("private option")),
+        ] {
+            progress.start_browser_step(&step).unwrap();
+            progress.observe(&page, Some(1)).unwrap();
+        }
+        // An input with no post-action observation counts toward steps only.
+        progress
+            .start_browser_step(&progress_action("click", "e1", None))
+            .unwrap();
+        progress.more_controls += 2;
+        assert_eq!(
+            progress.evidence("steps+provider_calls"),
+            [
+                "budget:exhausted=steps+provider_calls",
+                "budget:steps wait=2 scroll=3 more_controls=2 browser_input=5",
+                "budget:progress unchanged=9 repeated_wait=1 repeated_scroll=1 repeated_browser_input=1 longest_unchanged=9",
+            ]
+        );
+    }
+
+    #[test]
+    fn budget_progress_breaks_streaks_on_change_or_incomplete_observations() {
+        let page = progress_snapshot();
+        let wait = progress_action("wait", "", None);
+        for (pointer, value, context) in [
+            ("/url", json!("https://example.test/new"), Some(1)),
+            ("/text", json!("loaded"), Some(1)),
+            ("/choices/0/current", json!("changed"), Some(1)),
+            ("/scroll/y", json!(120), Some(1)),
+            ("/textTruncated", json!(true), Some(1)),
+            ("/depthTruncated", json!(true), Some(1)),
+            ("/scroll/x", Value::Null, Some(1)),
+            ("/oversized", json!(true), Some(1)),
+            ("/scroll/x", json!(0), Some(2)),
+            ("/scroll/x", json!(0), None),
+        ] {
+            let mut progress = BudgetProgress::default();
+            progress.observe(&page, Some(1)).unwrap();
+            progress.start_browser_step(&wait).unwrap();
+            progress.observe(&page, Some(1)).unwrap();
+            progress.start_browser_step(&wait).unwrap();
+            let mut changed = page.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            progress.observe(&changed, context).unwrap();
+            assert_eq!(progress.unchanged, 1, "{pointer}");
+            assert_eq!(progress.streak, 0, "{pointer}");
+            assert!(progress.unchanged_actions.is_empty(), "{pointer}");
+            assert_eq!(progress.repeated.wait, 0, "{pointer}");
+        }
+    }
+
+    #[test]
+    fn budget_deadline_before_admission_reports_zero_steps() {
+        let c = Control {
+            cancelled: false,
+            calls: AtomicUsize::new(0),
+        };
+        let mut r = request();
+        r["limits"]["max_seconds"] = json!(1e-12);
+        let outcome = execute(&r, Provider::Fixture, &c);
+        assert_eq!(outcome.reason.as_deref(), Some("budget_limit"));
+        assert_eq!(
+            outcome.evidence,
+            BudgetProgress::default().evidence("deadline")
+        );
+        assert_eq!(c.calls.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn decision_retains_prior_page_facts_and_replaces_revisited_pages() {
         let mut history = PageHistory::default();
         let mut visit = |path: &str, text: &str| {
             let page = json!({"url":format!("https://example.test/{path}"),"text":text});
             history
-                .decision_state(&page, &[], &[], |_| Ok(true))
+                .decision_state(&page, &[], &[], false, |_| Ok(true))
                 .unwrap()
         };
         assert!(
@@ -1223,6 +1505,70 @@ mod tests {
     }
 
     #[test]
+    fn done_recovery_needs_a_model_stop_checks_and_remaining_budget() {
+        let budget = Budget {
+            deadline: Instant::now() + Duration::from_secs(1),
+            steps: 1,
+            calls: 2,
+            input_bytes: 30,
+            output_bytes: 40,
+            max_steps: 2,
+            max_calls: 3,
+            max_input: 31,
+            max_output: 41,
+            max_stored: 1,
+        };
+        let mut recovery = DoneRecovery::Available;
+        assert!(!recovery.request("done", false, &budget));
+        assert!(!recovery.request("unable", true, &budget));
+        assert!(!recovery.request("wait", true, &budget));
+        for exhausted in [
+            Budget { steps: 2, ..budget },
+            Budget { calls: 3, ..budget },
+            Budget {
+                input_bytes: 31,
+                ..budget
+            },
+            Budget {
+                output_bytes: 41,
+                ..budget
+            },
+        ] {
+            assert!(!recovery.request("done", true, &exhausted));
+        }
+        assert!(recovery.request("done", true, &budget));
+        assert!(!recovery.request("done", true, &budget));
+        recovery = DoneRecovery::Used;
+        assert!(!recovery.request("done", true, &budget));
+    }
+
+    #[test]
+    fn done_recovery_feedback_takes_priority_over_optional_context() {
+        let mut history = PageHistory::default();
+        let first = json!({"url":"https://example.test/train","text":"Platform 4"});
+        let current = json!({"url":"https://example.test/seat","text":"Choose a seat"});
+        let ordinary = history
+            .decision_state(&first, &[], &[], false, |_| Ok(true))
+            .unwrap();
+        assert!(ordinary.get("completion_feedback").is_none());
+        let retry = history
+            .decision_state(&current, &[], &[], true, |state| {
+                assert!(state["completion_feedback"].is_string());
+                Ok(false)
+            })
+            .unwrap();
+        assert!(
+            retry["completion_feedback"]
+                .as_str()
+                .unwrap()
+                .contains("did not pass")
+        );
+        assert!(retry.get("earlier_page_observations").is_none());
+        assert!(private_text(&retry, &["completion_feedback".into()]).is_err());
+        assert!(private_text(&retry, &["independent completion".into()]).is_err());
+    }
+
+    #[test]
     fn optional_context_excludes_blocked_text_and_fits_only_available_space() {
         let mut history = PageHistory::default();
         let blocked = vec!["private-token".to_owned()];
@@ -1230,7 +1576,7 @@ mod tests {
             json!({"url":"https://example.test/secret","text":"x".repeat(900)+"private-token"});
         assert_eq!(
             history
-                .decision_state(&secret, &[], &blocked, |_| Ok(true))
+                .decision_state(&secret, &[], &blocked, false, |_| Ok(true))
                 .unwrap_err()
                 .to_string(),
             "privacy_blocked"
@@ -1238,12 +1584,12 @@ mod tests {
         for i in 0..6 {
             let page = json!({"url":format!("https://example.test/{i}"),"text":format!("{i}{}", "船".repeat(400))});
             history
-                .decision_state(&page, &[], &blocked, |_| Ok(true))
+                .decision_state(&page, &[], &blocked, false, |_| Ok(true))
                 .unwrap();
         }
         let current = json!({"url":"https://example.test/select","text":"Choose a platform"});
         let state = history
-            .decision_state(&current, &[], &blocked, |candidate| {
+            .decision_state(&current, &[], &blocked, false, |candidate| {
                 let excerpts = candidate["earlier_page_observations"].as_array().unwrap();
                 assert!(excerpts.len() <= 4);
                 assert!(excerpts.iter().all(|x| x.as_str().unwrap().len() <= 800));
@@ -1254,7 +1600,7 @@ mod tests {
         assert_eq!(excerpts.len(), 1);
         assert!(excerpts[0].as_str().unwrap().starts_with('5'));
         let minimal = history
-            .decision_state(&current, &[], &blocked, |_| Ok(false))
+            .decision_state(&current, &[], &blocked, false, |_| Ok(false))
             .unwrap();
         assert_eq!(minimal, json!({"page":current,"recent_actions":[]}));
     }
@@ -1476,7 +1822,7 @@ mod tests {
             "choices":[{"tag":"INPUT","inputType":"checkbox","operation":"click","current":"false","formOwner":1}]});
         let state = |page: &Value, fits| {
             PageHistory::default()
-                .decision_state(page, &[], &[], |_| Ok(fits))
+                .decision_state(page, &[], &[], false, |_| Ok(fits))
                 .unwrap()
         };
         assert!(
@@ -1489,7 +1835,7 @@ mod tests {
         for literal in ["form_instruction", "unrelated"] {
             let blocked = vec![literal.to_owned()];
             let state = PageHistory::default()
-                .decision_state(&snapshot, &[], &blocked, |_| Ok(true))
+                .decision_state(&snapshot, &[], &blocked, false, |_| Ok(true))
                 .unwrap();
             assert!(state.get("form_instruction").is_none());
             private_text(&state, &blocked).unwrap();
@@ -1680,6 +2026,38 @@ mod tests {
         let observed = fixture.oracle().unwrap();
         assert_eq!(observed["counter"], 3);
         assert_eq!(observed["observed"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn budget_limit_reports_browser_steps_for_partial_native_counter() {
+        let fixture = crate::matrix_fixtures::start("counter").unwrap();
+        let mut request = fixture_request(&fixture);
+        request["start_url"] = json!(format!("{}?control=native", fixture.url));
+        request["checks"][1]["expected"] = request["start_url"].clone();
+        request["limits"]["max_steps"] = json!(1);
+        let control = Admitted {
+            allow_actions: true,
+            proposals: AtomicUsize::new(0),
+        };
+        let outcome = execute(&request, Provider::Fixture, &control);
+        assert_eq!(outcome.terminal, "limit_exceeded", "{:?}", outcome.reason);
+        assert_eq!(outcome.reason.as_deref(), Some("budget_limit"));
+        assert_eq!(outcome.usage["steps"], 1);
+        assert!(
+            outcome
+                .evidence
+                .iter()
+                .any(|e| e == "budget:exhausted=steps")
+        );
+        assert!(
+            outcome
+                .evidence
+                .iter()
+                .any(|e| e == "budget:steps wait=0 scroll=0 more_controls=0 browser_input=1")
+        );
+        assert!(outcome.evidence.iter().any(|e| e == "budget:progress unchanged=0 repeated_wait=0 repeated_scroll=0 repeated_browser_input=0 longest_unchanged=0"));
+        assert_eq!(fixture.oracle().unwrap()["counter"], 1);
     }
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]

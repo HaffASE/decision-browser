@@ -358,5 +358,5 @@
   snapshotActive = false;
   return {url: location.href, text: textParts.map(clean).filter(Boolean).join('\n').slice(0, MAX_TEXT),
     textTruncated, depthTruncated, choices, oversized,
-    scroll: {up: scrollY > 0, down: scrollY + innerHeight < document.documentElement.scrollHeight}};
+    scroll: {x: scrollX, y: scrollY, up: scrollY > 0, down: scrollY + innerHeight < document.documentElement.scrollHeight}};
 })()
