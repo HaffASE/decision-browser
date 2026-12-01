@@ -460,7 +460,12 @@ fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
         } else {
             "checkbox settings"
         };
-        format!("{base} with {kind}: {}", settings.join(", "))
+        // Name the submission explicitly while preserving the full button or Enter caption.
+        let (verb, caption) = match base.strip_prefix("Click ") {
+            Some(button) => ("Submit ", button),
+            None => ("", base),
+        };
+        format!("{verb}{caption} with {kind}: {}", settings.join(", "))
     }
 }
 
@@ -2259,7 +2264,7 @@ mod tests {
         let labels = decision_labels(&menu, page["choices"].as_array().unwrap(), false, false);
         assert_eq!(
             labels[index],
-            r#"Click "Save" with current form settings: "Visit time" selected "12:30", "Step-free access" checked"#
+            r#"Submit "Save" with current form settings: "Visit time" selected "12:30", "Step-free access" checked"#
         );
         assert_eq!(base_labels(&menu, false)[index], r#"Click "Save""#);
         assert_eq!(menu[index].operation, "submit");
@@ -2282,7 +2287,7 @@ mod tests {
             let labels = decision_labels(&menu, page["choices"].as_array().unwrap(), false, false);
             for (operation, caption) in [
                 ("enter", r#"Press Enter in "Ticket number""#),
-                ("submit", r#"Click "Search tickets""#),
+                ("submit", r#"Submit "Search tickets""#),
             ] {
                 let index = menu
                     .iter()
