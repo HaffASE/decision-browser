@@ -363,7 +363,7 @@ impl PageHistory {
                         .is_some_and(|owner| checkbox_forms.contains(&owner))
             });
             for instruction in [
-                mixed_form.then_some("Compare all available options against every condition in the goal. Keep a current selection only if it satisfies those conditions and any requested ordering. Otherwise choose the matching option. Set requested checkboxes before submitting."),
+                mixed_form.then_some("Compare the available options for each requested field against its conditions and ordering in the goal. Keep matching selections and unrelated settings as they are. Change only what is needed before submitting."),
                 Some("Match the requested checkbox settings before submitting. Keep unrelated settings as they are."),
             ].into_iter().flatten() {
                 state["form_instruction"] = json!(instruction);
@@ -2483,8 +2483,9 @@ mod tests {
                 .clone()
         };
         let rich = instruction(&page, &[], usize::MAX);
-        assert!(rich.as_str().unwrap().contains("requested ordering"));
-        let brief = instruction(&page, &["requested ordering".to_owned()], usize::MAX);
+        assert!(rich.as_str().unwrap().contains("each requested field"));
+        assert!(rich.as_str().unwrap().contains("unrelated settings"));
+        let brief = instruction(&page, &["conditions and ordering".to_owned()], usize::MAX);
         assert!(
             brief
                 .as_str()
