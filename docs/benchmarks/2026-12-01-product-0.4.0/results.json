@@ -2504,7 +2504,7 @@
   "client_acceptance": {
     "source": {
       "path": ".review/status-followup-2026-12-01/clients/verification.json",
-      "sha256": "7dbd59e0c1adf3e84bf9ea71dc23d3f707d5f53510a581029eccc359b1f62d79"
+      "sha256": "994397fbf8d952035a2cca719c981162bb6068eb0a039557a8cb00aca56c0959"
     },
     "codex_app_server": [
       {
@@ -2585,6 +2585,27 @@
         "expected_form_action": "accept",
         "exit_code": -15,
         "scratch_removed": true
+      },
+      {
+        "source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline/summary.json",
+          "sha256": "dcd5fd82d5f54f0f43741bc5afc9f5221f3a5c2fbb2a08ebe355f51b66cb1c75"
+        },
+        "status": "PASS",
+        "client": "codex-cli 0.172.0",
+        "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+        "provider": "local deterministic System One",
+        "host_model": "local deterministic Responses adapter",
+        "external_model_calls": 0,
+        "counter": 0,
+        "provider_calls": 0,
+        "artifact_verified": false,
+        "native_form_response_observed": true,
+        "expected_form_action": "decline",
+        "exit_code": -15,
+        "scratch_removed": true,
+        "terminal": "blocked",
+        "reason": "admission_declined"
       }
     ],
     "codex_exec": {
@@ -2693,6 +2714,37 @@
           "action": "cancel"
         },
         "counter": 0,
+        "provider_calls": 0,
+        "external_model_calls": 0
+      },
+      {
+        "attempt": 5,
+        "source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline/summary.json",
+          "sha256": "dcd5fd82d5f54f0f43741bc5afc9f5221f3a5c2fbb2a08ebe355f51b66cb1c75"
+        },
+        "oracle_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline/oracle.json",
+          "sha256": "870428953d5bc4d4bac761ceca26feb8ae017a6d43f2d7c1f12f1baa0db2fa20"
+        },
+        "wire_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline/mcp-stdio.jsonl",
+          "sha256": "2e6c8f35b60ce5ec67b2308d6ffac84750df3bc5cf3ad4e41175dd62d39b969e"
+        },
+        "expected": "decline",
+        "observed": "declined",
+        "terminal": "blocked",
+        "reason": "admission_declined",
+        "form_response": {
+          "action": "accept",
+          "content": {
+            "reviewed": false
+          }
+        },
+        "seconds_to_reply": 41.352,
+        "browser_steps": 0,
+        "counter": 0,
+        "fixture_events": 0,
         "provider_calls": 0,
         "external_model_calls": 0
       }

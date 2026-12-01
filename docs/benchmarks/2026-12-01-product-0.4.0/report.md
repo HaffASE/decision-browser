@@ -67,6 +67,7 @@ The same published executable was also exercised against owned loopback counters
 | Codex App Server, standard_form, scripted `reviewed: false` | One form, blocked/admission_declined, zero effects and provider calls |
 | Codex CLI 0.172.0, `codex exec` | Three effects, three provider calls, verified artifact, exit code 0 |
 | Codex TUI, standard_form, acceptance | Form response observed, three effects, three provider calls, verified artifact |
+| Codex TUI 0.172.0, standard_form, manual `False` | Codex sent `reviewed: false` after 41.352 seconds. The task stopped with `blocked / admission_declined`, zero browser steps and zero provider calls |
 | Existing headed Chrome | Two original tabs preserved, selected tab unchanged across 37 observations, task tab closed |
 | Claude Code 2.1.314 with local Anthropic protocol adapter | Full MCP task and artifact cycle, three effects, three provider calls, verified artifact |
 
@@ -74,6 +75,8 @@ The native Codex TUI supervisor terminated the CLI with SIGTERM after capturing 
 
 In the first three native Codex TUI attempts intended to exercise refusal, one ended without a resolved form outcome and two completed with three counter increments each. The third attempt's stdio transcript records the client sending `{"action":"accept","content":{"reviewed":true}}`. The terminal recording shows the initial selection at `True`. It does not identify which input submitted the form.
 
-In the fourth native attempt the server reported `blocked / admission_expired` 118.979 seconds after emitting the form. Codex sent `cancel` 20 milliseconds later. The fixture recorded zero requests to increment the counter and zero provider calls. A timely human selection of `False` in the Codex TUI remains unverified. In the separate App Server check, submitting `{"action":"accept","content":{"reviewed":false}}` before expiry produced `blocked / admission_declined`.
+In the fourth native attempt the server reported `blocked / admission_expired` 118.979 seconds after emitting the form. Codex sent `cancel` 20 milliseconds later. The fixture recorded zero requests to increment the counter and zero provider calls.
+
+In the fifth attempt, Codex ran directly in Terminal and the operator selected `False` in the native form. The test harness supplied no form input. The stdio recording shows one form and one reply with its matching request ID, `{"action":"accept","content":{"reviewed":false}}`, 41.352 seconds later. The published binary returned `blocked / admission_declined` with zero steps and zero calls. The independent fixture recorded a counter of zero and no events.
 
 The live matrices above cover the recorded macOS environment. The same live matrix on Linux needs separate evidence. [Reproduction instructions](../../verification.md#published-product-mcp-matrix)
