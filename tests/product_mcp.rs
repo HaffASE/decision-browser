@@ -306,16 +306,25 @@ fn stable_terminal(client: &mut Client, terminal: &str, reason: &str) {
 }
 #[test]
 fn form_decline_and_cancel_survive_worker_finalization() {
-    for (action, terminal, reason) in [
-        ("decline", "blocked", "admission_declined"),
-        ("cancel", "cancelled", "cancelled"),
+    for (response, terminal, reason) in [
+        (json!({"action":"decline"}), "blocked", "admission_declined"),
+        (
+            json!({"action":"accept","content":{"reviewed":false}}),
+            "blocked",
+            "admission_declined",
+        ),
+        (json!({"action":"cancel"}), "cancelled", "cancelled"),
     ] {
         let mut client = Client::start();
         let scope = pending_task(&mut client, 5.0);
         present(&mut client, &scope);
         let form = client.receive();
         assert_eq!(form["method"], "elicitation/create");
-        client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":action}}));
+        assert_eq!(
+            form["params"]["requestedSchema"]["properties"]["reviewed"]["title"],
+            "Allow this browser action scope?"
+        );
+        client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":response}));
         assert_eq!(client.receive()["id"], 3);
         stable_terminal(&mut client, terminal, reason);
     }

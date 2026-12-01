@@ -534,19 +534,18 @@ impl Server {
         }
         let form_id = json!(new_id("form"));
         pending.presentation = Some((id.clone(), form_id.clone()));
-        let message = if pending.scope["kind"] == "alpha" && pending.scope["mode"] == "isolated" {
-            format!(
-                "Allow ordinary browser actions at this exact origin for this task and its displayed limits. Accept this form before its displayed deadline. Page handlers may cause effects such as autosave. Actions with unresolved effects require separate review. {}",
-                pending.scope
-            )
+        let description = if pending.scope["kind"] == "alpha" && pending.scope["mode"] == "isolated"
+        {
+            "This scope covers ordinary browser actions at this exact origin within the displayed limits. Page handlers may cause effects such as autosave. Actions with unresolved effects require separate review."
         } else {
-            format!(
-                "Review this browser action scope before allowing it. {}",
-                pending.scope
-            )
+            "Review the browser action scope below."
         };
+        let message = format!(
+            "True allows this scope. False stops the task. Submit your choice before the displayed deadline. {description} {}",
+            pending.scope
+        );
         Some(
-            json!({"jsonrpc":"2.0","id":form_id,"method":"elicitation/create","params":{"mode":"form","message":message,"requestedSchema":{"type":"object","properties":{"reviewed":{"type":"boolean","title":"I reviewed the displayed action scope"}},"required":["reviewed"],"additionalProperties":false}}}),
+            json!({"jsonrpc":"2.0","id":form_id,"method":"elicitation/create","params":{"mode":"form","message":message,"requestedSchema":{"type":"object","properties":{"reviewed":{"type":"boolean","title":"Allow this browser action scope?"}},"required":["reviewed"],"additionalProperties":false}}}),
         )
     }
     fn form_response(&mut self, message: &Value) -> Option<Value> {
