@@ -140,6 +140,42 @@ fn reads_report_prerequisites_and_unknown_runs_without_starting_work() {
     assert_eq!(recovery["result"]["isError"], true);
 }
 #[test]
+fn capabilities_match_published_native_form_evidence() {
+    let mut client = Client::start();
+    let caps = client.tool("capabilities", json!({}));
+    let fact = &caps["result"]["structuredContent"]["published_form_evidence"][0];
+    let report_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(fact["report_path"].as_str().unwrap());
+    assert!(report_path.is_file());
+    let results: Value =
+        serde_json::from_slice(&std::fs::read(report_path.with_file_name("results.json")).unwrap())
+            .unwrap();
+    assert_eq!(fact["release_version"], results["release_version"]);
+    assert_eq!(fact["platform"], results["environment"]["platform"]);
+    assert_eq!(fact["architecture"], results["environment"]["architecture"]);
+    assert_eq!(fact["binary_sha256"], results["product"]["binary_sha256"]);
+    assert_eq!(fact["browser_mode"], "isolated");
+    assert_eq!(fact["admission_mode"], "standard_form");
+    let client_version = format!(
+        "{} {}",
+        fact["client"].as_str().unwrap(),
+        fact["client_version"].as_str().unwrap()
+    );
+    assert_eq!(fact["manual_reviewed_values"], json!([true, false]));
+    for action in ["accept", "decline"] {
+        let observed = results["client_acceptance"]["native_codex"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["expected_form_action"] == action)
+            .unwrap();
+        assert_eq!(observed["client"], client_version);
+        assert_eq!(observed["binary_sha256"], fact["binary_sha256"]);
+        assert_eq!(observed["status"], "PASS");
+        assert_eq!(observed["native_form_response_observed"], true);
+    }
+}
+#[test]
 fn task_scope_existing_chrome_requires_a_valid_explicit_selection() {
     let selected = std::env::temp_dir().join(format!(
         "decision-browser-devtools-test-{}-{}",
@@ -562,6 +598,14 @@ fn wait_extract(client: &mut Client, started: Value) -> Value {
         let result = &snapshot["result"];
         if !matches!(result["terminal"].as_str(), Some("queued" | "running")) {
             assert_eq!(result["usage"]["calls"], 0, "{result}");
+            assert!(
+                result["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| { !item.as_str().unwrap().starts_with("model:") }),
+                "{result}"
+            );
             assert_eq!(result["usage"]["steps"], 0, "{result}");
             return result.clone();
         }

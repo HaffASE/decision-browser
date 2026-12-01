@@ -140,10 +140,36 @@ struct Run {
     max_stored: usize,
     extraction: bool,
     admission_denial: Option<&'static str>,
+    denied_proposal_evidence: Option<String>,
     admitted_origin: Option<String>,
     admitted_operations: Vec<String>,
 }
 impl Run {
+    fn reject_task_scope(&mut self, operation: Option<&str>, cause: &'static str) {
+        // Only protocol vocabulary belongs in retained evidence. A proposal may
+        // also contain the page label, target, URLs and provided field values.
+        let operation = operation
+            .filter(|op| {
+                matches!(
+                    *op,
+                    "navigate"
+                        | "click"
+                        | "fill"
+                        | "select"
+                        | "enter"
+                        | "submit"
+                        | "scroll"
+                        | "wait"
+                        | "read"
+                )
+            })
+            .unwrap_or("unknown");
+        self.denied_proposal_evidence = Some(format!(
+            "task_scope_denied operation={operation} cause={cause}"
+        ));
+        self.gate.answer(Err("task_scope_expansion_required"));
+    }
+
     fn snapshot(&self) -> Value {
         body(
             json!({"result":self.result,"pending_proposal":self.pending.as_ref().map(|pending|&pending.scope)}),
@@ -275,6 +301,18 @@ impl Server {
         };
         let mut facts = json!({"modes":modes,"ops":["scroll","wait","navigate","click","fill","select","enter","submit"],"classes":["fixture_mapped","observe_driver","ordinary_admitted","ordinary_task_scoped","ordinary_beta_admitted","consequential","unresolved","owned_loopback_document"],"artifact_read":{"format":"decision-browser-artifact-range-v1","max_chunk_bytes":RANGE,"default_channel":"legacy","channels":["legacy","structured","resource"]},"deferred_consequences":true,"native_human":"NOT_RUN","live_ac10":"NOT_RUN","both_modes":"NOT_RUN","production_ready":false,"admission_mode":self.mode,"human_grant_channel":if self.mode=="standard_form"{json!("standard_mcp_form")}else{Value::Null},"form_candidate_unverified":self.mode=="standard_form"});
         facts["server_version"] = json!(env!("CARGO_PKG_VERSION"));
+        facts["published_form_evidence"] = json!([{
+            "release_version": "0.4.0",
+            "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+            "platform": "macos",
+            "architecture": "aarch64",
+            "client": "codex-cli",
+            "client_version": "0.172.0",
+            "admission_mode": "standard_form",
+            "browser_mode": "isolated",
+            "manual_reviewed_values": [true, false],
+            "report_path": "docs/benchmarks/2026-12-01-product-0.4.0/report.md"
+        }]);
         facts["extract"] = json!({
             "version":1,"modes":["main","text","links","tables"],
             "default_max_bytes":tool_contracts::EXTRACT_DEFAULT_MAX_BYTES,
@@ -410,6 +448,7 @@ impl Server {
             max_stored,
             extraction,
             admission_denial: None,
+            denied_proposal_evidence: None,
             admitted_origin: None,
             admitted_operations: Vec::new(),
         });
@@ -431,7 +470,7 @@ impl Server {
             let navigation = proposal["kind"] == "alpha";
             if navigation {
                 let Some(origin) = proposal["origin"].as_str() else {
-                    run.gate.answer(Err("task_scope_expansion_required"));
+                    run.reject_task_scope(Some("navigate"), "origin_not_admitted");
                     return;
                 };
                 if run
@@ -439,19 +478,25 @@ impl Server {
                     .as_deref()
                     .is_some_and(|admitted| admitted != origin)
                 {
-                    run.gate.answer(Err("task_scope_expansion_required"));
+                    run.reject_task_scope(Some("navigate"), "origin_not_admitted");
                     return;
                 }
                 run.admitted_origin = Some(origin.to_owned());
-            }
-            let ordinary = proposal["classification"] == "ordinary"
-                && run.admitted_origin.as_deref().is_some_and(|origin| {
+            } else {
+                let within_origin = run.admitted_origin.as_deref().is_some_and(|origin| {
                     proposal["document_origin"].as_str() == Some(origin)
                         && proposal["destination_origin"].as_str() == Some(origin)
                 });
-            if !(navigation || ordinary) {
-                run.gate.answer(Err("task_scope_expansion_required"));
-                return;
+                let cause = match (within_origin, proposal["classification"].as_str()) {
+                    (false, _) => Some("origin_not_admitted"),
+                    (true, Some("unresolved")) => Some("unresolved_effect"),
+                    (true, Some("ordinary")) => None,
+                    _ => Some("classification_not_admitted"),
+                };
+                if let Some(cause) = cause {
+                    run.reject_task_scope(proposal["operation"].as_str(), cause);
+                    return;
+                }
             }
             run.result["admission_class"] = json!("ordinary_task_scoped");
             run.result["terminal"] = json!("running");
@@ -626,7 +671,7 @@ impl Server {
             run.result["terminal"] = json!("running");
         }
     }
-    fn finished(&mut self, outcome: TaskOutcome) {
+    fn finished(&mut self, mut outcome: TaskOutcome) {
         let Some(run) = self.run.as_mut() else {
             return;
         };
@@ -649,6 +694,11 @@ impl Server {
         run.result["last_url"] = json!(outcome.last_url);
         run.result["usage"] = outcome.usage;
         run.result["timings"] = outcome.timings;
+        if let Some(evidence) = run.denied_proposal_evidence.take()
+            && outcome.evidence.len() < 32
+        {
+            outcome.evidence.push(evidence);
+        }
         run.result["evidence"] = json!(outcome.evidence);
         if let Some(reason) = run.admission_denial
             && run.result["terminal"] != "outcome_unknown"
@@ -881,6 +931,7 @@ mod tests {
             max_stored: 10485760,
             extraction: false,
             admission_denial: None,
+            denied_proposal_evidence: None,
             admitted_origin: None,
             admitted_operations: Vec::new(),
         });
@@ -940,9 +991,13 @@ mod tests {
         let mut server = server();
         retained(&mut server);
         server.mode = "task_scope".to_owned();
-        server.proposal(json!({"kind":"beta","operation":"click"}));
+        server.proposal(json!({"kind":"beta","operation":"private unrecognised operation"}));
         let run = server.run.as_ref().unwrap();
         assert!(run.pending.is_none());
+        assert_eq!(
+            run.denied_proposal_evidence.as_deref(),
+            Some("task_scope_denied operation=unknown cause=origin_not_admitted")
+        );
         assert_eq!(
             *run.gate.answer.lock().unwrap(),
             Some(Err("task_scope_expansion_required"))
@@ -1001,6 +1056,64 @@ mod tests {
                 Some(Err("task_scope_expansion_required"))
             );
         }
+    }
+    #[test]
+    fn task_scope_denial_retains_only_the_operation_and_cause() {
+        let mut server = server();
+        retained(&mut server);
+        server.mode = "task_scope".to_owned();
+        server.proposal(json!({"kind":"alpha","origin":"https://example.org"}));
+        server.proposal(ordinary_action("select"));
+        assert_eq!(
+            server
+                .run
+                .as_ref()
+                .unwrap()
+                .gate
+                .answer
+                .lock()
+                .unwrap()
+                .take(),
+            Some(Ok(()))
+        );
+        let mut proposal = ordinary_action("click");
+        proposal["classification"] = json!("unresolved");
+        proposal["description"] = json!("private label");
+        proposal["target"] = json!("private selector");
+        proposal["destination_url"] = json!("https://example.org/private-path");
+        server.proposal(proposal);
+        assert_eq!(
+            server
+                .run
+                .as_ref()
+                .unwrap()
+                .gate
+                .answer
+                .lock()
+                .unwrap()
+                .take(),
+            Some(Err("task_scope_expansion_required"))
+        );
+        server.finished(TaskOutcome {
+            terminal: "blocked".into(),
+            functional: "not_run".into(),
+            visual_diagnostic: "not_requested".into(),
+            reason: Some("task_scope_expansion_required".into()),
+            last_url: None,
+            usage: json!({"steps":1,"stored_bytes":0}),
+            timings: json!({}),
+            evidence: vec!["Existing observation".into()],
+            artifacts: vec![],
+        });
+        let result = &server.run.as_ref().unwrap().snapshot()["structuredContent"]["result"];
+        assert_eq!(result["reason"], "task_scope_expansion_required");
+        assert_eq!(
+            result["evidence"],
+            json!([
+                "Existing observation",
+                "task_scope_denied operation=click cause=unresolved_effect"
+            ])
+        );
     }
     fn accept_task(server: &mut Server, mode: &str) {
         server.form = true;
@@ -1645,6 +1758,7 @@ mod admission_finalization_tests {
             max_stored: 1024,
             extraction: false,
             admission_denial: Some("admission_declined"),
+            denied_proposal_evidence: None,
             admitted_origin: None,
             admitted_operations: Vec::new(),
         });

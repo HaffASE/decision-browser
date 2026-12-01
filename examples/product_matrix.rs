@@ -309,13 +309,15 @@ fn run_case(
 ) -> Value {
     let started = Instant::now();
     let mut report = json!({"type":"case","case":name,"provider":provider,
-        "confirmed":false,"error":null,"browser_cleanup":"unverified"});
+        "confirmed":false,"error":null,"browser_cleanup":"unverified","oracle":null,
+        "oracle_kind":if name == matrix_fixtures::PUBLIC_CASE { "public_url_check" } else { "fixture_server" }});
     let mut process = None;
-    let result = (|| -> Result<()> {
+    let mut fixture = None;
+    let mut result = (|| -> Result<()> {
         if digest(binary)? != expected_hash {
             return Err("binary digest changed".into());
         }
-        let fixture = matrix_fixtures::start(name)?;
+        let fixture = fixture.insert(matrix_fixtures::start(name)?);
         process = Some(Client::start(
             binary,
             provider,
@@ -399,8 +401,6 @@ fn run_case(
         }
         report["snapshot"] = snapshot.clone();
         report["artifacts"] = json!(read_artifacts(client, &snapshot["result"])?);
-        let oracle = fixture.verify()?;
-        report["oracle"] = json!(oracle);
         let terminal = &snapshot["result"];
         if terminal["terminal"] == "verified" && terminal["reason"].is_null() {
             report["browser_cleanup"] = json!("reported_complete_by_product");
@@ -408,7 +408,11 @@ fn run_case(
         report["confirmed"] = json!(
             terminal["terminal"] == "verified"
                 && terminal["functional"] == "verified"
-                && oracle
+                && report["artifacts"]
+                    .as_array()
+                    .is_some_and(|artifacts| !artifacts.is_empty())
+                && (name != matrix_fixtures::PUBLIC_CASE
+                    || terminal["last_url"] == matrix_fixtures::PUBLIC_DESTINATION_URL)
                 && terminal["usage"]["calls"]
                     .as_u64()
                     .is_some_and(|calls| calls > 0 && calls <= fixture.max_calls as u64)
@@ -427,8 +431,26 @@ fn run_case(
             report["confirmed"] = json!(false);
         }
     }
+    if let Some(fixture) = fixture.filter(|_| name != matrix_fixtures::PUBLIC_CASE) {
+        match fixture.oracle() {
+            Ok(observation) => {
+                report["oracle"] = observation["success"].clone();
+                if report["oracle"] != true {
+                    report["confirmed"] = json!(false);
+                }
+                report["fixture_observation"] = observation;
+            }
+            Err(error) => {
+                report["confirmed"] = json!(false);
+                if result.is_ok() {
+                    result = Err(error);
+                }
+            }
+        }
+    }
     report["elapsed_ms"] = json!(started.elapsed().as_millis());
     if let Err(error) = result {
+        report["confirmed"] = json!(false);
         report["error"] = json!(error.to_string());
     }
     report

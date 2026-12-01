@@ -34,6 +34,13 @@ foreign-origin or unsupported actions stop according to their classification.
 Opaque scripted controls with an unresolved effect require a standard form and
 stop under `task_scope`.
 
+When the task-scope admission gate rejects a proposal, the completed run's
+`evidence` includes its operation and a coarse cause, for example
+`task_scope_denied operation=click cause=unresolved_effect`. Other gate
+causes are `origin_not_admitted` and `classification_not_admitted`.
+The terminal reason remains `task_scope_expansion_required`. The diagnostic
+uses fixed protocol terms and omits the page text, target, URL and field values.
+
 `isolated` uses a fresh browser context. To enable `existing_chrome`, set
 `DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT` in the server environment to the
 absolute path of the selected Chrome session's `DevToolsActivePort` file. The

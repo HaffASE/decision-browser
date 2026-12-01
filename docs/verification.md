@@ -242,9 +242,14 @@ artifact lifecycle evidence.
 The `product_matrix` example applies the same 21 fixture goals and limits to
 an explicitly selected product executable through its six-tool stdio surface.
 It starts a fresh server per case, translates the corpus page checks into
-product checks and requires both a `verified` functional result and the
-independent fixture oracle. Each confirmed case must use at least one provider
-call and the server must exit cleanly. A corpus case can fail under the
+product checks and requires a `verified` functional result with a checked
+artifact. For the 20 local cases it also checks the fixture server's recorded
+state. Each local JSONL row includes that observation even if the product
+stops early. The public Google case checks the exact destination URL reported
+by the browser. Its row has `oracle_kind: public_url_check` and `oracle: null`
+because the harness cannot observe Google's server independently. Each
+confirmed case must use at least one provider call and the server must exit
+cleanly. A corpus case can fail under the
 product's admission or origin rules even when the standalone matrix passes.
 
 Build the harness and supply the SHA-256 of the executable extracted from the

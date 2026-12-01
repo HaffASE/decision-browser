@@ -2989,6 +2989,39 @@ mod tests {
         let cleanup = chrome.finish();
         result.and(cleanup)
     }
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn product_fetch_settles_when_the_page_only_reads_response_headers() -> BrowserResult<()> {
+        for case in ["styled_filter", "profile_form"] {
+            let fixture = crate::matrix_fixtures::start(case)?;
+            run_task_scenario(&fixture.url, Duration::from_secs(15), &|| Ok(()), |page| {
+                let actions: &[_] = match case {
+                    "styled_filter" => &[("click", "닥터자르트", None)],
+                    _ => &[
+                        ("fill", "Full name", Some("Ada Lovelace")),
+                        ("fill", "Email", Some("ada@example.com")),
+                        ("select", "Delivery", Some("Express")),
+                        ("submit", "Confirm profile", None),
+                    ],
+                };
+                for (operation, label, value) in actions {
+                    let id = offered_control(&page.snapshot()?, label)?
+                        .ok_or_else(|| failure(format!("missing {case} control: {label}")))?;
+                    page.act(operation, &id, *value)?;
+                }
+                let expected = &fixture.checks[0]["value"];
+                let checks = [
+                    json!({"kind":"text","target":"#status","expected":expected}),
+                    json!({"kind":"route","expected":fixture.url}),
+                ];
+                assert!(page.read_public_checks(&checks)?);
+                assert!(fixture.verify()?);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     struct AcceptLocalCounter;
     impl crate::task_runner::RunControl for AcceptLocalCounter {
         fn cancelled(&self) -> bool {

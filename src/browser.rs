@@ -299,8 +299,76 @@ struct Cdp {
     origin_filter: Option<(String, String)>,
     filter_commands: std::collections::HashSet<u64>,
     document_responses: std::collections::HashMap<u64, Value>,
-    pending_network: std::collections::HashSet<String>,
+    pending_network: std::collections::HashMap<String, PendingNetwork>,
     extraction: Option<ExtractionDocument>,
+}
+
+enum PendingNetwork {
+    Loading,
+    FetchHeaders(String),
+    BodyBytes(u64),
+}
+
+impl PendingNetwork {
+    fn observes_completion(&mut self, method: &str, params: &Value) -> bool {
+        match method {
+            "Network.loadingFinished" | "Network.loadingFailed" => return true,
+            "Network.requestWillBeSent" if params["redirectResponse"].is_object() => {
+                *self = Self::Loading;
+            }
+            "Network.responseReceived" => {
+                let length = match self {
+                    Self::FetchHeaders(url)
+                        if params["response"]["url"].as_str() == Some(url.as_str())
+                            && matches!(params["type"].as_str(), Some("Fetch" | "XHR"))
+                            && params["response"]["protocol"] == "http/1.1"
+                            && params["response"]["status"].as_u64() == Some(200) =>
+                    {
+                        Self::unencoded_body_length(&params["response"]["headers"])
+                    }
+                    _ => None,
+                };
+                *self = length.map_or(Self::Loading, Self::BodyBytes);
+            }
+            "Network.dataReceived" => {
+                if let Self::BodyBytes(remaining) = self {
+                    match params["dataLength"]
+                        .as_u64()
+                        .and_then(|size| remaining.checked_sub(size))
+                    {
+                        Some(0) => return true,
+                        Some(left) => *remaining = left,
+                        None => *self = Self::Loading,
+                    }
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    // A page can consume fetch headers without reading the body. Chrome then
+    // reports its delivered bytes but may withhold loadingFinished. Count those
+    // bytes only for an HTTP/1.1 response framed by an unambiguous length.
+    fn unencoded_body_length(headers: &Value) -> Option<u64> {
+        let mut length = None;
+        for (name, value) in headers.as_object()? {
+            if ["transfer-encoding", "content-encoding", "content-range"]
+                .iter()
+                .any(|excluded| name.eq_ignore_ascii_case(excluded))
+            {
+                return None;
+            }
+            if name.eq_ignore_ascii_case("content-length") {
+                let value = value.as_str()?;
+                if length.is_some() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                length = Some(value.parse().ok()?);
+            }
+        }
+        length.filter(|size| *size > 0)
+    }
 }
 
 struct ExtractionDocument {
@@ -371,7 +439,7 @@ impl Cdp {
             origin_filter: None,
             filter_commands: std::collections::HashSet::new(),
             document_responses: std::collections::HashMap::new(),
-            pending_network: std::collections::HashSet::new(),
+            pending_network: std::collections::HashMap::new(),
             extraction: None,
         })
     }
@@ -592,7 +660,20 @@ impl Cdp {
             && wait_for_completion
             && let Some(id) = event["params"]["networkId"].as_str()
         {
-            self.pending_network.insert(id.to_owned());
+            self.pending_network
+                .entry(id.to_owned())
+                .or_insert_with(|| {
+                    if !document_response
+                        && matches!(
+                            event["params"]["resourceType"].as_str(),
+                            Some("Fetch" | "XHR")
+                        )
+                    {
+                        PendingNetwork::FetchHeaders(url.to_owned())
+                    } else {
+                        PendingNetwork::Loading
+                    }
+                });
         }
         self.next_id += 1;
         let id = self.next_id;
@@ -739,16 +820,15 @@ impl Cdp {
             self.handle_paused_request(event, limits)?;
             return Ok(true);
         }
-        if matches!(
-            event["method"].as_str(),
-            Some("Network.loadingFinished" | "Network.loadingFailed")
-        ) {
-            if self
-                .origin_filter
-                .as_ref()
-                .is_some_and(|(session, _)| event["sessionId"] == *session)
-                && let Some(id) = event["params"]["requestId"].as_str()
-            {
+        if self
+            .origin_filter
+            .as_ref()
+            .is_some_and(|(session, _)| event["sessionId"] == *session)
+            && let Some(method) = event["method"].as_str()
+            && let Some(id) = event["params"]["requestId"].as_str()
+            && let Some(pending) = self.pending_network.get_mut(id)
+        {
+            if pending.observes_completion(method, &event["params"]) {
                 self.pending_network.remove(id);
             }
             return Ok(true);
@@ -836,7 +916,7 @@ impl Cdp {
                 let event: Value = serde_json::from_str(&text)?;
                 let completing = event["params"]["requestId"]
                     .as_str()
-                    .is_some_and(|id| self.pending_network.contains(id));
+                    .is_some_and(|id| self.pending_network.contains_key(id));
                 let pausing_effect = event["method"] == "Fetch.requestPaused"
                     && (event["params"]["resourceType"] == "Document"
                         || !matches!(
@@ -1611,6 +1691,68 @@ mod cdp_probe_tests {
     }
 
     #[test]
+    fn unread_fetch_requires_a_complete_identity_body() {
+        let url = "https://example.test/event";
+        let headers = |fields| json!({"type":"Fetch","response":{"url":url,"status":200,"protocol":"http/1.1","headers":fields}});
+        let data = |bytes| json!({"dataLength":bytes});
+        let mut pending = PendingNetwork::FetchHeaders(url.to_owned());
+        assert!(!pending.observes_completion(
+            "Network.responseReceived",
+            &headers(json!({"content-length":"11"}))
+        ));
+        assert!(!pending.observes_completion("Network.dataReceived", &data(9)));
+        assert!(pending.observes_completion("Network.dataReceived", &data(2)));
+
+        for protocol in [None, Some("http/1.0"), Some("h2"), Some("h3")] {
+            let mut response = headers(json!({"Content-Length":"11"}));
+            let fields = response["response"].as_object_mut().unwrap();
+            if let Some(protocol) = protocol {
+                fields.insert("protocol".to_owned(), json!(protocol));
+            } else {
+                fields.remove("protocol");
+            }
+            let mut pending = PendingNetwork::FetchHeaders(url.to_owned());
+            assert!(!pending.observes_completion("Network.responseReceived", &response));
+            assert!(!pending.observes_completion("Network.dataReceived", &data(11)));
+            assert!(pending.observes_completion("Network.loadingFinished", &json!({})));
+        }
+
+        for fields in [
+            json!({}),
+            json!({"Content-Length":"0"}),
+            json!({"Content-Length":"-1"}),
+            json!({"content-length":"11,11"}),
+            json!({"content-length":"11","Content-Length":"11"}),
+            json!({"Content-Length":"11","CONTENT-ENCODING":"gzip"}),
+            json!({"Content-Length":"11","Transfer-Encoding":"chunked"}),
+            json!({"Content-Length":"11","Content-Range":"bytes 0-10/200"}),
+        ] {
+            let mut pending = PendingNetwork::FetchHeaders(url.to_owned());
+            assert!(!pending.observes_completion("Network.responseReceived", &headers(fields)));
+            assert!(!pending.observes_completion("Network.dataReceived", &data(11)));
+            assert!(pending.observes_completion("Network.loadingFinished", &json!({})));
+        }
+        let mut pending = PendingNetwork::FetchHeaders(url.to_owned());
+        pending.observes_completion(
+            "Network.responseReceived",
+            &headers(json!({"Content-Length":"11"})),
+        );
+        assert!(!pending.observes_completion("Network.dataReceived", &data(12)));
+        assert!(!pending.observes_completion("Network.dataReceived", &data(11)));
+
+        let mut redirected = PendingNetwork::FetchHeaders(url.to_owned());
+        redirected.observes_completion(
+            "Network.requestWillBeSent",
+            &json!({"redirectResponse":{"status":302}}),
+        );
+        redirected.observes_completion(
+            "Network.responseReceived",
+            &headers(json!({"Content-Length":"11"})),
+        );
+        assert!(!redirected.observes_completion("Network.dataReceived", &data(11)));
+    }
+
+    #[test]
     fn guarded_network_settlement_cancels_with_an_incomplete_effect() -> BrowserResult<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
@@ -1627,7 +1769,19 @@ mod cdp_probe_tests {
         });
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
         cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
-        cdp.pending_network.insert("incomplete-post".to_owned());
+        cdp.pending_network
+            .insert("incomplete-post".to_owned(), PendingNetwork::BodyBytes(2));
+        for (session, request, bytes) in [
+            ("other", "incomplete-post", 2),
+            ("owned", "other-request", 2),
+            ("owned", "incomplete-post", 1),
+        ] {
+            cdp.process_network_event(&json!({"method":"Network.dataReceived","sessionId":session,"params":{"requestId":request,"dataLength":bytes}}), None)?;
+        }
+        assert!(matches!(
+            cdp.pending_network["incomplete-post"],
+            PendingNetwork::BodyBytes(1)
+        ));
         let started = Instant::now();
         let error = cdp
             .settle_network_guarded(&|| {
@@ -1641,7 +1795,7 @@ mod cdp_probe_tests {
         release.send(())?;
         assert_eq!(error.to_string(), "cancelled");
         assert!(started.elapsed() < Duration::from_millis(100));
-        assert!(cdp.pending_network.contains("incomplete-post"));
+        assert!(cdp.pending_network.contains_key("incomplete-post"));
         peer.join().expect("test WebSocket peer panicked")
     }
 

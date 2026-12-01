@@ -468,12 +468,15 @@ mod tests {
             &root["properties"]["server_version"],
             root
         ));
-        assert!(
-            !root["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("server_version"))
-        );
+        for addition in ["server_version", "published_form_evidence"] {
+            assert!(root["properties"].get(addition).is_some());
+            assert!(
+                !root["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(addition))
+            );
+        }
         let schema = &root["properties"]["extract"];
         let capability = json!({
             "version":1,"modes":["main","text","links","tables"],

@@ -1,7 +1,8 @@
 # MCP compatibility
 
-The retention and `server_version` changes below are in the development
-build. Published 0.4.0 retains one run and its artifacts until expiry.
+The retention changes and the `server_version` and `published_form_evidence`
+fields below are in the development build. Published 0.4.0 retains one run
+and its artifacts until expiry.
 
 Decision Browser implements JSON-RPC stdio MCP in Rust. The server advertises
 protocol version `2025-11-25` and six tools. Its checked-in discovery schemas
@@ -10,6 +11,21 @@ preserve the public input and output fields.
 `capabilities.server_version` identifies the responding process build and
 matches `initialize.serverInfo.version`. It can differ from the newly installed
 binary until the client restarts its MCP connection. Older servers may omit it.
+
+`capabilities.published_form_evidence` lists manual form checks for specific
+published binaries. Each record identifies the release and executable SHA-256,
+platform, architecture, client version, admission and browser modes, observed
+`reviewed` values and repository-relative report path. On macOS arm64, Codex
+CLI 0.172.0 completed a task after a manual `true` and stopped it with
+`admission_declined` after a manual `false` on the published 0.4.0 executable.
+[Qualification report](benchmarks/2026-12-01-product-0.4.0/report.md#supplementary-client-checks)
+
+For the current connection, `capabilities` performs prerequisite checks.
+Its legacy `native_human: NOT_RUN` marker and `form_candidate_unverified`
+flag report the absence of a native-form test by this diagnostic.
+Use the identity fields in each published record to determine which setup
+it covers. A development executable can share the published version string
+while having different bytes.
 
 Arguments use strict JSON types and reject unknown fields. A JSON-encoded object
 inside a string fails validation. An omitted or JSON-null `get_task.run_id`

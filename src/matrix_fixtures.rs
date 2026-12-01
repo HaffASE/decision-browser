@@ -183,24 +183,28 @@ impl Fixture {
             .state
             .lock()
             .map_err(|_| "fixture state lock poisoned")?;
+        Ok(self.matches_expected(&state))
+    }
+
+    fn matches_expected(&self, state: &State) -> bool {
         let name = self.spec["name"].as_str().unwrap();
         if self.spec["kind"] == "public" {
-            return Ok(true);
+            return true;
         }
         if self.spec["kind"] == "baseline" {
-            return Ok(match name {
+            return match name {
                 "click" => state.activated >= 1,
                 "counter" => state.count == 3,
                 "search" => state.query == "orbital mechanics",
                 "select" => state.order == "newest",
                 "navigate" => state.details_visits >= 1,
                 _ => false,
-            });
+            };
         }
         let expected = self.spec["expected_events"].as_array().unwrap();
         if name == "hotel" {
             if state.events.len() != expected.len() || state.events.last() != expected.last() {
-                return Ok(false);
+                return false;
             }
             let mut observed = state.events[..state.events.len() - 1]
                 .iter()
@@ -212,19 +216,18 @@ impl Fixture {
                 .collect::<Vec<_>>();
             observed.sort();
             wanted.sort();
-            return Ok(observed == wanted);
+            return observed == wanted;
         }
-        Ok(state.events == *expected)
+        state.events == *expected
     }
 
     pub fn oracle(&self) -> Result<Value> {
-        let success = self.verify()?;
         let state = self
             .state
             .lock()
             .map_err(|_| "fixture state lock poisoned")?;
         Ok(
-            json!({"success":success,"observed":state.events,"expected":self.spec["expected_events"],
+            json!({"success":self.matches_expected(&state),"observed":state.events,"expected":self.spec["expected_events"],
             "counter":state.count,"details_visits":state.details_visits}),
         )
     }

@@ -1419,7 +1419,7 @@
   },
   {
     "name": "capabilities",
-    "description": "Inspect local prerequisites and supported operations before starting a task.\n\nTakes no arguments. server_version identifies the responding process build.\nReturns browser modes, operations, admission classes/mode,\nartifact chunk limits/channels and selected-provider configuration status.\nprovider_ready and PREREQUISITES_PRESENT describe configuration only: no API,\nbrowser, entitlement or human approval is tested. production_ready remains\nfalse and live/native evidence remains NOT_RUN. A configured provider does\nnot guarantee successful execution; resolve BLOCKED prerequisites before use.\nNo credentials are returned and this call does not grant admission.\n\nextract advertises deterministic single-page extraction independently of\nmodel-provider readiness. It lists the artifact version, modes and byte limits.\n",
+    "description": "Inspect local prerequisites and supported operations before starting a task.\n\nTakes no arguments. server_version identifies the responding process build.\nReturns browser modes, operations, admission classes/mode,\nartifact chunk limits/channels and selected-provider configuration status.\nprovider_ready and PREREQUISITES_PRESENT describe configuration only: no API,\nbrowser, entitlement or human approval is tested. The legacy live/native\nmarkers stay NOT_RUN for this diagnostic and production_ready stays false.\npublished_form_evidence lists manual checks by release executable SHA-256,\nclient version, platform and mode. Resolve BLOCKED prerequisites before use.\nNo credentials are returned and this call does not grant admission.\n\nextract advertises deterministic single-page extraction independently of\nmodel-provider readiness. It lists the artifact version, modes and byte limits.\n",
     "inputSchema": {
       "properties": {},
       "type": "object",
@@ -1459,7 +1459,8 @@
         "native_human": {
           "const": "NOT_RUN",
           "title": "Native Human",
-          "type": "string"
+          "type": "string",
+          "description": "Legacy marker for the current diagnostic. Consult published_form_evidence for manually observed behavior on tested releases."
         },
         "live_ac10": {
           "const": "NOT_RUN",
@@ -1537,7 +1538,8 @@
         },
         "form_candidate_unverified": {
           "title": "Form Candidate Unverified",
-          "type": "boolean"
+          "type": "boolean",
+          "description": "True in standard_form mode because this diagnostic does not test an interactive form on the current connection."
         },
         "extract": {
           "$ref": "#/$defs/ExtractionCapabilities"
@@ -1546,6 +1548,13 @@
           "type": "string",
           "description": "Version of the responding Decision Browser process, matching MCP initialize serverInfo.version. Older servers may omit this field.",
           "title": "Server Version"
+        },
+        "published_form_evidence": {
+          "type": "array",
+          "description": "Documented manual MCP form checks on published executables. Each record applies to its named binary, client and environment. Older servers may omit this field.",
+          "items": {
+            "$ref": "#/$defs/PublishedFormEvidence"
+          }
         }
       },
       "required": [
@@ -1641,6 +1650,73 @@
           ],
           "title": "ExtractionCapabilities",
           "type": "object"
+        },
+        "PublishedFormEvidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "release_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "binary_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "platform": {
+              "type": "string",
+              "minLength": 1
+            },
+            "architecture": {
+              "type": "string",
+              "minLength": 1
+            },
+            "client": {
+              "type": "string",
+              "minLength": 1
+            },
+            "client_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "admission_mode": {
+              "type": "string",
+              "const": "standard_form"
+            },
+            "browser_mode": {
+              "type": "string",
+              "enum": [
+                "isolated",
+                "existing_chrome"
+              ]
+            },
+            "report_path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "manual_reviewed_values": {
+              "type": "array",
+              "items": {
+                "type": "boolean"
+              },
+              "minItems": 1,
+              "maxItems": 2,
+              "uniqueItems": true,
+              "description": "Values of the reviewed field exercised manually in the native client."
+            }
+          },
+          "required": [
+            "release_version",
+            "binary_sha256",
+            "platform",
+            "architecture",
+            "client",
+            "client_version",
+            "admission_mode",
+            "browser_mode",
+            "report_path",
+            "manual_reviewed_values"
+          ]
         }
       },
       "description": "Local prerequisites and supported operations; no live or production certification.",

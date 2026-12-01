@@ -95,6 +95,53 @@ fn private_text(value: &Value, blocked: &[String]) -> BrowserResult<()> {
     }
 }
 
+#[derive(Default)]
+struct PageHistory {
+    pages: Vec<(String, String)>,
+}
+
+impl PageHistory {
+    fn decision_state(
+        &mut self,
+        snapshot: &Value,
+        actions: &[String],
+        blocked: &[String],
+        fits: impl Fn(&Value) -> BrowserResult<bool>,
+    ) -> BrowserResult<Value> {
+        let url = snapshot["url"].as_str().ok_or("observation_failed")?;
+        let text = snapshot["text"].as_str().ok_or("observation_failed")?;
+        private_text(&snapshot["text"], blocked)?;
+        let mut state = json!({
+            "page": {"url": url, "text": text},
+            "recent_actions": actions.iter().rev().take(8).collect::<Vec<_>>(),
+        });
+        let excerpt = &text[..text.floor_char_boundary(800)];
+        // Revisiting a page replaces its old observation; repeated visible text adds no context.
+        self.pages
+            .retain(|(page, old)| page != url && old != excerpt);
+        for count in (1..=self.pages.len()).rev() {
+            state["earlier_page_observations"] = json!(
+                self.pages[..count]
+                    .iter()
+                    .map(|(_, text)| text)
+                    .collect::<Vec<_>>()
+            );
+            if fits(&state)? {
+                break;
+            }
+            state
+                .as_object_mut()
+                .unwrap()
+                .remove("earlier_page_observations");
+        }
+        if !excerpt.trim().is_empty() {
+            self.pages.insert(0, (url.to_owned(), excerpt.to_owned()));
+            self.pages.truncate(4);
+        }
+        Ok(state)
+    }
+}
+
 fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserResult<Vec<Action>> {
     let mut actions = Vec::new();
     let choices = snapshot["choices"].as_array().ok_or("observation_failed")?;
@@ -587,6 +634,7 @@ pub(crate) fn execute_with_existing_tab(
                         .push("browser:background_focus_emulation_unavailable".to_owned());
                 }
                 let mut history = Vec::<String>::new();
+                let mut page_history = PageHistory::default();
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
                 let mut control_offset = 0usize;
@@ -697,14 +745,25 @@ pub(crate) fn execute_with_existing_tab(
                         .map(|a| a.description.clone())
                         .collect::<Vec<_>>();
                     private_text(&json!(labels), &blocked)?;
-                    let state = json!({"page":{"url":snapshot["url"],"text":snapshot["text"]},"recent_actions":history.iter().rev().take(8).collect::<Vec<_>>()});
                     let mut selected = if let Some(session) = &session {
+                        let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
+                        let calls_left = (budget.max_calls - budget.calls) as usize;
+                        // Optional context shares the remaining budget with later decisions.
+                        let state = page_history.decision_state(
+                            &snapshot,
+                            &history,
+                            &blocked,
+                            |state| {
+                                Ok(session.decision_request_bytes(goal, state, &labels)?.len()
+                                    <= remaining_input / calls_left)
+                            },
+                        )?;
                         budget.calls += 1;
                         let answer = session.decide_with_timeout(
                             goal,
                             &state,
                             &labels,
-                            budget.max_input.saturating_sub(budget.input_bytes),
+                            remaining_input,
                             budget.max_output.saturating_sub(budget.output_bytes),
                             budget.deadline.saturating_duration_since(Instant::now()),
                         );
@@ -735,6 +794,11 @@ pub(crate) fn execute_with_existing_tab(
                         continue;
                     }
                     if matches!(selected.operation.as_str(), "done" | "unable") {
+                        if session.is_some() && !requested.is_empty() {
+                            outcome
+                                .evidence
+                                .push(format!("model:{}", selected.operation));
+                        }
                         finish(
                             &mut outcome,
                             !requested.is_empty(),
@@ -1025,6 +1089,78 @@ mod tests {
         assert!(private_text(&json!({"a\"b":"value"}), &blocked).is_err());
         assert!(private_text(&json!(["ordinary"]), &blocked).is_ok());
     }
+
+    #[test]
+    fn decision_retains_prior_page_facts_and_replaces_revisited_pages() {
+        let mut history = PageHistory::default();
+        let mut visit = |path: &str, text: &str| {
+            let page = json!({"url":format!("https://example.test/{path}"),"text":text});
+            history
+                .decision_state(&page, &[], &[], |_| Ok(true))
+                .unwrap()
+        };
+        assert!(
+            visit("train", "Express departs from platform 4")
+                .get("earlier_page_observations")
+                .is_none()
+        );
+        let select = visit("platform", "Choose a platform");
+        assert_eq!(select["page"]["text"], "Choose a platform");
+        assert_eq!(
+            select["earlier_page_observations"],
+            json!(["Express departs from platform 4"])
+        );
+        visit("train", "Express departs from platform 7");
+        let select = visit("platform", "Choose a platform");
+        assert_eq!(
+            select["earlier_page_observations"],
+            json!(["Express departs from platform 7"])
+        );
+        assert!(
+            visit("copy", "Express departs from platform 7")["earlier_page_observations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|text| text != "Express departs from platform 7")
+        );
+    }
+
+    #[test]
+    fn optional_context_excludes_blocked_text_and_fits_only_available_space() {
+        let mut history = PageHistory::default();
+        let blocked = vec!["private-token".to_owned()];
+        let secret =
+            json!({"url":"https://example.test/secret","text":"x".repeat(900)+"private-token"});
+        assert_eq!(
+            history
+                .decision_state(&secret, &[], &blocked, |_| Ok(true))
+                .unwrap_err()
+                .to_string(),
+            "privacy_blocked"
+        );
+        for i in 0..6 {
+            let page = json!({"url":format!("https://example.test/{i}"),"text":format!("{i}{}", "船".repeat(400))});
+            history
+                .decision_state(&page, &[], &blocked, |_| Ok(true))
+                .unwrap();
+        }
+        let current = json!({"url":"https://example.test/select","text":"Choose a platform"});
+        let state = history
+            .decision_state(&current, &[], &blocked, |candidate| {
+                let excerpts = candidate["earlier_page_observations"].as_array().unwrap();
+                assert!(excerpts.len() <= 4);
+                assert!(excerpts.iter().all(|x| x.as_str().unwrap().len() <= 800));
+                Ok(excerpts.len() <= 1)
+            })
+            .unwrap();
+        let excerpts = state["earlier_page_observations"].as_array().unwrap();
+        assert_eq!(excerpts.len(), 1);
+        assert!(excerpts[0].as_str().unwrap().starts_with('5'));
+        let minimal = history
+            .decision_state(&current, &[], &blocked, |_| Ok(false))
+            .unwrap();
+        assert_eq!(minimal, json!({"page":current,"recent_actions":[]}));
+    }
     #[test]
     fn finishing_without_checks_never_claims_verified() {
         let c = Control {
@@ -1189,6 +1325,26 @@ mod tests {
             if target == "e2" {
                 assert!(offered.description.ends_with("checked mixed"));
             }
+        }
+    }
+
+    #[test]
+    fn native_sort_selection_and_scripted_apply_button_have_distinct_effects() {
+        let snapshot = json!({"url":"https://example.org/select/","choices":[
+            {"id":"e1","operation":"select","label":"Sort order","tag":"SELECT","current":"oldest",
+                "options":[{"value":"oldest","label":"Oldest first"},{"value":"newest","label":"Newest first"}],"effect":{}},
+            {"id":"e2","operation":"click","label":"Apply order","tag":"BUTTON","inputType":"button","effect":{}}
+        ]});
+        let offered = actions(&snapshot, &json!({}), false).unwrap();
+        for (target, expected) in [("e1", "ordinary"), ("e2", "unresolved")] {
+            let action = offered
+                .iter()
+                .find(|action| action.target == target)
+                .unwrap();
+            assert_eq!(
+                proposal(&snapshot, action).unwrap()["classification"],
+                expected
+            );
         }
     }
 
