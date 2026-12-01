@@ -2537,6 +2537,7 @@ mod tests {
         hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         posts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         reloads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        held_responses: std::sync::mpsc::Receiver<&'static str>,
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
         worker: Option<std::thread::JoinHandle<()>>,
     }
@@ -2554,6 +2555,7 @@ mod tests {
             let posts = Arc::new(AtomicUsize::new(0));
             let reloads = Arc::new(AtomicUsize::new(0));
             let stop = Arc::new(AtomicBool::new(false));
+            let (headers_sent, held_responses) = std::sync::mpsc::channel();
             let counted = hits.clone();
             let posted = posts.clone();
             let reloaded = reloads.clone();
@@ -2580,15 +2582,22 @@ mod tests {
                             if request.starts_with("GET /events ")
                                 || request.starts_with("GET /slow-image ")
                             {
-                                let is_event = request.starts_with("GET /events ");
-                                let _=socket.write_all(if is_event {b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: active\n\n"}else{b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 999999\r\nConnection: close\r\n\r\n"});
-                                let stop = stopped.clone();
-                                streams.push(thread::spawn(move || {
-                                    let _socket = socket;
-                                    while !stop.load(Ordering::Acquire) {
-                                        thread::sleep(Duration::from_millis(10));
-                                    }
-                                }));
+                                let (path, headers) = if request.starts_with("GET /events ") {
+                                    (
+                                        "/events",
+                                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: active\n\n",
+                                    )
+                                } else {
+                                    (
+                                        "/slow-image",
+                                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 999999\r\nConnection: close\r\n\r\n",
+                                    )
+                                };
+                                if socket.write_all(headers.as_bytes()).is_ok() {
+                                    // The listener owns both unfinished bodies until probe teardown.
+                                    streams.push(socket);
+                                    let _ = headers_sent.send(path);
+                                }
                                 continue;
                             }
                             let response = if request.starts_with("GET /extract-redirect ") {
@@ -2611,7 +2620,7 @@ mod tests {
                                 } else if request.starts_with("GET /extract ") {
                                     "<!doctype html><title>Extraction</title><main><p>Visible Alpha</p></main><p id=network>Pending</p><form action='/form-post' method=post><input name=secret value=private-value><button>Submit</button></form><script>fetch('/forbidden-post',{method:'POST'}).then(()=>document.querySelector('#network').textContent='Sent').catch(()=>document.querySelector('#network').textContent='Blocked')</script>".to_owned()
                                 } else if request.starts_with("GET /streaming ") {
-                                    "<!doctype html><p id=ready>ready</p><img src='/slow-image'><script>new EventSource('/events')</script>".to_owned()
+                                    "<!doctype html><p id=ready>ready</p><img id=slow src='/slow-image'><script>window.eventsStream=new EventSource('/events')</script>".to_owned()
                                 } else if request.starts_with("GET /protected ") {
                                     let foreign = foreign.as_deref().unwrap();
                                     let websocket = foreign.replace("http://", "ws://");
@@ -2639,15 +2648,13 @@ mod tests {
                         Err(_) => break,
                     }
                 }
-                for stream in streams {
-                    let _ = stream.join();
-                }
             });
             Ok(Self {
                 url,
                 hits,
                 posts,
                 reloads,
+                held_responses,
                 stop,
                 worker: Some(worker),
             })
@@ -2848,24 +2855,44 @@ mod tests {
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn ordinary_observation_does_not_wait_for_sse_or_slow_images() -> BrowserResult<()> {
-        use std::sync::atomic::Ordering;
         let server = HttpProbe::start(None)?;
-        let started = Instant::now();
         run_task_scenario(
             &format!("{}/streaming", server.url),
-            Duration::from_secs(10),
+            Duration::from_secs(20),
             &|| Ok(()),
             |page| {
+                let streaming = "window.eventsStream?.readyState === EventSource.OPEN && document.getElementById('slow')?.complete === false";
+                let mut awaiting = std::collections::HashSet::from(["/events", "/slow-image"]);
+                let setup_deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    // Each CDP call also services the request interception on this session.
+                    let browser_streaming = page.cdp.evaluate(streaming, &page.session)? == true;
+                    for path in server.held_responses.try_iter() {
+                        awaiting.remove(path);
+                    }
+                    if browser_streaming && awaiting.is_empty() {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < setup_deadline,
+                        "stream setup timed out: awaiting {awaiting:?}, browser streaming={browser_streaming}"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let started = Instant::now();
                 page.snapshot()?;
                 assert!(page.read_public_checks(&[
                     json!({"kind":"text","target":"#ready","expected":"ready"})
                 ])?);
+                assert!(
+                    started.elapsed() < Duration::from_secs(4),
+                    "observation took {:?}",
+                    started.elapsed()
+                );
+                assert_eq!(page.cdp.evaluate(streaming, &page.session)?, true);
                 Ok(())
             },
-        )?;
-        assert!(started.elapsed() < Duration::from_secs(4));
-        assert!(server.hits.load(Ordering::Acquire) >= 3);
-        Ok(())
+        )
     }
 
     #[test]
