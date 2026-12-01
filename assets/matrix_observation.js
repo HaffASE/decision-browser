@@ -303,6 +303,7 @@
       }
       if (element.tagName === 'SELECT') {
         if (element.options.length > 255) { oversized = true; break; }
+        if (element.multiple) choice.multiple = true;
         choice.options = Array.from(element.options, option => ({value: option.value, label: readableText(option, MAX_NAME + 1, false, false), disabled: option.matches(':disabled')}));
       }
       if (element.tagName === 'A') choice.href = element.href;

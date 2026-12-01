@@ -395,6 +395,24 @@ fn native_checkbox_state(choice: &Value) -> Option<bool> {
     }
 }
 
+fn selected_option_label(choice: &Value) -> Option<&str> {
+    if choice["tag"] != "SELECT" || choice["operation"] != "select" || choice["multiple"] == true {
+        return None;
+    }
+    let current = choice["current"].as_str().filter(|v| !v.is_empty())?;
+    let mut matching = choice["options"]
+        .as_array()?
+        .iter()
+        .filter(|opt| opt["value"] == current);
+    let selected = matching.next()?;
+    if matching.next().is_some() || selected["disabled"] == true {
+        return None;
+    }
+    selected["label"]
+        .as_str()
+        .filter(|label| !label.trim().is_empty())
+}
+
 fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
     let Some(owner) = control["formOwner"].as_u64() else {
         return base.to_owned();
@@ -404,21 +422,26 @@ fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
     let mut settings = Vec::new();
     let mut bytes = 0;
     let mut omitted = 0;
+    let mut includes_select = false;
     for choice in choices
         .iter()
         .filter(|choice| choice["formOwner"].as_u64() == Some(owner))
     {
-        let Some(checked) = native_checkbox_state(choice) else {
-            continue;
-        };
         let Some(label) = choice["label"]
             .as_str()
             .filter(|label| !label.trim().is_empty())
         else {
             continue;
         };
-        let status = if checked { "checked" } else { "unchecked" };
-        let setting = format!("{label:?} {status}");
+        let setting = if let Some(checked) = native_checkbox_state(choice) {
+            let status = if checked { "checked" } else { "unchecked" };
+            format!("{label:?} {status}")
+        } else if let Some(option_label) = selected_option_label(choice) {
+            includes_select = true;
+            format!("{label:?} selected {option_label:?}")
+        } else {
+            continue;
+        };
         if settings.len() < 6 && bytes + setting.len() <= 384 {
             bytes += setting.len();
             settings.push(setting);
@@ -432,7 +455,12 @@ fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
     if settings.is_empty() {
         base.to_owned()
     } else {
-        format!("{base} with checkbox settings: {}", settings.join(", "))
+        let kind = if includes_select {
+            "current form settings"
+        } else {
+            "checkbox settings"
+        };
+        format!("{base} with {kind}: {}", settings.join(", "))
     }
 }
 
@@ -2213,6 +2241,58 @@ mod tests {
             "ordinary"
         );
     }
+    #[test]
+    fn submit_captions_use_selected_public_labels_from_the_same_form() {
+        let select = json!({"id":"t","operation":"select","tag":"SELECT","formOwner":1,
+            "label":"Visit time","current":"slot-b","options":[
+                {"value":"slot-c","label":"13:00"},{"value":"slot-b","label":"12:30"}]});
+        let checkbox = json!({"id":"c","operation":"click","tag":"INPUT","inputType":"checkbox",
+            "formOwner":1,"label":"Step-free access","current":"true"});
+        let mut other = select.clone();
+        other["formOwner"] = json!(2);
+        other["label"] = json!("Other entry");
+        let submit = json!({"id":"s","operation":"click","tag":"BUTTON","inputType":"submit",
+            "formOwner":1,"label":"Save","effect":{"destination":[]}});
+        let page = json!({"choices":[select,checkbox,other,submit]});
+        let menu = actions(&page, &json!({}), false).unwrap();
+        let index = menu.iter().position(|action| action.target == "s").unwrap();
+        let labels = decision_labels(&menu, page["choices"].as_array().unwrap(), false, false);
+        assert_eq!(
+            labels[index],
+            r#"Click "Save" with current form settings: "Visit time" selected "12:30", "Step-free access" checked"#
+        );
+        assert_eq!(base_labels(&menu, false)[index], r#"Click "Save""#);
+        assert_eq!(menu[index].operation, "submit");
+        assert!(labels.iter().all(|label| !label.contains("slot-")));
+    }
+
+    #[test]
+    fn submit_caption_skips_unknown_or_ambiguous_selected_labels() {
+        let choice = json!({"operation":"select","tag":"SELECT","formOwner":1,"label":"Session",
+            "current":"a","options":[{"value":"a","label":"Morning"}]});
+        let control = json!({"formOwner":1});
+        for (pointer, replacement) in [
+            ("/current", json!("")),
+            ("/current", json!("absent")),
+            ("/label", json!("")),
+            ("/options/0/label", json!(" ")),
+            (
+                "/options",
+                json!([
+                {"value":"a","label":"Morning"}, {"value":"a","label":"Afternoon"}]),
+            ),
+        ] {
+            let mut changed = choice.clone();
+            *changed.pointer_mut(pointer).unwrap() = replacement;
+            assert_eq!(submit_caption("Save", &control, &[changed]), "Save");
+        }
+        let mut disabled = choice.clone();
+        disabled["options"][0]["disabled"] = json!(true);
+        let mut multi = choice;
+        multi["multiple"] = json!(true);
+        assert_eq!(submit_caption("Save", &control, &[disabled, multi]), "Save");
+    }
+
     #[test]
     fn checkbox_actions_and_submission_describe_only_their_own_form() {
         let checkbox = |id, label, current, owner| {

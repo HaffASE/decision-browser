@@ -94,6 +94,12 @@ ready to submit. The actual submission requires its own decision and step.
 Direct fills, buttons on other forms and buttons that bypass native validation
 remain available. Field values stay out of the preparatory caption.
 
+The model's submit choice can also show the current settings of that form.
+For a visible single-select control it uses the displayed label of the
+selected option. Empty placeholders, disabled options and ambiguous matches
+are omitted. Checkbox settings appear alongside the selected label. The
+caption uses the existing privacy checks and input-byte budget.
+
 After two attempts at the same native submit leave the observation unchanged,
 the runner can temporarily omit that submit from the choices. This requires
 active native validation and a visible invalid field in the same form with a
