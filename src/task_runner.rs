@@ -345,15 +345,31 @@ impl PageHistory {
                 "The previous DONE did not pass the independent completion checks. Choose an offered action that advances the goal, or choose UNABLE if you cannot proceed."
             );
         }
-        if snapshot["choices"].as_array().is_some_and(|choices| {
-            choices.iter().any(|choice| {
-                choice["formOwner"].is_u64() && native_checkbox_state(choice).is_some()
-            })
-        }) {
-            state["form_instruction"] = json!(
-                "Match the requested checkbox settings before submitting. Keep unrelated settings as they are."
-            );
-            if private_text(&state, blocked).is_err() || !fits(&state)? {
+        let choices = snapshot["choices"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let checkbox_forms: HashSet<_> = choices
+            .iter()
+            .filter(|choice| native_checkbox_state(choice).is_some())
+            .filter_map(|choice| choice["formOwner"].as_u64())
+            .collect();
+        if !checkbox_forms.is_empty() {
+            let mixed_form = choices.iter().any(|choice| {
+                choice["tag"] == "SELECT"
+                    && choice["operation"] == "select"
+                    && choice["multiple"] != true
+                    && choice["formOwner"]
+                        .as_u64()
+                        .is_some_and(|owner| checkbox_forms.contains(&owner))
+            });
+            for instruction in [
+                mixed_form.then_some("Compare all available options against every condition in the goal. Keep a current selection only if it satisfies those conditions and any requested ordering. Otherwise choose the matching option. Set requested checkboxes before submitting."),
+                Some("Match the requested checkbox settings before submitting. Keep unrelated settings as they are."),
+            ].into_iter().flatten() {
+                state["form_instruction"] = json!(instruction);
+                if private_text(&state, blocked).is_ok() && fits(&state)? {
+                    break;
+                }
                 state.as_object_mut().unwrap().remove("form_instruction");
             }
         }
@@ -2447,6 +2463,44 @@ mod tests {
             .unwrap()
             .remove("formOwner");
         assert!(state(&snapshot, true).get("form_instruction").is_none());
+    }
+
+    #[test]
+    fn mixed_form_guidance_compares_options_and_falls_back_to_checkbox_guidance() {
+        let mut page = json!({"url":"https://example.org/form","text":"Preferences","choices":[
+            {"operation":"click","tag":"INPUT","inputType":"checkbox","current":"true","formOwner":7},
+            {"operation":"select","tag":"SELECT","formOwner":7,"multiple":false,
+             "current":"w","options":[{"label":"Window","value":"w"},{"label":"Aisle","value":"a"}]}
+        ]});
+        let instruction = |page: &Value, blocked: &[String], limit: usize| {
+            PageHistory::default()
+                .decision_state(page, &[], blocked, false, |state| {
+                    Ok(state["form_instruction"]
+                        .as_str()
+                        .is_none_or(|text| text.len() <= limit))
+                })
+                .unwrap()["form_instruction"]
+                .clone()
+        };
+        let rich = instruction(&page, &[], usize::MAX);
+        assert!(rich.as_str().unwrap().contains("requested ordering"));
+        let brief = instruction(&page, &["requested ordering".to_owned()], usize::MAX);
+        assert!(
+            brief
+                .as_str()
+                .unwrap()
+                .starts_with("Match the requested checkbox settings")
+        );
+        assert_eq!(
+            instruction(&page, &[], brief.as_str().unwrap().len()),
+            brief
+        );
+        assert!(instruction(&page, &[], 0).is_null());
+        page["choices"][1]["multiple"] = json!(true);
+        assert_eq!(instruction(&page, &[], usize::MAX), brief);
+        page["choices"][1]["multiple"] = json!(false);
+        page["choices"][1]["formOwner"] = json!(8);
+        assert_eq!(instruction(&page, &[], usize::MAX), brief);
     }
 
     #[test]

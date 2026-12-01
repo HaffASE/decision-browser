@@ -103,6 +103,12 @@ selected option. Empty placeholders, disabled options and ambiguous matches
 are omitted. Checkbox settings appear alongside the selected label. The
 caption uses the existing privacy checks and input-byte budget.
 
+When a native single-select and a checkbox share a form, the optional form
+instruction asks the model to compare the available options against the
+goal's conditions and ordering before changing or keeping a selection.
+If that instruction exceeds the input budget or matches blocked text, the
+runner tries the shorter checkbox instruction under the same checks.
+
 After two attempts at the same native submit leave the observation unchanged,
 the runner can temporarily omit that submit from the choices. This requires
 active native validation and a visible invalid field in the same form with a
