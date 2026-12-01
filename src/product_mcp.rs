@@ -541,7 +541,7 @@ impl Server {
             "Review the browser action scope below."
         };
         let message = format!(
-            "True allows this scope. False stops the task. Submit your choice before the displayed deadline. {description} {}",
+            "True allows this scope for this task. False stops the task. Submit your choice before the displayed deadline. {description} {}",
             pending.scope
         );
         Some(
