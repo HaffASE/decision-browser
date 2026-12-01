@@ -429,7 +429,27 @@ fn selected_option_label(choice: &Value) -> Option<&str> {
         .filter(|label| !label.trim().is_empty())
 }
 
-fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
+fn supplied_field_value<'a>(
+    choice: &Value,
+    values: &'a serde_json::Map<String, Value>,
+) -> Option<&'a Value> {
+    values
+        .get(choice["label"].as_str().unwrap_or_default())
+        .or_else(|| {
+            choice["aliases"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .find_map(|alias| values.get(alias))
+        })
+}
+
+fn submit_caption(
+    base: &str,
+    control: &Value,
+    choices: &[Value],
+    values: &serde_json::Map<String, Value>,
+) -> String {
     let Some(owner) = control["formOwner"].as_u64() else {
         return base.to_owned();
     };
@@ -439,6 +459,8 @@ fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
     let mut bytes = 0;
     let mut omitted = 0;
     let mut includes_select = false;
+    let mut includes_checkbox = false;
+    let mut includes_empty_field = false;
     for choice in choices
         .iter()
         .filter(|choice| choice["formOwner"].as_u64() == Some(owner))
@@ -450,11 +472,22 @@ fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
             continue;
         };
         let setting = if let Some(checked) = native_checkbox_state(choice) {
+            includes_checkbox = true;
             let status = if checked { "checked" } else { "unchecked" };
             format!("{label:?} {status}")
         } else if let Some(option_label) = selected_option_label(choice) {
             includes_select = true;
             format!("{label:?} selected {option_label:?}")
+        } else if choice["operation"] == "fill"
+            && matches!(choice["tag"].as_str(), Some("INPUT" | "TEXTAREA"))
+            && choice["inputType"] != "hidden"
+            && choice["current"] == ""
+            && supplied_field_value(choice, values)
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.is_empty())
+        {
+            includes_empty_field = true;
+            format!("{label:?} still empty")
         } else {
             continue;
         };
@@ -472,10 +505,16 @@ fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
         return base.to_owned();
     }
     let settings = settings.join(", ");
+    if includes_empty_field && !includes_select && !includes_checkbox {
+        return match base.strip_prefix("Click ") {
+            Some(button) => format!("Submit {button} with {settings}"),
+            None => format!("{base} with {settings}"),
+        };
+    }
     if let Some(button) = base.strip_prefix("Click ") {
         return format!("Submit {button} to apply these settings and continue: {settings}");
     }
-    let kind = if includes_select {
+    let kind = if includes_select || includes_empty_field {
         "current form settings"
     } else {
         "checkbox settings"
@@ -499,6 +538,7 @@ fn base_labels(offered: &[Action], reconsidering_done: bool) -> Vec<String> {
 fn decision_labels(
     offered: &[Action],
     choices: &[Value],
+    values: &serde_json::Map<String, Value>,
     reconsidering_done: bool,
     repeated_wait: bool,
 ) -> Vec<String> {
@@ -541,7 +581,7 @@ fn decision_labels(
             if matches!(action.operation.as_str(), "enter" | "submit")
                 && let Some(control) = choices.iter().find(|choice| choice["id"] == action.target)
             {
-                return submit_caption(&action.description, control, choices);
+                return submit_caption(&action.description, control, choices, values);
             }
             action.description.clone()
         })
@@ -565,14 +605,7 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
         let current = choice["current"].as_str().unwrap_or_default();
         match operation {
             "fill" => {
-                let provided = values.get(label).or_else(|| {
-                    choice["aliases"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .find_map(|a| values.get(a))
-                });
+                let provided = supplied_field_value(choice, values);
                 if let Some(value) = provided.and_then(Value::as_str).filter(|v| *v != current) {
                     if !value.is_empty()
                         && current.is_empty()
@@ -1194,7 +1227,7 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     let mut available = actions(
                         &snapshot,
-                        &Value::Object(values.clone()),
+                        &request["values"],
                         session
                             .as_ref()
                             .is_some_and(|session| session.text_helper_available()),
@@ -1230,6 +1263,7 @@ pub(crate) fn execute_with_existing_tab(
                         let mut labels = decision_labels(
                             &offered,
                             snapshot["choices"].as_array().ok_or("observation_failed")?,
+                            values,
                             reconsidering_done,
                             progress
                                 .unchanged_actions
@@ -1758,7 +1792,13 @@ mod tests {
         assert_eq!(prepared.operation, "fill");
         assert_eq!(prepared.target, "first");
         assert_eq!(prepared.value.as_deref(), Some("alpha"));
-        let labels = decision_labels(&first, page["choices"].as_array().unwrap(), false, false);
+        let labels = decision_labels(
+            &first,
+            page["choices"].as_array().unwrap(),
+            supplied.as_object().unwrap(),
+            false,
+            false,
+        );
         assert_eq!(
             labels[2],
             r#"Prepare "Save" — fill "First" with its supplied value (this step fills one field)"#
@@ -1885,7 +1925,7 @@ mod tests {
         let label = |labels: &[String], op: &str| {
             labels[menu.iter().position(|a| a.operation == op).unwrap()].clone()
         };
-        let ordinary = decision_labels(&menu, choices, false, false);
+        let ordinary = decision_labels(&menu, choices, &Default::default(), false, false);
         assert_eq!(
             label(&ordinary, "select"),
             r#"Select "Window" for "Seat"; selected "Pick""#
@@ -1895,7 +1935,7 @@ mod tests {
             label(&ordinary, "done"),
             "DONE — the requested goal is complete"
         );
-        let guidance = decision_labels(&menu, choices, true, true);
+        let guidance = decision_labels(&menu, choices, &Default::default(), true, true);
         assert_eq!(guidance.len(), ordinary.len());
         assert_eq!(
             label(&guidance, "done"),
@@ -1916,7 +1956,13 @@ mod tests {
         valid["choices"][3]["nativeInvalid"] = json!(false);
         assert_eq!(
             label(
-                &decision_labels(&menu, valid["choices"].as_array().unwrap(), false, true),
+                &decision_labels(
+                    &menu,
+                    valid["choices"].as_array().unwrap(),
+                    &Default::default(),
+                    false,
+                    true
+                ),
                 "wait"
             ),
             label(&ordinary, "wait")
@@ -1926,7 +1972,7 @@ mod tests {
             .filter(|a| a.operation != "select")
             .cloned()
             .collect();
-        let paged_labels = decision_labels(&paged, choices, false, true);
+        let paged_labels = decision_labels(&paged, choices, &Default::default(), false, true);
         assert!(paged_labels.iter().any(|s| s == "Wait for a changing page"));
     }
 
@@ -2261,6 +2307,158 @@ mod tests {
         );
     }
     #[test]
+    fn optional_supplied_field_keeps_fill_and_submit_as_independent_choices() {
+        let page = json!({"choices":[
+            {"id":"query","operation":"fill","tag":"INPUT","inputType":"text",
+             "formOwner":1,"label":"Search query","aliases":["search-term"],"current":""},
+            {"id":"search","operation":"click","tag":"BUTTON","inputType":"submit",
+             "formOwner":1,"label":"Search","effect":{"destination":["https://example.org/search","get",""]}}
+        ]});
+        for key in ["Search query", "search-term"] {
+            let supplied = json!({(key):"private query value"});
+            let menu = actions(&page, &supplied, false).unwrap();
+            let fill_index = menu
+                .iter()
+                .position(|action| action.target == "query")
+                .unwrap();
+            let submit_index = menu
+                .iter()
+                .position(|action| action.target == "search")
+                .unwrap();
+            assert_eq!(menu[fill_index].operation, "fill");
+            assert_eq!(
+                menu[fill_index].value.as_deref(),
+                Some("private query value")
+            );
+            assert_eq!(menu[submit_index].operation, "submit");
+            assert!(menu[submit_index].value.is_none());
+            assert!(menu.iter().all(|action| action.preparation_label.is_none()));
+            let labels = decision_labels(
+                &menu,
+                page["choices"].as_array().unwrap(),
+                supplied.as_object().unwrap(),
+                false,
+                false,
+            );
+            assert_eq!(
+                labels[fill_index],
+                r#"Fill "Search query" with its provided value"#
+            );
+            assert_eq!(
+                labels[submit_index],
+                r#"Submit "Search" with "Search query" still empty"#
+            );
+            assert_eq!(base_labels(&menu, false)[submit_index], r#"Click "Search""#);
+            assert!(
+                labels
+                    .iter()
+                    .all(|label| !label.contains("private query value"))
+            );
+        }
+    }
+
+    #[test]
+    fn empty_supplied_field_caption_requires_a_native_field_on_the_same_form() {
+        let original = json!({"choices":[
+            {"id":"query","operation":"fill","tag":"INPUT","inputType":"text",
+             "formOwner":1,"label":"Search query","aliases":["search-term"],"current":""},
+            {"id":"search","operation":"click","tag":"BUTTON","inputType":"submit",
+             "formOwner":1,"label":"Search","effect":{"destination":["https://example.org/search","get",""]}}
+        ]});
+        for (pointer, value) in [
+            ("/choices/0/formOwner", json!(2)),
+            ("/choices/0/formOwner", Value::Null),
+            ("/choices/0/current", json!("already entered")),
+            ("/choices/0/label", json!("")),
+            ("/choices/0/inputType", json!("hidden")),
+            ("/choices/0/tag", json!("DIV")),
+            ("/choices/1/formOwner", Value::Null),
+        ] {
+            let mut page = original.clone();
+            *page.pointer_mut(pointer).unwrap() = value;
+            let supplied =
+                json!({"Search query":"private query value", "search-term":"private query value"});
+            let menu = actions(&page, &supplied, false).unwrap();
+            let labels = decision_labels(
+                &menu,
+                page["choices"].as_array().unwrap(),
+                supplied.as_object().unwrap(),
+                false,
+                false,
+            );
+            let index = menu
+                .iter()
+                .position(|action| action.target == "search")
+                .unwrap();
+            assert_eq!(menu[index].operation, "submit", "{pointer}");
+            assert_eq!(labels[index], r#"Click "Search""#, "{pointer}");
+        }
+        for supplied in [
+            json!({}),
+            json!({"Search query":""}),
+            json!({"Search query":5}),
+        ] {
+            let menu = actions(&original, &supplied, false).unwrap();
+            let labels = decision_labels(
+                &menu,
+                original["choices"].as_array().unwrap(),
+                supplied.as_object().unwrap(),
+                false,
+                false,
+            );
+            let index = menu
+                .iter()
+                .position(|action| action.target == "search")
+                .unwrap();
+            assert_eq!(menu[index].operation, "submit");
+            assert_eq!(labels[index], r#"Click "Search""#);
+        }
+    }
+
+    #[test]
+    fn submit_and_enter_show_empty_supplied_fields_with_current_form_settings() {
+        let page = json!({"choices":[
+            {"id":"query","operation":"fill","tag":"TEXTAREA","formOwner":1,
+             "label":"Search query","current":""},
+            {"id":"ticket","operation":"fill","tag":"INPUT","inputType":"text",
+             "formOwner":1,"label":"Ticket number","current":"R-214",
+             "effect":{"destination":["https://example.org/search","post",""]}},
+            {"id":"queue","operation":"select","tag":"SELECT","formOwner":1,
+             "label":"Queue","current":"q2","options":[{"value":"q2","label":"Network"}]},
+            {"id":"other","operation":"fill","tag":"INPUT","inputType":"text",
+             "formOwner":2,"label":"Other form field","current":""},
+            {"id":"search","operation":"click","tag":"BUTTON","inputType":"submit",
+             "formOwner":1,"label":"Search","effect":{"destination":["https://example.org/search","post",""]}}
+        ]});
+        let supplied =
+            json!({"Search query":"private query value", "Other form field":"other private value"});
+        let menu = actions(&page, &supplied, false).unwrap();
+        let labels = decision_labels(
+            &menu,
+            page["choices"].as_array().unwrap(),
+            supplied.as_object().unwrap(),
+            false,
+            false,
+        );
+        for (target, operation, base) in [
+            ("ticket", "enter", r#"Press Enter in "Ticket number""#),
+            ("search", "submit", r#"Click "Search""#),
+        ] {
+            let index = menu
+                .iter()
+                .position(|action| action.target == target)
+                .unwrap();
+            assert_eq!(menu[index].operation, operation);
+            assert_eq!(base_labels(&menu, false)[index], base);
+            assert!(labels[index].contains(r#""Search query" still empty"#));
+            assert!(labels[index].contains(r#""Queue" selected "Network""#));
+            assert!(!labels[index].contains("Other form field"));
+            assert!(!labels[index].contains("private"));
+            assert!(!labels[index].contains("q2"));
+        }
+    }
+
+    #[test]
     fn submit_captions_use_selected_public_labels_from_the_same_form() {
         let select = json!({"id":"t","operation":"select","tag":"SELECT","formOwner":1,
             "label":"Visit time","current":"slot-b","options":[
@@ -2275,7 +2473,13 @@ mod tests {
         let page = json!({"choices":[select,checkbox,other,submit]});
         let menu = actions(&page, &json!({}), false).unwrap();
         let index = menu.iter().position(|action| action.target == "s").unwrap();
-        let labels = decision_labels(&menu, page["choices"].as_array().unwrap(), false, false);
+        let labels = decision_labels(
+            &menu,
+            page["choices"].as_array().unwrap(),
+            &Default::default(),
+            false,
+            false,
+        );
         assert_eq!(
             labels[index],
             r#"Submit "Save" to apply these settings and continue: "Visit time" selected "12:30", "Step-free access" checked"#
@@ -2298,7 +2502,13 @@ mod tests {
         for (current, selected, alternative) in [("q2", "Network", "q1"), ("q1", "Access", "q2")] {
             page["choices"][0]["current"] = json!(current);
             let menu = actions(&page, &json!({"Ticket number":"R-214"}), false).unwrap();
-            let labels = decision_labels(&menu, page["choices"].as_array().unwrap(), false, false);
+            let labels = decision_labels(
+                &menu,
+                page["choices"].as_array().unwrap(),
+                &Default::default(),
+                false,
+                false,
+            );
             for (operation, caption) in [
                 (
                     "enter",
@@ -2342,13 +2552,19 @@ mod tests {
         ] {
             let mut changed = choice.clone();
             *changed.pointer_mut(pointer).unwrap() = replacement;
-            assert_eq!(submit_caption("Save", &control, &[changed]), "Save");
+            assert_eq!(
+                submit_caption("Save", &control, &[changed], &Default::default()),
+                "Save"
+            );
         }
         let mut disabled = choice.clone();
         disabled["options"][0]["disabled"] = json!(true);
         let mut multi = choice;
         multi["multiple"] = json!(true);
-        assert_eq!(submit_caption("Save", &control, &[disabled, multi]), "Save");
+        assert_eq!(
+            submit_caption("Save", &control, &[disabled, multi], &Default::default()),
+            "Save"
+        );
     }
 
     #[test]
@@ -2405,6 +2621,7 @@ mod tests {
         let labels = decision_labels(
             &offered,
             snapshot["choices"].as_array().unwrap(),
+            &Default::default(),
             false,
             false,
         );

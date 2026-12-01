@@ -103,6 +103,12 @@ selected option. Empty placeholders, disabled options and ambiguous matches
 are omitted. Checkbox settings appear alongside the selected label. The
 caption uses the existing privacy checks and input-byte budget.
 
+If a visible native text field on the form is still empty and the caller
+supplied a nonempty value for it, the submit caption names the field and
+describes it as empty. The caption omits the supplied value.
+The same status can appear on an Enter choice for that form. An optional
+field can still be left blank and submitted.
+
 When a native single-select and a checkbox share a form, the optional form
 instruction asks the model to compare the available options against the
 goal's conditions and ordering before changing or keeping a selection.
