@@ -266,6 +266,11 @@ content, verified the artifact SHA-256 and made zero model calls.
 
 ## Benchmarks
 
+The [development MCP qualification](docs/benchmarks/2026-12-01-development-mcp/report.md)
+records 1 December first-attempt results on macOS arm64 and emulated Linux
+amd64, including scope-policy stops, independent fixture checks and remaining
+unconfirmed cases.
+
 ### Published 0.4.0 through MCP
 
 The 1 December check confirmed **8/63 first attempts** through the published
