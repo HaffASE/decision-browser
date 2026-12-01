@@ -64,7 +64,9 @@ time, calls, steps and bytes remaining, it tells the model that verification
 failed and asks it to choose from the current actions. The extra decision
 uses the task's original limits. `result.evidence` records
 `model:done_reconsidered` when the runner attempts this decision. A subsequent
-`DONE` or `UNABLE` can still end in `verification_failed`. Actions continue
+`DONE` choice tells the model the latest checks failed. The runner observes
+the page once more after a final `DONE`, including when the call budget is
+exhausted. `DONE` or `UNABLE` can still end in `verification_failed`. Actions continue
 through the configured admission mode.
 
 For model-driven tasks that stop with `budget_limit` or `output_limit`,
@@ -90,6 +92,11 @@ active native validation and a visible invalid field in the same form with a
 concrete fill or select action available. The submit becomes available again
 when the observation changes. If this guard fires, `guard:repeated_invalid_submit=N`
 counts the submit options omitted across decisions.
+
+After two waits leave the same complete observation unchanged, the wait option
+can mention a visible invalid form field when the current menu offers a
+concrete action to edit it. The model can still wait. Additional wording
+uses the existing input-byte and privacy checks.
 
 ## Optional model-free extraction
 

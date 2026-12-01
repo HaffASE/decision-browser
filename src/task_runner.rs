@@ -435,10 +435,58 @@ fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
     }
 }
 
-fn decision_labels(offered: &[Action], choices: &[Value]) -> Vec<String> {
+fn base_labels(offered: &[Action], reconsidering_done: bool) -> Vec<String> {
     offered
         .iter()
         .map(|action| {
+            if reconsidering_done && action.operation == "done" {
+                "DONE".to_owned()
+            } else {
+                action.description.clone()
+            }
+        })
+        .collect()
+}
+
+fn decision_labels(
+    offered: &[Action],
+    choices: &[Value],
+    reconsidering_done: bool,
+    repeated_wait: bool,
+) -> Vec<String> {
+    let repair = if repeated_wait {
+        offered.iter().find_map(|action| {
+            if !matches!(action.operation.as_str(), "fill" | "select")
+                || !action
+                    .value
+                    .as_deref()
+                    .is_some_and(|value| !value.is_empty())
+            {
+                return None;
+            }
+            let field = choices.iter().find(|choice| {
+                choice["id"] == action.target
+                    && choice["nativeInvalid"] == true
+                    && choice["formOwner"].is_u64()
+                    && matches!(
+                        choice["tag"].as_str(),
+                        Some("INPUT" | "SELECT" | "TEXTAREA")
+                    )
+            })?;
+            Some((action.operation.as_str(), field["label"].as_str()?))
+        })
+    } else {
+        None
+    };
+    offered
+        .iter()
+        .map(|action| {
+            if reconsidering_done && action.operation == "done" {
+                return "DONE — stop now even though the latest completion checks failed".to_owned();
+            }
+            if action.operation == "wait" && let Some((operation, field)) = repair {
+                return format!("Wait again — two waits left the page unchanged. Field {field:?} is invalid; an offered {operation} action can change its value.");
+            }
             if matches!(action.operation.as_str(), "enter" | "submit")
                 && let Some(control) = choices.iter().find(|choice| choice["id"] == action.target)
             {
@@ -523,7 +571,7 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                         value: Some(value.to_owned()),
                         description: format!(
                             "Select {:?} for {label:?}; selected {selected_label:?}",
-                            option["label"]
+                            option["label"].as_str().unwrap_or("")
                         ),
                     });
                 }
@@ -1077,10 +1125,8 @@ pub(crate) fn execute_with_existing_tab(
                             .as_ref()
                             .map_or(255, |session| session.max_choices()),
                     );
-                    let base_labels = offered
-                        .iter()
-                        .map(|a| a.description.clone())
-                        .collect::<Vec<_>>();
+                    let reconsidering_done = done_recovery == DoneRecovery::Pending;
+                    let base_labels = base_labels(&offered, reconsidering_done);
                     private_text(&json!(base_labels), &blocked)?;
                     let mut selected = if let Some(session) = &session {
                         let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
@@ -1088,6 +1134,11 @@ pub(crate) fn execute_with_existing_tab(
                         let mut labels = decision_labels(
                             &offered,
                             snapshot["choices"].as_array().ok_or("observation_failed")?,
+                            reconsidering_done,
+                            progress
+                                .unchanged_actions
+                                .get(&BudgetProgress::action_key("wait", "", None)?)
+                                .is_some_and(|n| *n >= 2),
                         );
                         if labels != base_labels && private_text(&json!(labels), &blocked).is_err()
                         {
@@ -1098,7 +1149,7 @@ pub(crate) fn execute_with_existing_tab(
                             &snapshot,
                             &history,
                             &blocked,
-                            done_recovery == DoneRecovery::Pending,
+                            reconsidering_done,
                             |state| {
                                 Ok(session.decision_request_bytes(goal, state, &labels)?.len()
                                     <= remaining_input / calls_left)
@@ -1648,6 +1699,59 @@ mod tests {
     }
 
     #[test]
+    fn decision_labels_explain_failed_done_and_repeated_wait_without_removing_choices() {
+        let page = invalid_form_snapshot();
+        let choices = page["choices"].as_array().unwrap();
+        let menu = actions(&page, &json!({}), false).unwrap();
+        let label = |labels: &[String], op: &str| {
+            labels[menu.iter().position(|a| a.operation == op).unwrap()].clone()
+        };
+        let ordinary = decision_labels(&menu, choices, false, false);
+        assert_eq!(
+            label(&ordinary, "select"),
+            r#"Select "Window" for "Seat"; selected "Pick""#
+        );
+        assert_eq!(label(&ordinary, "wait"), "Wait for a changing page");
+        assert_eq!(
+            label(&ordinary, "done"),
+            "DONE — the requested goal is complete"
+        );
+        let guidance = decision_labels(&menu, choices, true, true);
+        assert_eq!(guidance.len(), ordinary.len());
+        assert_eq!(
+            label(&guidance, "done"),
+            "DONE — stop now even though the latest completion checks failed"
+        );
+        assert!(
+            label(&guidance, "wait")
+                .contains(r#"Field "Seat" is invalid; an offered select action"#)
+        );
+        assert_eq!(label(&guidance, "unable"), label(&ordinary, "unable"));
+        let base = base_labels(&menu, true);
+        assert_eq!(label(&base, "done"), "DONE");
+        assert_eq!(label(&base, "wait"), label(&ordinary, "wait"));
+        let blocked = ["two waits".to_owned()];
+        assert!(private_text(&json!(guidance), &blocked).is_err());
+        assert!(private_text(&json!(base), &blocked).is_ok());
+        let mut valid = page.clone();
+        valid["choices"][3]["nativeInvalid"] = json!(false);
+        assert_eq!(
+            label(
+                &decision_labels(&menu, valid["choices"].as_array().unwrap(), false, true),
+                "wait"
+            ),
+            label(&ordinary, "wait")
+        );
+        let paged: Vec<_> = menu
+            .iter()
+            .filter(|a| a.operation != "select")
+            .cloned()
+            .collect();
+        let paged_labels = decision_labels(&paged, choices, false, true);
+        assert!(paged_labels.iter().any(|s| s == "Wait for a changing page"));
+    }
+
+    #[test]
     fn budget_progress_breaks_streaks_on_change_or_incomplete_observations() {
         let page = progress_snapshot();
         let wait = progress_action("wait", "", None);
@@ -2027,7 +2131,12 @@ mod tests {
             proposal(&snapshot, action("aria")).unwrap()["classification"],
             "unresolved"
         );
-        let labels = decision_labels(&offered, snapshot["choices"].as_array().unwrap());
+        let labels = decision_labels(
+            &offered,
+            snapshot["choices"].as_array().unwrap(),
+            false,
+            false,
+        );
         let provider_caption = |id| {
             let index = offered
                 .iter()
