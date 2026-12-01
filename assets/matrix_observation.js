@@ -289,6 +289,11 @@
       if (owner) {
         if (!formOwners.has(owner)) formOwners.set(owner, formOwners.size + 1);
         choice.formOwner = formOwners.get(owner);
+        if (operation === 'click' && ['BUTTON', 'INPUT'].includes(element.tagName)
+          && ['submit', 'image'].includes(element.type) && !owner.hasAttribute('novalidate')
+          && !element.formNoValidate) choice.validatingSubmit = true;
+        if ((operation === 'fill' || operation === 'select') && element.willValidate
+          && !element.validity.valid) choice.nativeInvalid = true;
       }
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) || isEditable) {
         choice.current = state.current;
@@ -296,7 +301,7 @@
       }
       if (element.tagName === 'SELECT') {
         if (element.options.length > 255) { oversized = true; break; }
-        choice.options = Array.from(element.options, option => ({value: option.value, label: readableText(option, MAX_NAME + 1, false, false), disabled: option.disabled}));
+        choice.options = Array.from(element.options, option => ({value: option.value, label: readableText(option, MAX_NAME + 1, false, false), disabled: option.matches(':disabled')}));
       }
       if (element.tagName === 'A') choice.href = element.href;
       choice.effect = state.effect;

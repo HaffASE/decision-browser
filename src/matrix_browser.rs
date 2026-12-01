@@ -63,6 +63,7 @@ pub struct MatrixPage {
     session: String,
     origin: String,
     world: Option<i64>,
+    world_loader: Option<String>,
     observed_url: String,
     observed_choices: Vec<Value>,
     task_scope: bool,
@@ -475,6 +476,7 @@ fn run_existing_endpoint_with_access<T>(
             session,
             origin: parsed.origin().ascii_serialization(),
             world: None,
+            world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
             task_scope: true,
@@ -596,6 +598,7 @@ fn run_page_with_access<T>(
             session,
             origin: parsed.origin().ascii_serialization(),
             world: None,
+            world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
             task_scope,
@@ -845,6 +848,11 @@ impl MatrixPage {
             guard,
         )?;
         self.world = created["executionContextId"].as_i64();
+        self.world_loader = tree
+            .pointer("/frameTree/frame/loaderId")
+            .and_then(Value::as_str)
+            .filter(|loader| !loader.is_empty())
+            .map(str::to_owned);
         if self.world.is_none() {
             return Err(failure("isolated world missing"));
         }
@@ -986,8 +994,9 @@ impl MatrixPage {
         result
     }
 
-    pub(crate) fn observation_context(&self) -> Option<i64> {
-        self.world
+    pub(crate) fn observation_context(&self) -> Option<(i64, &str)> {
+        // Chrome may reuse numeric isolated-world IDs when the renderer changes.
+        self.world.zip(self.world_loader.as_deref())
     }
 
     fn settle_network(

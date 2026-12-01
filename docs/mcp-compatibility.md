@@ -55,6 +55,42 @@ expiry, with strict `reviewed: true` content. Decline, cancel and expiry retain
 their terminal reason after worker cleanup. URL-only clients receive an explicit
 unsupported-grant result.
 
+## Completion and budget evidence in development builds
+
+For a model-driven task with explicit completion checks, the runner verifies
+the checks after each browser step. If the model chooses `DONE` while a check
+is still unmet, the runner reads the page and checks it again. With enough
+time, calls, steps and bytes remaining, it tells the model that verification
+failed and asks it to choose from the current actions. The extra decision
+uses the task's original limits. `result.evidence` records
+`model:done_reconsidered` when the runner attempts this decision. A subsequent
+`DONE` or `UNABLE` can still end in `verification_failed`. Actions continue
+through the configured admission mode.
+
+For model-driven tasks that stop with `budget_limit` or `output_limit`,
+`result.evidence` includes the first three entries below.
+
+| Prefix | Meaning |
+| --- | --- |
+| `budget:exhausted=` | The limiting resource: `steps`, `provider_calls`, `steps+provider_calls`, `input_bytes`, `output_bytes`, `provider_timeout`, `deadline`, or `unknown` when the cause is unavailable. |
+| `budget:steps` | Counts of wait, scroll, menu pagination (`more_controls`) and other browser input steps. |
+| `budget:progress` | Browser steps followed by an unchanged complete observation, repeated identical actions within that state by type, and the longest such streak. |
+| `budget:repeated_input` | When browser input repeated, its counts by operation: submit, enter, click, fill and select. |
+
+The comparison uses the document, observed page and controls, and scroll
+position. A changed or incomplete observation clears the streak. Repeated
+actions can have server-side effects even when both observations match. The
+public counters contain only fixed labels and numbers. Provider byte totals
+count successfully parsed responses and their requests. A timed-out request
+can count as a call with unknown byte usage.
+
+After two attempts at the same native submit leave the observation unchanged,
+the runner can temporarily omit that submit from the choices. This requires
+active native validation and a visible invalid field in the same form with a
+concrete fill or select action available. The submit becomes available again
+when the observation changes. If this guard fires, `guard:repeated_invalid_submit=N`
+counts the submit options omitted across decisions.
+
 ## Optional model-free extraction
 
 Page extraction uses the existing `start_task` request and `read_artifact`
