@@ -294,6 +294,8 @@
           && !element.formNoValidate) choice.validatingSubmit = true;
         if ((operation === 'fill' || operation === 'select') && element.willValidate
           && !element.validity.valid) choice.nativeInvalid = true;
+        if (operation === 'fill' && element.willValidate && element.validity.valueMissing)
+          choice.missingRequiredValue = true;
       }
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) || isEditable) {
         choice.current = state.current;

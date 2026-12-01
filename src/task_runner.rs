@@ -38,6 +38,7 @@ struct Action {
     target: String,
     value: Option<String>,
     description: String,
+    preparation_label: Option<String>,
 }
 
 struct Budget {
@@ -481,6 +482,9 @@ fn decision_labels(
     offered
         .iter()
         .map(|action| {
+            if let Some(label) = &action.preparation_label {
+                return label.clone();
+            }
             if reconsidering_done && action.operation == "done" {
                 return "DONE — stop now even though the latest completion checks failed".to_owned();
             }
@@ -499,6 +503,8 @@ fn decision_labels(
 
 fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserResult<Vec<Action>> {
     let mut actions = Vec::new();
+    let mut first_required_fill = HashMap::new();
+    let mut validating_submits = Vec::new();
     let choices = snapshot["choices"].as_array().ok_or("observation_failed")?;
     let values = values.as_object().ok_or("invalid_request")?;
     for choice in choices {
@@ -521,10 +527,20 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                         .find_map(|a| values.get(a))
                 });
                 if let Some(value) = provided.and_then(Value::as_str).filter(|v| *v != current) {
+                    if !value.is_empty()
+                        && current.is_empty()
+                        && choice["missingRequiredValue"] == true
+                        && let Some(owner) = choice["formOwner"].as_u64()
+                    {
+                        first_required_fill
+                            .entry(owner)
+                            .or_insert((actions.len(), label));
+                    }
                     actions.push(Action {
                         operation: operation.to_owned(),
                         target: target.to_owned(),
                         value: Some(value.to_owned()),
+                        preparation_label: None,
                         description: format!("Fill {label:?} with its provided value"),
                     });
                 } else if provided.is_none() && current.is_empty() && helper_available {
@@ -532,6 +548,7 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                         operation: operation.to_owned(),
                         target: target.to_owned(),
                         value: None,
+                        preparation_label: None,
                         description: format!("Fill {label:?} with a value generated for the task"),
                     });
                 }
@@ -546,6 +563,7 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                         operation: "enter".to_owned(),
                         target: target.to_owned(),
                         value: None,
+                        preparation_label: None,
                         description: format!("Press Enter in {label:?}"),
                     });
                 }
@@ -569,6 +587,7 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                         operation: operation.to_owned(),
                         target: target.to_owned(),
                         value: Some(value.to_owned()),
+                        preparation_label: None,
                         description: format!(
                             "Select {:?} for {label:?}; selected {selected_label:?}",
                             option["label"].as_str().unwrap_or("")
@@ -579,6 +598,12 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
             "click" => {
                 let submits = choice["effect"]["destination"].is_array()
                     && matches!(choice["inputType"].as_str(), Some("submit" | "image"));
+                if submits
+                    && choice["validatingSubmit"] == true
+                    && let Some(owner) = choice["formOwner"].as_u64()
+                {
+                    validating_submits.push((actions.len(), owner, label));
+                }
                 let description = if let Some(checked) = native_checkbox_state(choice) {
                     if checked {
                         format!("Uncheck {label:?} (currently checked)")
@@ -618,10 +643,27 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                     operation: if submits { "submit" } else { operation }.to_owned(),
                     target: target.to_owned(),
                     value: None,
+                    preparation_label: None,
                     description,
                 });
             }
             _ => {}
+        }
+    }
+    // A blocked native submit can offer one real field edit toward that button's goal.
+    // A later observation and decision are needed before any submission.
+    for (submit_index, owner, button_label) in validating_submits {
+        let Some(&(fill_index, field_label)) = first_required_fill.get(&owner) else {
+            continue;
+        };
+        if [submit_index, fill_index].into_iter().all(|i| {
+            proposal(snapshot, &actions[i]).is_ok_and(|p| p["classification"] == "ordinary")
+        }) {
+            let mut preparation = actions[fill_index].clone();
+            preparation.preparation_label = Some(format!(
+                "Prepare {button_label:?} — fill {field_label:?} with its supplied value (this step fills one field)"
+            ));
+            actions[submit_index] = preparation;
         }
     }
     for direction in ["down", "up"] {
@@ -630,6 +672,7 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                 operation: "scroll".to_owned(),
                 target: String::new(),
                 value: Some(direction.to_owned()),
+                preparation_label: None,
                 description: format!("Scroll {direction}"),
             });
         }
@@ -638,6 +681,7 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
         operation: "wait".to_owned(),
         target: String::new(),
         value: None,
+        preparation_label: None,
         description: "Wait for a changing page".to_owned(),
     });
     for (operation, description) in [
@@ -651,6 +695,7 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
             operation: operation.to_owned(),
             target: String::new(),
             value: None,
+            preparation_label: None,
             description: description.to_owned(),
         });
     }
@@ -676,6 +721,7 @@ fn batch(actions: Vec<Action>, offset: usize, maximum: usize) -> Vec<Action> {
         operation: "more_controls".to_owned(),
         target: String::new(),
         value: None,
+        preparation_label: None,
         description: format!(
             "Show the next group of controls on this page ({} total)",
             controls.len()
@@ -1111,7 +1157,10 @@ pub(crate) fn execute_with_existing_tab(
                         snapshot["text"],
                         available
                             .iter()
-                            .map(|action| &action.description)
+                            .map(|action| action
+                                .preparation_label
+                                .as_ref()
+                                .unwrap_or(&action.description))
                             .collect::<Vec<_>>()
                     ]))?);
                     if state_key != control_state {
@@ -1192,14 +1241,19 @@ pub(crate) fn execute_with_existing_tab(
                         }
                         alive(budget.deadline)?;
                         let answer = answer?;
-                        offered.get(answer.choice).ok_or("invalid_choice")?
+                        let mut action =
+                            offered.get(answer.choice).ok_or("invalid_choice")?.clone();
+                        if action.preparation_label.is_some() {
+                            action.description.clone_from(&labels[answer.choice]);
+                        }
+                        action
                     } else {
                         offered
                             .iter()
                             .find(|a| a.operation != "wait")
                             .ok_or("no_choices")?
-                    }
-                    .clone();
+                            .clone()
+                    };
                     alive(budget.deadline)?;
                     if selected.operation == "more_controls" {
                         control_offset += offered
@@ -1555,6 +1609,7 @@ mod tests {
             operation: operation.into(),
             target: target.into(),
             value: value.map(str::to_owned),
+            preparation_label: None,
             description: "private description".into(),
         }
     }
@@ -1627,6 +1682,83 @@ mod tests {
             .omit_repeated_invalid_submits(snapshot, &mut menu)
             .unwrap();
         menu
+    }
+
+    #[test]
+    fn validating_submit_offers_one_supplied_fill_on_its_own_form() {
+        let mut page = progress_snapshot();
+        page["choices"] = json!([
+            {"id":"first","operation":"fill","tag":"INPUT","formOwner":1,"label":"First",
+             "current":"","missingRequiredValue":true,"effect":{"destination":[]}},
+            {"id":"second","operation":"fill","tag":"INPUT","formOwner":1,"label":"Second",
+             "aliases":["second-code"],"current":"","missingRequiredValue":true,"effect":{"destination":[]}},
+            {"id":"save","operation":"click","tag":"BUTTON","inputType":"submit","label":"Save",
+             "formOwner":1,"validatingSubmit":true,"effect":{"destination":[]}},
+            {"id":"preview","operation":"click","tag":"BUTTON","inputType":"submit","label":"Preview",
+             "formOwner":1,"effect":{"destination":[]}},
+            {"id":"other","operation":"click","tag":"BUTTON","inputType":"submit","label":"Save",
+             "formOwner":2,"validatingSubmit":true,"effect":{"destination":[]}}
+        ]);
+        let supplied = json!({"First":"alpha", "second-code":"bravo"});
+        let menu = |page: &Value, values: &Value| actions(page, values, true).unwrap();
+        let has = |menu: &[Action], target: &str| menu.iter().any(|a| a.target == target);
+        let first = menu(&page, &supplied);
+        for target in ["first", "second", "preview", "other"] {
+            assert!(has(&first, target));
+        }
+        assert!(!has(&first, "save"));
+        let prepared = &first[2];
+        assert_eq!(prepared.operation, "fill");
+        assert_eq!(prepared.target, "first");
+        assert_eq!(prepared.value.as_deref(), Some("alpha"));
+        let labels = decision_labels(&first, page["choices"].as_array().unwrap(), false, false);
+        assert_eq!(
+            labels[2],
+            r#"Prepare "Save" — fill "First" with its supplied value (this step fills one field)"#
+        );
+        assert!(private_text(&json!(labels), &["this step".into()]).is_err());
+        assert_eq!(
+            base_labels(&first, false)[2],
+            r#"Fill "First" with its provided value"#
+        );
+        let granted = proposal(&page, prepared).unwrap();
+        assert_eq!(granted["operation"], "fill");
+        assert_eq!(granted["target"], "first");
+        assert_eq!(
+            granted["semantic_fingerprint"],
+            proposal(&page, &first[0]).unwrap()["semantic_fingerprint"]
+        );
+        assert!(
+            first
+                .iter()
+                .all(|a| !a.description.contains("alpha") && !a.description.contains("bravo"))
+        );
+        assert!(has(&menu(&page, &json!({})), "save")); // Only generated fills are available.
+        assert!(has(&menu(&page, &json!({"First":""})), "save"));
+        page["choices"][0]["current"] = json!("alpha");
+        page["choices"][0]["missingRequiredValue"] = json!(false);
+        let next = menu(&page, &supplied);
+        assert!(!has(&next, "save"));
+        assert_eq!(
+            next.iter()
+                .find(|a| a.preparation_label.is_some())
+                .unwrap()
+                .target,
+            "second"
+        );
+        page["choices"][1]["current"] = json!("bravo");
+        page["choices"][1]["missingRequiredValue"] = json!(false);
+        assert!(has(&menu(&page, &supplied), "save"));
+        page["choices"][0]["current"] = json!("");
+        page["choices"][0]["nativeInvalid"] = json!(true);
+        assert!(has(&menu(&page, &supplied), "save")); // Another validity error, not valueMissing.
+        page["choices"][0]["missingRequiredValue"] = json!(true);
+        page["choices"][2]["effect"]["destination"] =
+            json!(["https://another.test/search", "post", ""]);
+        assert!(has(&menu(&page, &supplied), "save")); // The submit must retain its scope rejection.
+        page["choices"][2]["effect"]["destination"] = json!([]);
+        page["choices"][2]["label"] = json!("Delete account");
+        assert!(has(&menu(&page, &supplied), "save"));
     }
 
     #[test]
@@ -2037,6 +2169,7 @@ mod tests {
                 operation: "click".to_owned(),
                 target: format!("e{index}"),
                 value: None,
+                preparation_label: None,
                 description: format!("Open article {index}"),
             })
             .collect::<Vec<_>>();
@@ -2250,6 +2383,7 @@ mod tests {
             operation: "submit".to_owned(),
             target: "e1".to_owned(),
             value: None,
+            preparation_label: None,
             description: "Search".to_owned(),
         };
         let snapshot = choice_snapshot(json!({"sensitiveForm":true}));

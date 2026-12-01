@@ -86,6 +86,14 @@ public counters contain only fixed labels and numbers. Provider byte totals
 count successfully parsed responses and their requests. A timed-out request
 can count as a call with unknown byte usage.
 
+When a visible required text field is empty and the caller supplied its value,
+an ordinary native submit button on that form can offer a preparatory choice.
+The choice names the button and the field and performs one admitted fill.
+The next observation determines whether the form needs another field or is
+ready to submit. The actual submission requires its own decision and step.
+Direct fills, buttons on other forms and buttons that bypass native validation
+remain available. Field values stay out of the preparatory caption.
+
 After two attempts at the same native submit leave the observation unchanged,
 the runner can temporarily omit that submit from the choices. This requires
 active native validation and a visible invalid field in the same form with a
