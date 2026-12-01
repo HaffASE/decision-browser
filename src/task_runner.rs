@@ -2267,6 +2267,41 @@ mod tests {
     }
 
     #[test]
+    fn filled_search_form_shows_the_current_queue_on_both_submission_actions() {
+        let mut page = json!({"choices":[
+            {"id":"queue","operation":"select","tag":"SELECT","formOwner":1,"label":"Queue",
+             "options":[{"value":"q1","label":"Access"},{"value":"q2","label":"Network"}]},
+            {"id":"ticket","operation":"fill","tag":"INPUT","inputType":"text","formOwner":1,
+             "label":"Ticket number","current":"R-214","effect":{"destination":["https://example.org/search","post",""]}},
+            {"id":"search","operation":"click","tag":"BUTTON","inputType":"submit","formOwner":1,
+             "label":"Search tickets","effect":{"destination":["https://example.org/search","post",""]}}
+        ]});
+        for (current, selected, alternative) in [("q2", "Network", "q1"), ("q1", "Access", "q2")] {
+            page["choices"][0]["current"] = json!(current);
+            let menu = actions(&page, &json!({"Ticket number":"R-214"}), false).unwrap();
+            let labels = decision_labels(&menu, page["choices"].as_array().unwrap(), false, false);
+            for (operation, caption) in [
+                ("enter", r#"Press Enter in "Ticket number""#),
+                ("submit", r#"Click "Search tickets""#),
+            ] {
+                let index = menu
+                    .iter()
+                    .position(|action| action.operation == operation)
+                    .unwrap();
+                assert_eq!(
+                    labels[index],
+                    format!(
+                        r#"{caption} with current form settings: "Queue" selected "{selected}""#
+                    )
+                );
+            }
+            assert!(menu.iter().any(|action| {
+                action.operation == "select" && action.value.as_deref() == Some(alternative)
+            }));
+        }
+    }
+
+    #[test]
     fn submit_caption_skips_unknown_or_ambiguous_selected_labels() {
         let choice = json!({"operation":"select","tag":"SELECT","formOwner":1,"label":"Session",
             "current":"a","options":[{"value":"a","label":"Morning"}]});
