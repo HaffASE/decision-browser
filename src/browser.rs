@@ -124,6 +124,7 @@ impl Write for CdpSocket {
 
 const COUNTER_HTML: &str = include_str!("../examples/browser-control/counter.html");
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const NETWORK_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 const CDP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 const OBSERVE_COUNTER: &str = "(() => { const count = document.getElementById('count'); const button = document.getElementById('inc'); if (!count || !button || document.readyState !== 'complete') return null; const r = button.getBoundingClientRect(); return {url: location.href, count: Number(count.textContent), label: button.textContent, x: r.x + r.width / 2, y: r.y + r.height / 2, width: r.width, height: r.height}; })()";
@@ -860,7 +861,7 @@ impl Cdp {
             return Ok(());
         }
         let limits = ProbeLimits {
-            deadline: self.deadline.min(Instant::now() + Duration::from_secs(3)),
+            deadline: self.deadline.min(Instant::now() + NETWORK_SETTLE_TIMEOUT),
             guard,
         };
         self.socket.get_ref().set_nonblocking(true)?;
@@ -876,7 +877,7 @@ impl Cdp {
             return Ok(());
         }
         let deadline = limits.map_or_else(
-            || self.deadline.min(Instant::now() + Duration::from_secs(3)),
+            || self.deadline.min(Instant::now() + NETWORK_SETTLE_TIMEOUT),
             |limits| limits.deadline,
         );
         let mut quiet_since = Instant::now();
@@ -964,8 +965,9 @@ impl Cdp {
         params: Value,
         session: Option<&str>,
         deadline: Instant,
-        limits: Option<ProbeLimits<'_>>,
+        network_limits: Option<ProbeLimits<'_>>,
     ) -> BrowserResult<Value> {
+        let limits = network_limits.map(|limits| ProbeLimits { deadline, ..limits });
         self.next_id += 1;
         let id = self.next_id;
         let mut request = json!({"id": id, "method": method, "params": params});
@@ -1015,7 +1017,7 @@ impl Cdp {
                 continue;
             };
             let response: Value = serde_json::from_str(&text)?;
-            if self.process_network_event(&response, limits)? {
+            if self.process_call_event(&response, network_limits)? {
                 continue;
             }
 
@@ -1037,6 +1039,21 @@ impl Cdp {
         }
     }
 
+    fn process_call_event(
+        &mut self,
+        event: &Value,
+        limits: Option<ProbeLimits<'_>>,
+    ) -> BrowserResult<bool> {
+        // A received Fetch callback can require a write even after an optional UI poll expires.
+        let previous = std::mem::replace(
+            &mut self.socket.get_mut().deadline,
+            limits.map(|limits| limits.deadline),
+        );
+        let result = self.process_network_event(event, limits);
+        self.socket.get_mut().deadline = previous;
+        result
+    }
+
     /// Send one read-only observation with a caller-owned deadline. A cutoff
     /// after writing is distinguishable from an uncertain partial write.
     fn call_until(
@@ -1047,17 +1064,47 @@ impl Cdp {
         deadline: Instant,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
+        self.call_with_deadlines(method, params, session, deadline, deadline, guard)
+    }
+
+    fn call_ui_probe(
+        &mut self,
+        params: Value,
+        session: &str,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        self.call_with_deadlines(
+            "Runtime.evaluate",
+            params,
+            Some(session),
+            deadline,
+            Instant::now() + NETWORK_SETTLE_TIMEOUT,
+            guard,
+        )
+    }
+
+    fn call_with_deadlines(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        deadline: Instant,
+        network_deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        let deadline = deadline.min(self.deadline);
         let limits = ProbeLimits {
-            deadline: deadline.min(self.deadline),
+            deadline: network_deadline.min(self.deadline),
             guard,
         };
         guard()?;
-        if Instant::now() >= limits.deadline {
+        if Instant::now() >= deadline {
             return Err(CdpProbeTimeout.into());
         }
         self.socket.get_ref().set_nonblocking(true)?;
-        self.socket.get_mut().deadline = Some(limits.deadline);
-        let result = self.call_with_limits(method, params, session, limits.deadline, Some(limits));
+        self.socket.get_mut().deadline = Some(deadline);
+        let result = self.call_with_limits(method, params, session, deadline, Some(limits));
         self.socket.get_mut().deadline = None;
         self.socket.get_ref().set_nonblocking(false)?;
         result
@@ -1796,6 +1843,120 @@ mod cdp_probe_tests {
         assert_eq!(error.to_string(), "cancelled");
         assert!(started.elapsed() < Duration::from_millis(100));
         assert!(cdp.pending_network.contains_key("incomplete-post"));
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn document_fulfillment_survives_the_ui_observation_cutoff() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (requested, wait_request) = std::sync::mpsc::channel();
+        let (finished, wait_finished) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            let request: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+            assert_eq!(request["method"], "Fetch.getResponseBody");
+            requested.send(request["id"].as_u64().unwrap())?;
+            let fulfillment: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+            assert_eq!(fulfillment["method"], "Fetch.fulfillRequest");
+            assert_eq!(fulfillment["params"]["requestId"], "document-response");
+            for response in [
+                json!({"id":fulfillment["id"],"result":{}}),
+                json!({"sessionId":"owned","method":"Network.loadingFinished",
+                    "params":{"requestId":"routing-post"}}),
+            ] {
+                socket.send(Message::Text(response.to_string().into()))?;
+            }
+            wait_finished.recv_timeout(Duration::from_secs(2))?;
+            socket.get_ref().set_nonblocking(true)?;
+            let next = socket.read();
+            assert!(
+                matches!(next, Err(tungstenite::Error::Io(ref error))
+                if error.kind() == io::ErrorKind::WouldBlock),
+                "unexpected replay: {next:?}"
+            );
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        cdp.process_network_event(&json!({
+            "method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+                "requestId":"document-response", "networkId":"routing-post", "resourceType":"Document",
+                "request":{"url":"https://example.test/notes","method":"POST"},
+                "responseStatusCode":200,
+                "responseHeaders":[{"name":"Content-Type","value":"text/html"}]
+            }
+        }), None)?;
+        let response_id = wait_request.recv_timeout(Duration::from_secs(2))?;
+        let observation_cutoff = Instant::now();
+        cdp.socket.get_mut().deadline = Some(observation_cutoff);
+        let guard = || Ok(());
+        let limits = ProbeLimits {
+            deadline: Instant::now() + Duration::from_secs(1),
+            guard: &guard,
+        };
+        assert!(cdp.process_call_event(
+            &json!({"id":response_id,"result":{
+                "body":"<form><input name='note'></form>", "base64Encoded":false
+            }}),
+            Some(limits)
+        )?);
+        assert_eq!(cdp.socket.get_ref().deadline, Some(observation_cutoff));
+        cdp.settle_network_guarded(&guard)?;
+        assert!(cdp.document_responses.is_empty());
+        assert!(cdp.filter_commands.is_empty());
+        assert!(cdp.pending_network.is_empty());
+        finished.send(())?;
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn document_fulfillment_preserves_cancellation_and_socket_cutoff() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (finished, wait_finished) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            let mut socket = tungstenite::accept(stream)?;
+            wait_finished.recv_timeout(Duration::from_secs(2))?;
+            socket.get_ref().set_nonblocking(true)?;
+            let next = socket.read();
+            assert!(
+                matches!(next, Err(tungstenite::Error::Io(ref error))
+                if error.kind() == io::ErrorKind::WouldBlock),
+                "cancelled write was queued: {next:?}"
+            );
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        cdp.document_responses.insert(
+            7,
+            json!({
+                "requestId":"document-response", "responseCode":200, "responseHeaders":[]
+            }),
+        );
+        cdp.filter_commands.insert(7);
+        let observation_cutoff = Instant::now();
+        cdp.socket.get_mut().deadline = Some(observation_cutoff);
+        let cancelled = || Err(failure("cancelled"));
+        let limits = ProbeLimits {
+            deadline: Instant::now() + Duration::from_secs(1),
+            guard: &cancelled,
+        };
+        let error = cdp
+            .process_call_event(
+                &json!({"id":7,"result":{
+                    "body":"<form></form>", "base64Encoded":false
+                }}),
+                Some(limits),
+            )
+            .unwrap_err();
+        assert_eq!(error.to_string(), "cancelled");
+        assert_eq!(cdp.socket.get_ref().deadline, Some(observation_cutoff));
+        finished.send(())?;
         peer.join().expect("test WebSocket peer panicked")
     }
 

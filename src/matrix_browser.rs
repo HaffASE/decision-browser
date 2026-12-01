@@ -901,6 +901,19 @@ impl MatrixPage {
         Self::eval_result(result)
     }
 
+    fn eval_ui_probe(
+        &mut self,
+        expression: &str,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        let params = self.eval_params(expression)?;
+        let result = self
+            .cdp
+            .call_ui_probe(params, &self.session, deadline, guard)?;
+        Self::eval_result(result)
+    }
+
     fn prepare_ui_probe(
         &mut self,
         operation: &str,
@@ -914,7 +927,7 @@ impl MatrixPage {
         let operation = serde_json::to_string(operation)?;
         let url = serde_json::to_string(&self.observed_url)?;
         let deadline = Instant::now() + ORDINARY_SETTLE;
-        match self.eval_until(
+        match self.eval_ui_probe(
             &format!("{UI_SETTLEMENT}({element},{operation},{url})"),
             deadline,
             guard,
@@ -945,7 +958,7 @@ impl MatrixPage {
             if deadline.saturating_duration_since(Instant::now()) < STATE_POLL {
                 return Ok(UiSettlement::WindowElapsed);
             }
-            match self.eval_until(
+            match self.eval_ui_probe(
                 "globalThis.__matrixSettle?.poll() ?? 'document_changed'",
                 deadline,
                 guard,
