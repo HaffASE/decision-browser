@@ -64,6 +64,7 @@ The same published executable was also exercised against owned loopback counters
 | Codex App Server, task_scope | Three effects, zero forms, verified artifact |
 | Codex App Server, standard_form, scripted acceptance | Three effects, one form, verified artifact |
 | Codex App Server, standard_form, scripted decline | blocked/admission_declined, zero effects and provider calls |
+| Codex App Server, standard_form, scripted `reviewed: false` | One form, blocked/admission_declined, zero effects and provider calls |
 | Codex CLI 0.172.0, `codex exec` | Three effects, three provider calls, verified artifact, exit code 0 |
 | Codex TUI, standard_form, acceptance | Form response observed, three effects, three provider calls, verified artifact |
 | Existing headed Chrome | Two original tabs preserved, selected tab unchanged across 37 observations, task tab closed |
@@ -72,5 +73,7 @@ The same published executable was also exercised against owned loopback counters
 The native Codex TUI supervisor terminated the CLI with SIGTERM after capturing the completed task and removed its temporary directory. Native Claude form interaction has no completed result. The completed Claude CLI check used a local endpoint and establishes that client protocol path.
 
 In the first three native Codex TUI attempts intended to exercise refusal, one ended without a resolved form outcome and two completed with three counter increments each. The third attempt's stdio transcript records the client sending `{"action":"accept","content":{"reviewed":true}}`. The terminal recording shows the initial selection at `True`. It does not identify which input submitted the form.
+
+In the fourth native attempt the server reported `blocked / admission_expired` 118.979 seconds after emitting the form. Codex sent `cancel` 20 milliseconds later. The fixture recorded zero requests to increment the counter and zero provider calls. A timely human selection of `False` in the Codex TUI remains unverified. In the separate App Server check, submitting `{"action":"accept","content":{"reviewed":false}}` before expiry produced `blocked / admission_declined`.
 
 The live matrices above cover the recorded macOS environment. The same live matrix on Linux needs separate evidence. [Reproduction instructions](../../verification.md#published-product-mcp-matrix)

@@ -2669,8 +2669,65 @@
             "reviewed": true
           }
         }
+      },
+      {
+        "attempt": 4,
+        "source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-expired-attempt4/summary.json",
+          "sha256": "7bc556109f7ef9c88767cc21eb7cfdea053ec3903f154526d8f4f55b13b85f11"
+        },
+        "oracle_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-expired-attempt4/oracle.json",
+          "sha256": "870428953d5bc4d4bac761ceca26feb8ae017a6d43f2d7c1f12f1baa0db2fa20"
+        },
+        "wire_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-expired-attempt4/mcp-stdio.jsonl",
+          "sha256": "6ff6f894590a789a108b84d24334e258497e61b729899aac804b04849a70d645"
+        },
+        "expected": "decline",
+        "observed": "expired",
+        "terminal": "blocked",
+        "reason": "admission_expired",
+        "seconds_to_blocked": 118.979,
+        "late_form_response": {
+          "action": "cancel"
+        },
+        "counter": 0,
+        "provider_calls": 0,
+        "external_model_calls": 0
       }
-    ]
+    ],
+    "codex_app_server_reviewed_false": {
+      "source": {
+        "path": ".review/status-followup-2026-12-01/clients/codex-form-reviewed-false/summary.json",
+        "sha256": "4018e63a9618ae9ba16a8da290a53f625c912f9e05db36bebb1ea81d83ffe58a"
+      },
+      "terminal_source": {
+        "path": ".review/status-followup-2026-12-01/clients/codex-form-reviewed-false/terminal.json",
+        "sha256": "f2a01ffafa5c42b901cb09bf207da37726914a363f2f6a706b007009b69d0706"
+      },
+      "oracle_source": {
+        "path": ".review/status-followup-2026-12-01/clients/codex-form-reviewed-false/oracle.json",
+        "sha256": "ad169f5ada857f0d76134664b779c8b96ea7a9f0229a938bf6042b58b4187a55"
+      },
+      "protocol_source": {
+        "path": ".review/status-followup-2026-12-01/clients/codex-form-reviewed-false/app-server.jsonl",
+        "sha256": "cf79c8c2f7039b2eb711ae52880b355f086f61dc00d3daa91b8b0867116f8493"
+      },
+      "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+      "interaction": "scripted",
+      "form_response": {
+        "action": "accept",
+        "content": {
+          "reviewed": false
+        }
+      },
+      "terminal": "blocked",
+      "reason": "admission_declined",
+      "counter": 0,
+      "provider_calls": 0,
+      "forms": 1
+    }
   },
   "execution_metadata": {
     "record_source": {
