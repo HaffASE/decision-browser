@@ -17,7 +17,10 @@ Read `capabilities` for the connected server's active policy. Use
 
 1. Call `start_task` once with the agreed URL, goal, checks, values, and limits.
    Keep its run ID. If the response is lost, use `get_task` without a run ID to
-   recover the retained run. A missing run does not establish what happened.
+   recover the current run, or the most recent completed run. Coordinate
+   callers during recovery. If another caller started a task in between, an
+   ID-less result may describe that task and cannot identify the original goal.
+   A missing run does not establish what happened.
 2. Poll `get_task` with the run ID. Under `standard_form`, when it returns a
    pending proposal, call `present_admission` with the exact run ID, proposal ID,
    and digest. The host
@@ -30,5 +33,11 @@ Read `capabilities` for the connected server's active policy. Use
    requires inspecting the browser before deciding whether another run is safe.
 4. If asked to stop, call `cancel_task` for the retained run and poll until
    cleanup finishes. Preserve the original request limits throughout the run.
+
+After cleanup completes, the next task can start. Earlier results and artifacts
+remain available by exact run ID for 120 seconds. `busy` means the current task
+is active or cleaning up. `retention_limit` means the 32-run or 100 MiB artifact
+capacity would be exceeded. Read needed evidence and wait for older results to
+expire before starting again.
 
 Never pass credentials, session data, or unrelated form values to the server.

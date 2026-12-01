@@ -5,6 +5,14 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+- Start the next browser task as soon as the previous task finishes cleanup.
+  Earlier results and artifacts remain available by run ID for 120 seconds.
+- Identify the responding build in `capabilities`. Show the selected
+  installation scope, CLI version and verifiable registered runtime versions
+  in `doctor` and `install-status`.
+- Read the public quick-start page without a model and verify its document
+  title. Add repeatable checks for Glama startup, extraction and artifact hashes.
+
 ## [0.4.0] - 2026-11-30
 
 - Start ordinary browser tasks without a Decision Browser form by default.

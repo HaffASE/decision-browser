@@ -78,7 +78,7 @@ jobs:
           node-version: '24'
 
       - name: Test the optional native launcher
-        run: node --test npm/test/*.test.cjs
+        run: node --test npm/test/*.test.cjs deploy/glama/smoke.test.cjs
 
       - name: Build and inspect the native candidate
         env:
@@ -93,6 +93,13 @@ jobs:
           sh scripts/smoke-native-package.sh "$RUNNER_TEMP/native-candidate" 2>&1 | tee "$RUNNER_TEMP/native-evidence/archive-smoke.log"
           package=("$RUNNER_TEMP/native-candidate/"*.tgz)
           npm --cache "$RUNNER_TEMP/offline-npm-cache" exec --offline --yes --package="${package[0]}" -- decision-browser --version
+
+      - name: Run the Glama startup and extraction checks on Linux
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          export DECISION_BROWSER_GLAMA_NATIVE="$RUNNER_TEMP/native-candidate/npm/native/decision-browser"
+          deploy/glama/start-glama --smoke "$RUNNER_TEMP/native-evidence/glama" "$GITHUB_SHA"
 
       - name: Upload verification evidence and native candidates
         if: always()

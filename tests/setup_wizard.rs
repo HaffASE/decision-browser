@@ -483,6 +483,50 @@ mod unix {
             &home,
         ));
         assert_eq!(initial_status["status"], "clear");
+        assert_eq!(initial_status["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(initial_status["installation_scope"], "user");
+        assert_eq!(initial_status["installation_root"], home.to_str().unwrap());
+        let receipt: Value = serde_json::from_slice(
+            &fs::read(home.join(".decision-browser-install/native-manifest.json")).unwrap(),
+        )
+        .unwrap();
+        use sha2::Digest;
+        let runtime_digest = sha2::Sha256::digest(fs::read(&original_binary).unwrap())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        for client in ["codex", "claude"] {
+            assert_eq!(
+                receipt["user_clients"][client]["runtime_version"],
+                env!("CARGO_PKG_VERSION")
+            );
+            assert_eq!(
+                receipt["user_clients"][client]["runtime_sha256"],
+                runtime_digest
+            );
+            assert_eq!(
+                initial_status["clients"][client]["runtime_version"],
+                env!("CARGO_PKG_VERSION")
+            );
+            assert_eq!(
+                initial_status["clients"][client]["version_status"],
+                "verified"
+            );
+            assert_eq!(
+                initial_status["clients"][client]["executable_path"],
+                original_binary.to_str().unwrap()
+            );
+        }
+        let mut doctor = PtyProcess::start(&["doctor", "--global"], &other_project, &home);
+        assert!(doctor.finish().success(), "{}", doctor.output);
+        assert!(
+            doctor
+                .output
+                .contains(&format!("Decision Browser {}", env!("CARGO_PKG_VERSION")))
+        );
+        assert!(doctor.output.contains("Installation      user"));
+        assert!(doctor.output.contains("(verified)"));
+        assert!(!doctor.output.trim_start().starts_with('{'));
         assert_eq!(
             initial_status["clients"]["codex"]["registration_matches"],
             true

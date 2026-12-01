@@ -55,14 +55,24 @@ pub fn dispatch(args: &[String]) -> Result<()> {
     match options.command.as_str() {
         "doctor" | "install-status" => {
             let mut report = inspect_at(&location)?;
+            report["version"] = json!(env!("CARGO_PKG_VERSION"));
+            report["executable"] = json!(std::env::current_exe()?);
+            report["installation_scope"] = json!(match location.scope {
+                Scope::Project => "project",
+                Scope::User => "user",
+            });
+            report["installation_root"] = json!(location.root);
             if options.command == "doctor" {
                 report["provider"] = crate::provider::production_provider_status();
-                report["version"] = json!(env!("CARGO_PKG_VERSION"));
                 report["platform"] = json!(std::env::consts::OS);
                 report["architecture"] = json!(std::env::consts::ARCH);
                 report["chrome_available"] = json!(crate::browser::chrome_executable().is_ok());
             }
-            println!("{report}");
+            if options.json || !interactive_terminal() {
+                println!("{report}");
+            } else {
+                print!("{}", diagnostic_summary(&report));
+            }
             Ok(())
         }
         "recover-install" => {
@@ -1185,18 +1195,30 @@ fn install_at(
     if uninstall && changes.is_empty() {
         return Ok(());
     }
-    let relative = format!("{STATE}/native-manifest.json");
-    changes.push(change(
-        &relative,
-        read(&checked(project, &relative)?)?,
-        Some(serde_json::to_vec(&manifest)?),
-    ));
     // All registrations, skill hashes and paths have passed preflight before an
     // executable candidate is created. A candidate is retained once its intent
     // could have activated a client, so recovery can preserve running callers.
     let mut staged = runtime
         .map(|runtime| StagedRuntime::prepare(runtime, source))
         .transpose()?;
+    if let Some(staged) = &staged {
+        let same_as_cli = std::env::current_exe()
+            .ok()
+            .and_then(|path| file_checksum(&path).ok())
+            .is_some_and(|hash| hash == staged.hash);
+        for client in clients {
+            manifest[field][client]["runtime_sha256"] = json!(staged.hash);
+            if same_as_cli {
+                manifest[field][client]["runtime_version"] = json!(env!("CARGO_PKG_VERSION"));
+            }
+        }
+    }
+    let relative = format!("{STATE}/native-manifest.json");
+    changes.push(change(
+        &relative,
+        read(&checked(project, &relative)?)?,
+        Some(serde_json::to_vec(&manifest)?),
+    ));
     let result = transaction_at(location, changes);
     let intent = checked(project, &format!("{STATE}/native-intent.json"))?;
     if (result.is_ok() || intent.exists())
@@ -1362,6 +1384,144 @@ fn probe(binary: &Path) -> Result<()> {
     }
 }
 
+fn installed_version(
+    root: &Path,
+    record: &Value,
+    registration_matches: bool,
+    cli_digest: Option<&str>,
+) -> Value {
+    let mut result = json!({
+        "runtime_version": null,
+        "version_status": "unavailable",
+        "executable_path": record["config"]["command"],
+    });
+    let checked_version = (|| -> std::result::Result<&str, &'static str> {
+        let binary = record["config"]["command"]
+            .as_str()
+            .map(Path::new)
+            .ok_or("not_registered")?;
+        if !registration_matches {
+            return Err("registration_mismatch");
+        }
+        let runtime_root = root.join(STATE).join("native-runtimes");
+        let relative = binary
+            .strip_prefix(&runtime_root)
+            .map_err(|_| "unmanaged_path")?;
+        let components = relative.components().collect::<Vec<_>>();
+        let filename = if cfg!(windows) {
+            "decision-browser.exe"
+        } else {
+            "decision-browser"
+        };
+        if components.len() != 2
+            || !components
+                .iter()
+                .all(|part| matches!(part, Component::Normal(_)))
+            || binary.file_name().and_then(|name| name.to_str()) != Some(filename)
+        {
+            return Err("unmanaged_path");
+        }
+        let relative = binary.strip_prefix(root).map_err(|_| "unmanaged_path")?;
+        let binary =
+            checked(root, relative.to_str().ok_or("unmanaged_path")?).map_err(|_| "unsafe_path")?;
+        let bytes = read_bounded(&binary, 128 * 1024 * 1024)
+            .map_err(|_| "unsafe_executable")?
+            .ok_or("missing_executable")?;
+        let digest = checksum(&bytes);
+        if let Some(expected) = record["runtime_sha256"].as_str() {
+            if digest != expected {
+                return Err("executable_changed");
+            }
+            if let Some(version) = record["runtime_version"].as_str().filter(|version| {
+                !version.is_empty()
+                    && version.len() <= 64
+                    && version
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))
+            }) {
+                return Ok(version);
+            }
+        }
+        if cli_digest == Some(digest.as_str()) {
+            return Ok(env!("CARGO_PKG_VERSION"));
+        }
+        Err("version_not_recorded")
+    })();
+    match checked_version {
+        Ok(version) => {
+            result["runtime_version"] = json!(version);
+            result["version_status"] = json!("verified");
+        }
+        Err(reason) => result["version_status"] = json!(reason),
+    }
+    result
+}
+
+fn diagnostic_summary(report: &Value) -> String {
+    use std::fmt::Write;
+    let text = |value: &Value| value.as_str().unwrap_or("unavailable").to_owned();
+    let mut summary = format!(
+        "Decision Browser {}\nCLI executable    {}\nInstallation      {} ({})\nStatus            {}\n",
+        text(&report["version"]),
+        text(&report["executable"]),
+        text(&report["installation_scope"]),
+        text(&report["installation_root"]),
+        text(&report["status"]),
+    );
+    if let Some(reason) = report["reason"].as_str() {
+        let _ = writeln!(summary, "Reason            {reason}");
+    }
+    if let Some(recovery) = report["recovery"].as_str() {
+        let _ = writeln!(summary, "Recovery          {recovery}");
+    }
+    if let Some(clients) = report["clients"].as_object() {
+        for (client, record) in clients {
+            let _ = writeln!(
+                summary,
+                "{}    {} ({})",
+                client_label(client),
+                text(&record["runtime_version"]),
+                text(&record["version_status"])
+            );
+            if let Some(path) = record["executable_path"].as_str() {
+                let _ = writeln!(summary, "  Executable      {path}");
+            }
+            let _ = writeln!(
+                summary,
+                "  Registration    {}",
+                if record["registration_matches"] == true {
+                    "matches"
+                } else {
+                    "unavailable or changed"
+                }
+            );
+        }
+    }
+    if let Some(available) = report["chrome_available"].as_bool() {
+        let _ = writeln!(summary, "Chrome available  {available}");
+    }
+    if let (Some(platform), Some(architecture)) =
+        (report["platform"].as_str(), report["architecture"].as_str())
+    {
+        let _ = writeln!(summary, "Platform          {platform} {architecture}");
+    }
+    if let Some(provider) = report["provider"].as_object() {
+        let _ = writeln!(
+            summary,
+            "Provider          {} (configured {})",
+            text(&provider["provider"]),
+            provider
+                .get("provider_ready")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        );
+        if let Some(error) = provider.get("provider_error").and_then(Value::as_str) {
+            let _ = writeln!(summary, "Provider issue    {error}");
+        }
+    }
+    summary
+}
+
 #[cfg(test)]
 fn inspect(project: &Path) -> Result<Value> {
     inspect_at(&Location::project(project.into()))
@@ -1466,6 +1626,9 @@ fn inspect_at(location: &Location) -> Result<Value> {
         }
     }
     let manifest = manifest(project)?;
+    let cli_digest = std::env::current_exe()
+        .ok()
+        .and_then(|path| file_checksum(&path).ok());
     let mut clients = json!({});
     for client in ["codex", "claude"] {
         let record = &manifest[clients_field(location.scope)][client];
@@ -1505,6 +1668,12 @@ fn inspect_at(location: &Location) -> Result<Value> {
             .is_some_and(|p| Path::new(p).is_file());
         clients[client] =
             json!({"registration_matches":registration,"executable_present":executable});
+        clients[client].as_object_mut().unwrap().extend(
+            installed_version(project, record, registration, cli_digest.as_deref())
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
         if location.scope == Scope::User {
             let skill_matches = if let Some(expected) = record["skill_sha256"].as_str() {
                 let destination = location.target(location.skill_key(client))?;
@@ -1645,6 +1814,110 @@ mod tests {
     impl Drop for Project {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn diagnostic_verifies_recorded_versions_and_supports_older_receipts() -> Result<()> {
+        let project = Project::new();
+        let filename = if cfg!(windows) {
+            "decision-browser.exe"
+        } else {
+            "decision-browser"
+        };
+        let binary = checked(
+            &project.0,
+            &format!("{STATE}/native-runtimes/test/{filename}"),
+        )?;
+        write_atomic(&binary, Some(b"recorded executable bytes"))?;
+        let digest = file_checksum(&binary)?;
+        let mut record = json!({"config":{"command":binary},
+            "runtime_version":"0.3.0", "runtime_sha256":digest});
+        let report = installed_version(&project.0, &record, true, None);
+        assert_eq!(report["runtime_version"], "0.3.0");
+        assert_eq!(report["version_status"], "verified");
+        assert_eq!(
+            installed_version(&project.0, &record, false, None)["version_status"],
+            "registration_mismatch"
+        );
+        record.as_object_mut().unwrap().remove("runtime_version");
+        record.as_object_mut().unwrap().remove("runtime_sha256");
+        assert_eq!(
+            installed_version(&project.0, &record, true, None)["version_status"],
+            "version_not_recorded"
+        );
+        assert_eq!(
+            installed_version(&project.0, &record, true, Some(&digest))["runtime_version"],
+            env!("CARGO_PKG_VERSION")
+        );
+        record["runtime_version"] = json!("0.3.0");
+        record["runtime_sha256"] = json!(digest);
+        write_atomic(&binary, Some(b"changed executable"))?;
+        assert_eq!(
+            installed_version(&project.0, &record, true, None)["version_status"],
+            "executable_changed"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diagnostic_reads_runtime_without_executing_and_rejects_external_paths() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let project = Project::new();
+        let binary = checked(
+            &project.0,
+            &format!("{STATE}/native-runtimes/test/decision-browser"),
+        )?;
+        let marker = project.0.join("executed");
+        let script = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
+        write_atomic(&binary, Some(script.as_bytes()))?;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+        let record = json!({"config":{"command":binary}, "runtime_version":"0.3.0",
+            "runtime_sha256":file_checksum(&binary)?});
+        assert_eq!(
+            installed_version(&project.0, &record, true, None)["runtime_version"],
+            "0.3.0"
+        );
+        assert!(!marker.exists());
+        let outside = json!({"config":{"command":"/usr/bin/true"}});
+        assert_eq!(
+            installed_version(&project.0, &outside, true, None)["version_status"],
+            "unmanaged_path"
+        );
+        fs::remove_file(&binary)?;
+        std::os::unix::fs::symlink("/usr/bin/true", &binary)?;
+        assert_eq!(
+            installed_version(&project.0, &record, true, None)["version_status"],
+            "unsafe_path"
+        );
+        assert_eq!(
+            installed_version(&project.0, &Value::Null, false, None)["version_status"],
+            "not_registered"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostic_summary_identifies_cli_scope_and_unavailable_runtime() {
+        let report = json!({
+            "version":"0.4.0", "executable":"/bundle/decision-browser",
+            "installation_scope":"user", "installation_root":"/home/test",
+            "status":"clear", "chrome_available":true,
+            "clients":{"codex":{"runtime_version":"0.3.0","version_status":"verified",
+                "executable_path":"/home/test/.decision-browser-install/native-runtimes/test/decision-browser",
+                "registration_matches":true}, "claude":{"runtime_version":null,
+                "version_status":"not_registered","registration_matches":false}},
+        });
+        let summary = diagnostic_summary(&report);
+        for expected in [
+            "Decision Browser 0.4.0",
+            "user (/home/test)",
+            "Codex    0.3.0 (verified)",
+            "Claude Code    unavailable (not_registered)",
+            "Chrome available  true",
+        ] {
+            assert!(summary.contains(expected), "{summary}");
         }
     }
 

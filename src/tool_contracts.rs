@@ -463,6 +463,17 @@ mod tests {
             .find(|tool| tool["name"] == "capabilities")
             .unwrap();
         let root = &definition["outputSchema"];
+        assert!(matches_schema(
+            &json!(env!("CARGO_PKG_VERSION")),
+            &root["properties"]["server_version"],
+            root
+        ));
+        assert!(
+            !root["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("server_version"))
+        );
         let schema = &root["properties"]["extract"];
         let capability = json!({
             "version":1,"modes":["main","text","links","tables"],

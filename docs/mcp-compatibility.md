@@ -1,13 +1,35 @@
 # MCP compatibility
 
+The retention and `server_version` changes below are in the development
+build. Published 0.4.0 retains one run and its artifacts until expiry.
+
 Decision Browser implements JSON-RPC stdio MCP in Rust. The server advertises
 protocol version `2025-11-25` and six tools. Its checked-in discovery schemas
 preserve the public input and output fields.
 
+`capabilities.server_version` identifies the responding process build and
+matches `initialize.serverInfo.version`. It can differ from the newly installed
+binary until the client restarts its MCP connection. Older servers may omit it.
+
 Arguments use strict JSON types and reject unknown fields. A JSON-encoded object
 inside a string fails validation. An omitted or JSON-null `get_task.run_id`
-recovers the current retained run. Tool domain errors use `isError: true` and the
+recovers the current run, or the most recent completed run. Earlier completed
+runs require their exact IDs. Tool domain errors use `isError: true` and the
 fixed `{"error": "code"}` envelope.
+Callers should coordinate lost-response recovery. Another caller can start a
+newer task before recovery, so the ID-less snapshot alone cannot identify the
+original goal.
+
+After browser cleanup, the next task can start while prior results and
+artifacts remain readable for 120 seconds after completion. The server admits
+one active task and retains at most 32 runs with a 100 MiB artifact reservation
+limit. `busy` means a task is active or cleaning up. `retention_limit` means
+starting another task would exceed the retained run count or artifact capacity.
+Ordinary tasks reserve `max_stored_bytes`; extraction reserves the smaller of
+that limit and `extract.max_bytes`.
+Preserve needed evidence and wait for completed runs to expire before starting
+again. Cancelling a completed run returns its final snapshot without affecting
+another run. Restarting the server loses the retained state.
 
 Version 0.4.0 defaults to `task_scope`, which starts ordinary tasks
 without an admission form. Standard-form admission is optional and uses

@@ -410,6 +410,10 @@ impl ExtractFixture {
                 recorded.lock().unwrap().push((method, path.clone()));
                 let (status, extra, body) = match path.split('?').next().unwrap_or_default() {
                     "/read" => ("200 OK", String::new(), extract_page()),
+                    "/example" => (
+                        "200 OK", String::new(),
+                        "<!doctype html><title>Example Domain</title><main><p>Example text.</p></main>".into(),
+                    ),
                     "/large" => (
                         "200 OK",
                         String::new(),
@@ -642,6 +646,23 @@ fn assert_extract_envelope(value: &Value, mode: &str, url: &str) {
     assert_eq!(value["title"], "Public title");
     assert_eq!(value["truncated"], false);
     assert_eq!(value["truncation_reasons"], json!([]));
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_quick_start_verifies_title_and_reads_the_hashed_artifact() {
+    let mut request: Value =
+        serde_json::from_str(include_str!("../examples/live-readonly-task.json")).unwrap();
+    let fixture = ExtractFixture::start(None);
+    request["start_url"] = json!(fixture.url("/example"));
+    let mut client = extract_client("task_scope", None, None);
+    let result = start_extract(&mut client, request);
+    assert_eq!(result["terminal"], "verified", "{result}");
+    let bytes = artifact_bytes(&mut client, &result, "structured", 128);
+    let artifact: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(artifact["title"], "Example Domain");
+    assert_eq!(artifact["data"]["text"], "Example text.");
+    assert_eq!(artifact["truncated"], false);
 }
 
 #[test]
@@ -1023,5 +1044,60 @@ fn extraction_existing_chrome_closes_only_its_task_tab_without_a_form() {
     assert_eq!(artifact["data"]["text"], "А Б\nВ\nГ\nНижний абзац");
     assert_eq!(chrome.targets(), before);
     assert!(chrome.child.try_wait().unwrap().is_none());
+    assert!(fixture.requests().iter().all(|(method, _)| method == "GET"));
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_sequential_runs_keep_prior_artifacts_and_isolate_cancellation() {
+    let fixture = ExtractFixture::start(None);
+    let mut client = extract_client("task_scope", None, None);
+    let first = start_extract(&mut client, extract_request(&fixture.url("/read"), "main"));
+    let first_bytes = artifact_bytes(&mut client, &first, "structured", 127);
+    let second_start = client.tool(
+        "start_task",
+        json!({"request":extract_request(&fixture.url("/read"), "tables")}),
+    );
+    assert_ne!(second_start["result"]["isError"], true, "{second_start}");
+    let second_id = second_start["result"]["structuredContent"]["result"]["run_id"].clone();
+    assert_ne!(second_id, first["run_id"]);
+    let recovered = client.tool("get_task", json!({}));
+    assert_eq!(
+        recovered["result"]["structuredContent"]["result"]["run_id"],
+        second_id
+    );
+    let cancelled = client.tool("cancel_task", json!({"run_id":first["run_id"]}));
+    assert_eq!(cancelled["result"]["structuredContent"]["result"], first);
+    let stale_form = client.tool(
+        "present_admission",
+        json!({
+            "run_id":first["run_id"],"proposal_id":"old","digest":"0".repeat(64)
+        }),
+    );
+    assert_eq!(
+        stale_form["result"]["structuredContent"]["error"],
+        "presentation_resolved"
+    );
+    let second = wait_extract(&mut client, second_start);
+    assert_eq!(second["terminal"], "completed_unverified");
+    let second_bytes = artifact_bytes(&mut client, &second, "resource", 127);
+    assert_ne!(first_bytes, second_bytes);
+    assert_eq!(
+        artifact_bytes(&mut client, &first, "resource", 113),
+        first_bytes
+    );
+    let mut invalid_next = extract_request(&fixture.url("/read"), "main");
+    invalid_next.as_object_mut().unwrap().remove("extract");
+    let rejected = client.tool("start_task", json!({"request":invalid_next}));
+    assert_eq!(
+        rejected["result"]["structuredContent"]["error"],
+        "provider_unavailable"
+    );
+    let recovered = client.tool("get_task", json!({"run_id":null}));
+    assert_eq!(recovered["result"]["structuredContent"]["result"], second);
+    assert_eq!(
+        artifact_bytes(&mut client, &first, "structured", 97),
+        first_bytes
+    );
     assert!(fixture.requests().iter().all(|(method, _)| method == "GET"));
 }

@@ -88,6 +88,20 @@ Select `codex`, `claude` or `both` where a client is required.
 | Preview recovery | `recover-install --global` |
 | Remove registered clients | `uninstall both --global` |
 
+In the development build, `doctor` and `install-status` identify the version and path of the CLI you
+invoked, the selected installation scope and its root directory. For each
+client they also report the registered executable path, its runtime version,
+and whether the registration matches the managed installation. A terminal
+shows a readable summary. Use `--json` for these fields in machine output.
+
+New installations record the runtime version and executable SHA-256 in their
+managed receipt. Diagnostics verify the executable's bytes against that receipt.
+An older receipt can also report its version when the executable is identical
+to the CLI being invoked. Otherwise its version is unavailable with a reason.
+Diagnostics read the registered executable without starting it. The report
+describes the executable that the client will launch. Restart the coding client
+after an upgrade to use that executable in a new MCP session.
+
 Recovery previews the selected installation. Add `--apply` after inspecting a
 recoverable result. Invoke Decision Browser through the extracted executable
 or `npm exec` as usual. The `--global` flag controls MCP and skill

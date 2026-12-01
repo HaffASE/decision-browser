@@ -54,6 +54,28 @@ The tests assert terminal status and artifact IDs; retain the test output with
 the tested commit. This command is the local fixture path, not a claim that the
 current candidate has passed it.
 
+### Public page content checks
+
+Use a provider-free extraction to exercise public HTTP access. Supply a new
+output directory for each page, the full source revision, the document title
+and a literal expected in the returned text. The verifier checks the title
+through MCP, independently checks the text in the extracted artifact, and
+verifies chunk and whole-artifact hashes.
+
+```sh
+node deploy/glama/smoke.cjs "$NATIVE" "$NEW_OUTPUT" "$REVISION" "$URL" "$TITLE" "$TEXT"
+```
+
+| URL | Document title | Expected text |
+| --- | --- | --- |
+| `https://example.com/` | Example Domain | documentation examples |
+| `https://www.iana.org/help/example-domains` | Example Domains | not available for registration or transfer |
+| `https://www.w3.org/History/19921103-hypertext/hypertext/WWW/TheProject.html` | The World Wide Web project | universal access to a large universe of documents |
+
+CI serves the quick-start fixture on loopback. The public cases can be run
+separately when qualifying a release and retain each site's outcome at that
+time. [Hosted startup verification](glama.md)
+
 ## UI settlement A/B acceptance
 
 The isolated `ui_settle_ab` example measures the fixed-wait baseline against a
@@ -214,6 +236,53 @@ confirmation rate beside elapsed time. Keep targeted reruns as additional
 attempts, and preserve original full-run failures. This standalone matrix tests
 the matrix runner. Use the Codex product acceptance for MCP confirmation and
 artifact lifecycle evidence.
+
+### Published executable through MCP
+
+The `product_matrix` example applies the same 21 fixture goals and limits to
+an explicitly selected product executable through its six-tool stdio surface.
+It starts a fresh server per case, translates the corpus page checks into
+product checks and requires both a `verified` functional result and the
+independent fixture oracle. Each confirmed case must use at least one provider
+call and the server must exit cleanly. A corpus case can fail under the
+product's admission or origin rules even when the standalone matrix passes.
+
+Build the harness and supply the SHA-256 of the executable extracted from the
+release archive. Choose a new output file for each route.
+
+```sh
+cargo build --locked --release --example product_matrix
+./target/release/examples/product_matrix --list
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 jev /absolute/path/new-product-jev.jsonl
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 luna /absolute/path/new-product-luna.jsonl
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 gemini /absolute/path/new-product-gemini.jsonl
+```
+
+Append case names to run a subset. One complete pass permits at most 312
+provider calls per route, 936 for the three routes. Agree on a spending
+allowance for those call ceilings before using paid APIs.
+The harness makes one attempt per requested case and never automatically
+repeats a failed or uncertain browser action.
+
+The child process receives only the chosen route's named credential variable,
+normal system paths, the selected Chrome executable and an absent provider
+profile path. Remote endpoint and model overrides are excluded, so these runs
+use the shipped route presets. On macOS the product may read the preset route's
+Keychain item. The `local` route additionally requires explicit
+`DECISION_BROWSER_ENDPOINT` and `DECISION_BROWSER_MODEL` for a synthetic
+loopback provider. Such a run establishes transport and fixture behavior.
+
+JSONL begins with the executable and harness hashes, cases and call ceiling,
+retains every attempted case's request, run ID, terminal snapshot, oracle and
+verified artifact hashes, and ends with aggregate counts. Product MCP does
+not expose the model returned by each provider response. The report records
+that limit. This harness does
+not exercise the client confirmation UI. Keep the native client evidence with
+the release qualification record.
+Each case also records the server's stderr byte count, streaming SHA-256 and
+whether capture reached EOF. Only fixed recognized startup lines appear in
+the report. Protocol failures retain the numeric JSON-RPC code while omitting
+the server's error message and data.
 
 ## Hosted checks and releases
 

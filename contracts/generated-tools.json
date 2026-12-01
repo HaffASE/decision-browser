@@ -1,7 +1,7 @@
 [
   {
     "name": "start_task",
-    "description": "Start one asynchronous browser task that can interact with external pages.\n\nCall once for a new task, after checking capabilities and agreeing the scope\nwith the user. This launches real work; it is not a preview or an approval.\nReturns result (including run_id) and pending_proposal, initially often null\nwith reason preparing_admission. Poll get_task; when awaiting_human_admission\nwith a pending proposal, use present_admission with its exact identifiers.\nIf the start response is lost, call get_task without run_id to recover the\nsingle retained run. Never retry start_task automatically: a retry can start\nnew work after retention expires. busy means a run is still retained.\nTool errors use isError=true and {\"error\": code}; inspect them before acting.\n\nOptional extract reads one exact HTTP(S) page without a model call or input.\nChoose main, text, links or tables with an optional byte budget. Empty values\nand visual=false are required. Existing admission, privacy and independent\nchecks still apply; read the resulting page_extract artifact through read_artifact.\n",
+    "description": "Start one asynchronous browser task that can interact with external pages.\n\nCall once for a new task, after checking capabilities and agreeing the scope\nwith the user. This launches real work; it is not a preview or an approval.\nReturns result (including run_id) and pending_proposal, initially often null\nwith reason preparing_admission. Poll get_task; when awaiting_human_admission\nwith a pending proposal, use present_admission with its exact identifiers.\nIf the start response is lost, call get_task without run_id to recover the\ncurrent run, or most recent completed run. Never retry start_task automatically.\nbusy means a task is active or finalizing. After cleanup, a new task may start\nwhile earlier results remain readable by run_id for 120 seconds.\nretention_limit means 32 runs or the 100 MiB artifact reservation limit would\nbe exceeded; preserve needed evidence and wait for older results to expire.\nExtraction reserves the smaller of max_stored_bytes and extract.max_bytes.\nCoordinate callers during lost-response recovery: a newer task can become the\nID-less result, which alone cannot identify an earlier goal.\nTool errors use isError=true and {\"error\": code}; inspect them before acting.\n\nOptional extract reads one exact HTTP(S) page without a model call or input.\nChoose main, text, links or tables with an optional byte budget. Empty values\nand visual=false are required. Existing admission, privacy and independent\nchecks still apply; read the resulting page_extract artifact through read_artifact.\n",
     "inputSchema": {
       "properties": {
         "request": {
@@ -634,7 +634,7 @@
   },
   {
     "name": "get_task",
-    "description": "Read the current snapshot of one retained task without starting work.\n\nSupply run_id to poll that run; omit it (or pass JSON null) to recover the\nsingle retained run after a lost start_task response. Returns result and\npending_proposal. queued, awaiting_human_admission and running are not final;\nreason finalizing means cleanup is still in progress. Present a pending\nadmission only with its exact identifiers; read result.artifact_ids with\nread_artifact. A terminal outcome_unknown/cleanup_unknown is not proof of\nsuccessful cleanup. unknown/expired errors mean no matching retained run,\nnot evidence that no browser action occurred. Do not restart automatically.\n",
+    "description": "Read the current snapshot of one retained task without starting work.\n\nSupply run_id to poll that run; omit it (or pass JSON null) to recover the\ncurrent run, or most recent completed run, after a lost start_task response.\nEarlier completed runs remain available by exact run_id for 120 seconds.\nCoordinate callers: if another task started since a lost response, the ID-less\nresult may describe that newer task and cannot identify the original goal.\nReturns result and pending_proposal. queued, awaiting_human_admission and running are not final;\nreason finalizing means cleanup is still in progress. Present a pending\nadmission only with its exact identifiers; read result.artifact_ids with\nread_artifact. A terminal outcome_unknown/cleanup_unknown is not proof of\nsuccessful cleanup. unknown/expired errors mean no matching retained run,\nnot evidence that no browser action occurred. Do not restart automatically.\n",
     "inputSchema": {
       "properties": {
         "run_id": {
@@ -648,7 +648,7 @@
             }
           ],
           "default": null,
-          "description": "Exact result.run_id from a task response. Omit or pass JSON null to recover the single retained run after a lost start response; the string 'null' is an ordinary ID.",
+          "description": "Exact result.run_id from a task response. Omit or pass JSON null to recover the current run, otherwise the most recent completed run. Earlier completed runs require their IDs; the string 'null' is an ordinary ID.",
           "title": "Run Id"
         }
       },
@@ -968,7 +968,7 @@
   },
   {
     "name": "cancel_task",
-    "description": "Request cancellation of a retained browser run and revoke its admission.\n\nUse when the user wants the run stopped. Returns result and pending_proposal;\ncancellation is a request, not an immediate cleanup receipt or rollback of\nearlier page changes. Poll get_task until finalization/cleanup finishes.\noutcome_unknown with cleanup_unknown requires inspection, not a success claim\nor automatic restart. Repeated cancellation of the same retained run adds no\nnew work; unknown/expired returns isError=true with {\"error\": code}.\n",
+    "description": "Request cancellation of a retained browser run and revoke its admission.\n\nUse when the user wants the run stopped. Returns result and pending_proposal;\ncancellation is a request, not an immediate cleanup receipt or rollback of\nearlier page changes. Poll get_task until finalization/cleanup finishes.\noutcome_unknown with cleanup_unknown requires inspection, not a success claim\nor automatic restart. Repeated cancellation of the same retained run adds no\nnew work and never cancels a different current run; unknown/expired returns\nisError=true with {\"error\": code}.\n",
     "inputSchema": {
       "properties": {
         "run_id": {
@@ -1299,7 +1299,7 @@
   },
   {
     "name": "read_artifact",
-    "description": "Read retained evidence bytes by server-issued run and artifact IDs.\n\nUse result.artifact_ids from get_task, never a local path. Default legacy is\nonly for a whole artifact fitting one chunk at offset 0; otherwise it returns\nartifact_range_required. Choose structured or resource for large artifacts.\nFollow next_offset with the same IDs/channel until eof=true; offset and limit\ncount original bytes, not base64 characters. Explicit channels include total_bytes,\nsha256 (whole artifact) and chunk_sha256. structured returns base64 in\nstructuredContent.content; resource returns it in content's embedded blob.\nErrors retain isError=true and {\"error\": code}, including bad_range for an\noffset beyond EOF; unknown/expired runs cannot supply retained artifacts.\n",
+    "description": "Read retained evidence bytes by server-issued run and artifact IDs.\n\nCompleted runs retain their artifacts for 120 seconds, including after the\nnext task starts. Use result.artifact_ids from get_task, never a local path.\nDefault legacy is only for a whole artifact fitting one chunk at offset 0; otherwise it returns\nartifact_range_required. Choose structured or resource for large artifacts.\nFollow next_offset with the same IDs/channel until eof=true; offset and limit\ncount original bytes, not base64 characters. Explicit channels include total_bytes,\nsha256 (whole artifact) and chunk_sha256. structured returns base64 in\nstructuredContent.content; resource returns it in content's embedded blob.\nErrors retain isError=true and {\"error\": code}, including bad_range for an\noffset beyond EOF; unknown/expired runs cannot supply retained artifacts.\n",
     "inputSchema": {
       "properties": {
         "run_id": {
@@ -1419,7 +1419,7 @@
   },
   {
     "name": "capabilities",
-    "description": "Inspect local prerequisites and supported operations before starting a task.\n\nTakes no arguments. Returns browser modes, operations, admission classes/mode,\nartifact chunk limits/channels and selected-provider configuration status.\nprovider_ready and PREREQUISITES_PRESENT describe configuration only: no API,\nbrowser, entitlement or human approval is tested. production_ready remains\nfalse and live/native evidence remains NOT_RUN. A configured provider does\nnot guarantee successful execution; resolve BLOCKED prerequisites before use.\nNo credentials are returned and this call does not grant admission.\n\nextract advertises deterministic single-page extraction independently of\nmodel-provider readiness. It lists the artifact version, modes and byte limits.\n",
+    "description": "Inspect local prerequisites and supported operations before starting a task.\n\nTakes no arguments. server_version identifies the responding process build.\nReturns browser modes, operations, admission classes/mode,\nartifact chunk limits/channels and selected-provider configuration status.\nprovider_ready and PREREQUISITES_PRESENT describe configuration only: no API,\nbrowser, entitlement or human approval is tested. production_ready remains\nfalse and live/native evidence remains NOT_RUN. A configured provider does\nnot guarantee successful execution; resolve BLOCKED prerequisites before use.\nNo credentials are returned and this call does not grant admission.\n\nextract advertises deterministic single-page extraction independently of\nmodel-provider readiness. It lists the artifact version, modes and byte limits.\n",
     "inputSchema": {
       "properties": {},
       "type": "object",
@@ -1541,6 +1541,11 @@
         },
         "extract": {
           "$ref": "#/$defs/ExtractionCapabilities"
+        },
+        "server_version": {
+          "type": "string",
+          "description": "Version of the responding Decision Browser process, matching MCP initialize serverInfo.version. Older servers may omit this field.",
+          "title": "Server Version"
         }
       },
       "required": [

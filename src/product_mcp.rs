@@ -17,6 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FORM_TTL: Duration = Duration::from_secs(120);
 const RETENTION: Duration = Duration::from_secs(120);
+const MAX_RETAINED_RUNS: usize = 32;
+const MAX_RETAINED_BYTES: usize = 100 * 1024 * 1024;
 const RANGE: usize = 65536;
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -148,10 +150,6 @@ impl Run {
             false,
         )
     }
-    fn matches(&self, args: &Value) -> bool {
-        args.get("run_id")
-            .is_none_or(|id| id.is_null() || id == &self.id)
-    }
 }
 struct Server {
     initialized: bool,
@@ -160,6 +158,7 @@ struct Server {
     provider: Option<Provider>,
     mode: String,
     run: Option<Run>,
+    retained: BTreeMap<String, Run>,
     events: mpsc::Sender<Event>,
 }
 impl Server {
@@ -171,6 +170,7 @@ impl Server {
             provider: Provider::from_production_environment().ok(),
             mode: mode.to_owned(),
             run: None,
+            retained: BTreeMap::new(),
             events,
         }
     }
@@ -248,19 +248,21 @@ impl Server {
         if name == "start_task" {
             return Some(reply(id, self.start(&params["request"])));
         }
-        let Some(run) = self.run.as_ref() else {
+        self.prune_completed();
+        let Some(run) = self.requested_run(params) else {
             return Some(reply(id, domain("unknown")));
         };
-        if !run.matches(params) {
-            return Some(reply(id, domain("unknown")));
-        }
         match name {
             "get_task" => Some(reply(id, run.snapshot())),
+            "cancel_task" if run.completed.is_some() => Some(reply(id, run.snapshot())),
             "cancel_task" => {
                 self.cancel("cancelled");
                 Some(reply(id, self.run.as_ref().expect("run").snapshot()))
             }
             "read_artifact" => Some(reply(id, self.artifact(params))),
+            "present_admission" if run.completed.is_some() => {
+                Some(reply(id, domain("presentation_resolved")))
+            }
             "present_admission" => self.present(id, params),
             _ => Some(reply(id, domain("unknown"))),
         }
@@ -272,6 +274,7 @@ impl Server {
             &["isolated", "existing_chrome"][..]
         };
         let mut facts = json!({"modes":modes,"ops":["scroll","wait","navigate","click","fill","select","enter","submit"],"classes":["fixture_mapped","observe_driver","ordinary_admitted","ordinary_task_scoped","ordinary_beta_admitted","consequential","unresolved","owned_loopback_document"],"artifact_read":{"format":"decision-browser-artifact-range-v1","max_chunk_bytes":RANGE,"default_channel":"legacy","channels":["legacy","structured","resource"]},"deferred_consequences":true,"native_human":"NOT_RUN","live_ac10":"NOT_RUN","both_modes":"NOT_RUN","production_ready":false,"admission_mode":self.mode,"human_grant_channel":if self.mode=="standard_form"{json!("standard_mcp_form")}else{Value::Null},"form_candidate_unverified":self.mode=="standard_form"});
+        facts["server_version"] = json!(env!("CARGO_PKG_VERSION"));
         facts["extract"] = json!({
             "version":1,"modes":["main","text","links","tables"],
             "default_max_bytes":tool_contracts::EXTRACT_DEFAULT_MAX_BYTES,
@@ -290,14 +293,37 @@ impl Server {
         });
         body(facts, false)
     }
+    fn requested_run(&self, args: &Value) -> Option<&Run> {
+        if let Some(id) = args["run_id"].as_str() {
+            return self
+                .run
+                .as_ref()
+                .filter(|run| run.id == id)
+                .or_else(|| self.retained.get(id));
+        }
+        self.run
+            .as_ref()
+            .or_else(|| self.retained.values().max_by_key(|run| run.completed))
+    }
+    fn prune_completed(&mut self) {
+        let unexpired = |run: &Run| {
+            run.completed
+                .is_none_or(|completed| completed.elapsed() < RETENTION)
+        };
+        self.retained.retain(|_, run| unexpired(run));
+        if self.run.as_ref().is_some_and(|run| !unexpired(run)) {
+            self.run = None;
+        }
+    }
     fn start(&mut self, request: &Value) -> Value {
+        self.prune_completed();
         if self.mode == "task_scope"
             && request["mode"] == "existing_chrome"
             && !explicit_existing_chrome_available()
         {
             return domain("task_scope_existing_chrome_unavailable");
         }
-        if self.run.is_some() {
+        if self.run.as_ref().is_some_and(|run| run.completed.is_none()) {
             return domain("busy");
         }
         let extraction = request.get("extract").is_some();
@@ -306,6 +332,28 @@ impl Server {
             (false, Some(provider)) => TaskExecution::Model(provider),
             (false, None) => return domain("provider_unavailable"),
         };
+        let mut max_stored = request["limits"]["max_stored_bytes"]
+            .as_u64()
+            .unwrap_or(10485760) as usize;
+        if extraction {
+            max_stored = max_stored.min(
+                request["extract"]["max_bytes"]
+                    .as_u64()
+                    .unwrap_or(tool_contracts::EXTRACT_DEFAULT_MAX_BYTES) as usize,
+            );
+        }
+        let retained_bytes = self
+            .retained
+            .values()
+            .chain(self.run.iter())
+            .flat_map(|run| run.artifacts.values())
+            .map(|artifact| artifact.bytes.len())
+            .sum::<usize>();
+        if self.retained.len() + usize::from(self.run.is_some()) >= MAX_RETAINED_RUNS
+            || max_stored > MAX_RETAINED_BYTES.saturating_sub(retained_bytes)
+        {
+            return domain("retention_limit");
+        }
         let id = new_id("run");
         let gate = Arc::new(Gate {
             cancelled: AtomicBool::new(false),
@@ -329,9 +377,6 @@ impl Server {
                     .collect()
             })
             .unwrap_or_default();
-        let max_stored = request["limits"]["max_stored_bytes"]
-            .as_u64()
-            .unwrap_or(10485760) as usize;
         let worker_gate = gate.clone();
         let events = self.events.clone();
         let worker = thread::spawn(move || {
@@ -350,6 +395,9 @@ impl Server {
             });
             let _ = events.send(Event::Finished(outcome));
         });
+        if let Some(previous) = self.run.take() {
+            self.retained.insert(previous.id.clone(), previous);
+        }
         self.run = Some(Run {
             id,
             result,
@@ -670,14 +718,8 @@ impl Server {
         run.result["artifact_ids"] = json!(run.artifacts.keys().collect::<Vec<_>>());
     }
     fn expire(&mut self) -> Option<Value> {
+        self.prune_completed();
         let run = self.run.as_mut()?;
-        if run
-            .completed
-            .is_some_and(|instant| instant.elapsed() >= RETENTION)
-        {
-            self.run = None;
-            return None;
-        }
         if !run
             .pending
             .as_ref()
@@ -697,7 +739,9 @@ impl Server {
             .map(|(call, _)| reply(&call, run.snapshot()))
     }
     fn artifact(&self, args: &Value) -> Value {
-        let run = self.run.as_ref().expect("run");
+        let Some(run) = self.requested_run(args) else {
+            return domain("unknown");
+        };
         let Some(artifact) = args["artifact_id"]
             .as_str()
             .and_then(|id| run.artifacts.get(id))
@@ -1375,6 +1419,204 @@ mod tests {
                 ["error"],
             "bad_range"
         );
+    }
+
+    fn completed(server: &mut Server, terminal: &str) {
+        server.finished(TaskOutcome {
+            terminal: terminal.to_owned(),
+            functional: "unverified".to_owned(),
+            visual_diagnostic: "not_requested".to_owned(),
+            reason: None,
+            last_url: None,
+            usage: json!({"steps":0,"calls":0}),
+            timings: json!({}),
+            evidence: Vec::new(),
+            artifacts: Vec::new(),
+        });
+    }
+
+    fn extraction_request() -> Value {
+        json!({"goal":"Read this page", "start_url":"https://example.test/", "values":{}, "checks":[], "limits":{}, "privacy":{}, "extract":{"mode":"main"}})
+    }
+
+    #[test]
+    fn capabilities_identify_the_responding_server_build() {
+        assert_eq!(
+            server().capabilities()["structuredContent"]["server_version"],
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+
+    fn call(server: &mut Server, name: &str, arguments: Value) -> Value {
+        server.initialized = true;
+        server
+            .message(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}))
+            .unwrap()["result"]["structuredContent"]
+            .clone()
+    }
+
+    #[test]
+    fn completed_runs_remain_addressable_while_the_next_run_is_active() {
+        let mut server = server();
+        retained(&mut server);
+        assert_eq!(
+            server.start(&extraction_request())["structuredContent"]["error"],
+            "busy"
+        );
+        server.run.as_mut().unwrap().result["terminal"] = json!("blocked");
+        assert_eq!(
+            server.start(&extraction_request())["structuredContent"]["error"],
+            "busy"
+        );
+        completed(&mut server, "blocked");
+        server.run.as_mut().unwrap().artifacts.insert(
+            "a1".to_owned(),
+            Artifact {
+                bytes: b"previous".to_vec(),
+                media: "text/plain".to_owned(),
+            },
+        );
+        let previous = server.run.as_ref().unwrap().snapshot()["structuredContent"].clone();
+        let started = server.start(&extraction_request())["structuredContent"].clone();
+        let current_id = started["result"]["run_id"].clone();
+        assert_ne!(current_id, "run-test");
+        assert_eq!(
+            call(&mut server, "get_task", json!({}))["result"]["run_id"],
+            current_id
+        );
+        assert_eq!(
+            call(&mut server, "get_task", json!({"run_id":null}))["result"]["run_id"],
+            current_id
+        );
+        assert_eq!(
+            call(&mut server, "get_task", json!({"run_id":"run-test"})),
+            previous
+        );
+        assert_eq!(
+            call(&mut server, "cancel_task", json!({"run_id":"run-test"})),
+            previous
+        );
+        assert!(!server.run.as_ref().unwrap().gate.cancelled());
+        assert_eq!(
+            call(
+                &mut server,
+                "present_admission",
+                json!({"run_id":"run-test","proposal_id":"old","digest":"0".repeat(64)})
+            )["error"],
+            "presentation_resolved"
+        );
+        assert!(!server.run.as_ref().unwrap().gate.cancelled());
+        assert_eq!(
+            call(
+                &mut server,
+                "read_artifact",
+                json!({"run_id":"run-test","artifact_id":"a1"})
+            )["content"],
+            STANDARD.encode(b"previous")
+        );
+        assert_eq!(
+            call(
+                &mut server,
+                "read_artifact",
+                json!({"run_id":current_id,"artifact_id":"a1"})
+            )["error"],
+            "failed"
+        );
+        completed(&mut server, "blocked");
+        assert_eq!(
+            call(&mut server, "get_task", json!({}))["result"]["run_id"],
+            current_id
+        );
+        assert_eq!(
+            call(&mut server, "get_task", json!({"run_id":"run-test"})),
+            previous
+        );
+    }
+
+    #[test]
+    fn failed_start_preserves_recovery_and_expiry_removes_only_expired_results() {
+        let mut server = server();
+        retained(&mut server);
+        completed(&mut server, "cancelled");
+        server.provider = None;
+        let previous = server.run.as_ref().unwrap().snapshot()["structuredContent"].clone();
+        let mut ordinary = extraction_request();
+        ordinary.as_object_mut().unwrap().remove("extract");
+        assert_eq!(
+            server.start(&ordinary)["structuredContent"]["error"],
+            "provider_unavailable"
+        );
+        assert_eq!(call(&mut server, "get_task", json!({})), previous);
+        let started = server.start(&extraction_request())["structuredContent"].clone();
+        let current_id = started["result"]["run_id"].clone();
+        completed(&mut server, "blocked");
+        server.retained.get_mut("run-test").unwrap().completed = Some(Instant::now() - RETENTION);
+        server.expire();
+        assert_eq!(
+            call(&mut server, "get_task", json!({"run_id":"run-test"}))["error"],
+            "unknown"
+        );
+        assert_eq!(
+            call(&mut server, "get_task", json!({}))["result"]["run_id"],
+            current_id
+        );
+        server.run.as_mut().unwrap().completed = Some(Instant::now() - RETENTION);
+        assert_eq!(call(&mut server, "get_task", json!({}))["error"], "unknown");
+        assert!(server.run.is_none());
+        assert!(server.retained.is_empty());
+    }
+
+    #[test]
+    fn retention_capacity_rejects_new_work_without_evicting_results() {
+        let mut server = server();
+        retained(&mut server);
+        completed(&mut server, "blocked");
+        for index in 1..MAX_RETAINED_RUNS {
+            let mut run = server.run.take().unwrap();
+            run.id = format!("run-{index}");
+            server.retained.insert(run.id.clone(), run);
+            retained(&mut server);
+            completed(&mut server, "blocked");
+        }
+        let request = extraction_request();
+        assert_eq!(
+            server.start(&request)["structuredContent"]["error"],
+            "retention_limit"
+        );
+        assert_eq!(server.retained.len(), MAX_RETAINED_RUNS - 1);
+        assert_eq!(
+            call(&mut server, "get_task", json!({}))["result"]["run_id"],
+            "run-test"
+        );
+        server.retained.get_mut("run-1").unwrap().completed = Some(Instant::now() - RETENTION);
+        assert!(server.start(&request)["structuredContent"]["result"]["run_id"].is_string());
+        completed(&mut server, "blocked");
+
+        let mut server = self::server();
+        retained(&mut server);
+        completed(&mut server, "blocked");
+        server.run.as_mut().unwrap().artifacts.insert(
+            "a1".to_owned(),
+            Artifact {
+                bytes: vec![1],
+                media: "application/octet-stream".to_owned(),
+            },
+        );
+        let mut request = extraction_request();
+        request["limits"]["max_stored_bytes"] = json!(MAX_RETAINED_BYTES);
+        assert!(server.start(&request)["structuredContent"]["result"]["run_id"].is_string());
+        assert_eq!(server.run.as_ref().unwrap().max_stored, 64_000);
+        completed(&mut server, "blocked");
+        server.provider = Some(Provider::Fixture);
+        request.as_object_mut().unwrap().remove("extract");
+        assert_eq!(
+            server.start(&request)["structuredContent"]["error"],
+            "retention_limit"
+        );
+        assert!(server.retained.contains_key("run-test"));
+        request["limits"]["max_stored_bytes"] = json!(MAX_RETAINED_BYTES - 1);
+        assert!(server.start(&request)["structuredContent"]["result"]["run_id"].is_string());
+        completed(&mut server, "blocked");
     }
 }
 

@@ -2,7 +2,25 @@
 set -eu
 
 native=/opt/decision-browser/bin/decision-browser
-export DECISION_BROWSER_CHROME=/opt/decision-browser/bin/chromium-glama
+chrome=/opt/decision-browser/bin/chromium-glama
+smoke_dir=
+if [ "$#" -gt 0 ]; then
+    if [ "$1" != --smoke ] || { [ "$#" -ne 3 ] && [ "$#" -ne 5 ] && [ "$#" -ne 6 ]; }; then
+        printf '%s\n' 'Usage: start-glama [--smoke OUTPUT_DIRECTORY SOURCE_REVISION [URL EXPECTED_TITLE [EXPECTED_TEXT]]]' >&2
+        exit 2
+    fi
+    case "$3" in
+        *[!0-9a-f]*|'') printf '%s\n' 'SOURCE_REVISION must be a full lowercase Git commit ID.' >&2; exit 2 ;;
+    esac
+    [ "${#3}" -eq 40 ] || { printf '%s\n' 'SOURCE_REVISION must contain 40 characters.' >&2; exit 2; }
+    smoke_dir=$2
+    native=${DECISION_BROWSER_GLAMA_NATIVE:-$native}
+    chrome=${DECISION_BROWSER_CHROME:-$chrome}
+    mkdir -m 700 -- "$smoke_dir"
+    smoke_dir=$(CDPATH= cd -- "$smoke_dir" && pwd)
+    exec 2>"$smoke_dir/startup.log"
+fi
+export DECISION_BROWSER_CHROME=$chrome
 unset DB_CHROMIUM_PROBE_LOG
 
 umask 077
@@ -133,6 +151,11 @@ if DB_CHROMIUM_PROBE_LOG="$probe_log" "$native" probe-browser >&2; then
     print_chromium_log
     rm -rf -- "$probe_dir"
     trap - 0 1 2 15
+    if [ -n "$smoke_dir" ]; then
+        script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+        shift 2
+        exec node "$script_dir/smoke.cjs" "$native" "$smoke_dir" "$@"
+    fi
     exec "$native" serve --admission standard_form
 else
     status=$?

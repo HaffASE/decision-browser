@@ -106,6 +106,9 @@ cargo build --locked --release --bin decision-browser
 
 See the [installation guide](docs/installation.md) for configuration and recovery.
 
+For Glama, use the [deployment and verification guide](docs/glama.md) for cold
+startup checks, artifact verification and the public Inspector's form limitation.
+
 ## Browser tasks
 
 Supply a URL you are authorized to use, an exact goal and independent checks.
@@ -141,13 +144,19 @@ artifact at up to 1,000,000 bytes. The task reads one HTTP(S) page through
 Chrome under the existing admission and privacy rules. When the task completes,
 read the `page_extract` artifact and verify its hash. [Extraction contract](docs/mcp-tool-metadata.md#optional-page-extraction)
 
+Try the [model-free reading example](examples/live-readonly-task.json) as the
+`request` argument to `start_task`. It reads `https://example.com/` and checks
+the document title. Poll the returned run ID with `get_task`, then use
+`read_artifact` to read the result. A successful run reports `verified` and
+zero provider calls.
+
 ## MCP tools
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `capabilities` | None | Browser modes, actions, admission, provider prerequisites and extraction limits |
-| `start_task` | `request`, including optional `request.extract` | Starts one retained browser task and returns its run ID |
-| `get_task` | `run_id?` | Polls a run or recovers the single retained run after a lost start response |
+| `start_task` | `request`, including optional `request.extract` | Starts a browser task and returns its run ID |
+| `get_task` | `run_id?` | Polls a run or recovers the current or most recent completed run after a lost start response |
 | `present_admission` | `run_id`, `proposal_id`, `digest` | Asks the client to show the pending scope form |
 | `cancel_task` | `run_id` | Revokes admission and requests cancellation |
 | `read_artifact` | `run_id`, `artifact_id`, optional `channel`, `offset` and `limit` | Reads bounded task evidence or page extraction by server ID |
@@ -162,9 +171,22 @@ individual review in that mode. Read a terminal result's reason and recovery fie
 An `outcome_unknown` result requires inspecting the outcome before deciding
 whether another run is safe.
 
-The server retains its run in memory. Recover a lost start reply with `get_task`
-without a run ID. Restarting the server loses that state. A missing retained run
-provides insufficient evidence to repeat a potentially completed action.
+The published 0.4.0 server keeps one run for 120 seconds after completion
+and returns `busy` during that interval. On the development branch, after
+browser cleanup the next task can start immediately. Completed results
+and artifacts remain readable by exact run ID for 120 seconds. Recover a lost
+start reply with `get_task` without a run ID to retrieve the current run, or
+the most recent completed run. One task can execute at a time. `busy` means
+that task is active or finalizing. `retention_limit` means starting would exceed
+32 retained runs or the 100 MiB artifact reservation limit, including the new
+task's `max_stored_bytes`. Read needed evidence and wait for prior results to
+expire before starting again. Restarting the server loses all retained state.
+A missing retained run provides insufficient evidence to repeat a potentially
+completed action.
+Extraction reserves the smaller of `max_stored_bytes` and `extract.max_bytes`.
+Coordinate callers while recovering a lost start reply. If another task started
+in between, the ID-less result may belong to that newer task and cannot identify
+the original goal.
 
 The artifact channels are `legacy`, `structured` and `resource`. The default
 `legacy` envelope carries whole artifacts up to 65,536 bytes. Use `structured`
