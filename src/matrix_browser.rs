@@ -1857,6 +1857,85 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn snapshot_distinguishes_checkbox_form_owners_and_external_controls() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start("navigate")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.cdp.evaluate(
+                r#"(() => {
+                document.body.innerHTML = `
+                  <form id="first" action="/save"><button>Save first</button></form>
+                  <form id="second" action="/save">
+                    <label>Second option <input type="checkbox"></label>
+                    <button>Save second</button>
+                  </form>
+                  <label>External option <input id="external" form="first" type="checkbox"></label>
+                  <label>Unowned option <input type="checkbox"></label>
+                  <input form="first" type="checkbox" aria-label="Disabled option" disabled>
+                  <input form="first" type="checkbox" aria-label="Hidden option" hidden>
+                  <input form="first" type="password" aria-label="Private control">
+                `;
+                return true;
+            })()"#,
+                &page.session,
+            )?;
+            for expected in ["false", "true"] {
+                let snapshot = page.snapshot()?;
+                let choices = snapshot["choices"].as_array().unwrap();
+                let find = |label: &str| choices.iter().find(|choice| choice["label"] == label);
+                let first = find("Save first").unwrap()["formOwner"].as_u64().unwrap();
+                let second = find("Save second").unwrap()["formOwner"].as_u64().unwrap();
+                assert_ne!(first, second);
+                let external = find("External option").unwrap();
+                assert_eq!(external["formOwner"], first);
+                assert_eq!(external["current"], expected);
+                assert_eq!(find("Second option").unwrap()["formOwner"], second);
+                assert_eq!(find("Second option").unwrap()["current"], "false");
+                assert!(find("Unowned option").unwrap().get("formOwner").is_none());
+                for excluded in ["Disabled option", "Hidden option", "Private control"] {
+                    assert!(find(excluded).is_none());
+                }
+                if expected == "false" {
+                    page.act("click", external["id"].as_str().unwrap(), None)?;
+                }
+            }
+            for change in [
+                "const form = document.querySelector('#first'); form.replaceWith(form.cloneNode(true))",
+                "document.querySelector('#external').setAttribute('form', 'second')",
+                "document.querySelector('#external').removeAttribute('form')",
+                "document.querySelector('#external').setAttribute('form', 'second')",
+            ] {
+                let stale = offered_control(&page.snapshot()?, "External option")?.unwrap();
+                page.eval(&format!("(() => {{ {change}; return true }})()"))?;
+                let error = page.act("click", &stale, None).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "target became stale, obscured or offscreen"
+                );
+                assert!(!page.input_started());
+            }
+            let fresh = page.snapshot()?;
+            let choices = fresh["choices"].as_array().unwrap();
+            let external = choices
+                .iter()
+                .find(|c| c["label"] == "External option")
+                .unwrap();
+            let submit = choices
+                .iter()
+                .find(|c| c["label"] == "Save second")
+                .unwrap();
+            assert_eq!(external["formOwner"], submit["formOwner"]);
+            assert_eq!(external["current"], "true");
+            page.act("click", external["id"].as_str().unwrap(), None)?;
+            assert_eq!(
+                page.eval("document.querySelector('#external').checked")?,
+                false
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
     #[ignore = "requires an installed sandboxed Chrome"]
     fn observes_accessible_names_and_viewport_text_and_guards_new_controls() -> BrowserResult<()> {
         let fixture = crate::matrix_fixtures::start_settle("counter", Duration::ZERO)?;

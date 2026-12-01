@@ -192,8 +192,11 @@
   };
   const targets = new Map();
   const descriptorByElement = new WeakMap();
+  const nativeFormOwner = element => element.matches('button,input,textarea,select')
+    && element.form instanceof HTMLFormElement ? element.form : null;
   const validTarget = descriptor => descriptor?.document === document
     && descriptor.element.isConnected && publicElement(descriptor.element)
+    && descriptor.formOwner === nativeFormOwner(descriptor.element)
     && sameLineage(descriptor.chain, lineage(descriptor.element));
   const target = id => {
     const descriptor = targets.get(id);
@@ -256,6 +259,7 @@
   globalThis.__matrixIds ??= new WeakMap();
   globalThis.__matrixNextId ??= 0;
   const choices = [];
+  const formOwners = new Map();
   let snapshotSize = 0;
   try {
     for (const element of descendants(document.documentElement)) {
@@ -270,7 +274,8 @@
       if (!id) { id = `e${++globalThis.__matrixNextId}`; globalThis.__matrixIds.set(element, id); }
       const chain = lineage(element);
       if (!chain) continue;
-      const descriptor = {element, document, chain};
+      const owner = nativeFormOwner(element);
+      const descriptor = {element, document, chain, formOwner: owner};
       targets.set(id, descriptor);
       descriptorByElement.set(element, descriptor);
       const nativeEditable = ((element.tagName === 'INPUT' && !['button', 'submit', 'checkbox', 'radio', 'range', 'file'].includes(element.type))
@@ -281,6 +286,10 @@
         aliases: Array.from(new Set([referencedName(element), element.getAttribute('aria-label'), associatedLabel(element),
           element.getAttribute('placeholder'), element.getAttribute('name'), element.id].map(clean).filter(value => value && value.length <= 128))),
         editable: isEditable, role: state.role};
+      if (owner) {
+        if (!formOwners.has(owner)) formOwners.set(owner, formOwners.size + 1);
+        choice.formOwner = formOwners.get(owner);
+      }
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) || isEditable) {
         choice.current = state.current;
         if (choice.current.length > MAX_NAME) { oversized = true; break; }

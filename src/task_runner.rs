@@ -115,6 +115,18 @@ impl PageHistory {
             "page": {"url": url, "text": text},
             "recent_actions": actions.iter().rev().take(8).collect::<Vec<_>>(),
         });
+        if snapshot["choices"].as_array().is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                choice["formOwner"].is_u64() && native_checkbox_state(choice).is_some()
+            })
+        }) {
+            state["form_instruction"] = json!(
+                "Match the requested checkbox settings before submitting. Keep unrelated settings as they are."
+            );
+            if private_text(&state, blocked).is_err() || !fits(&state)? {
+                state.as_object_mut().unwrap().remove("form_instruction");
+            }
+        }
         let excerpt = &text[..text.floor_char_boundary(800)];
         // Revisiting a page replaces its old observation; repeated visible text adds no context.
         self.pages
@@ -140,6 +152,72 @@ impl PageHistory {
         }
         Ok(state)
     }
+}
+
+fn native_checkbox_state(choice: &Value) -> Option<bool> {
+    if choice["operation"] == "click"
+        && choice["tag"] == "INPUT"
+        && choice["inputType"] == "checkbox"
+    {
+        choice["current"].as_str()?.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn submit_caption(base: &str, control: &Value, choices: &[Value]) -> String {
+    let Some(owner) = control["formOwner"].as_u64() else {
+        return base.to_owned();
+    };
+    // Use only named controls the browser offered on this snapshot. Form
+    // fingerprints also contain hidden data and are not decision input.
+    let mut settings = Vec::new();
+    let mut bytes = 0;
+    let mut omitted = 0;
+    for choice in choices
+        .iter()
+        .filter(|choice| choice["formOwner"].as_u64() == Some(owner))
+    {
+        let Some(checked) = native_checkbox_state(choice) else {
+            continue;
+        };
+        let Some(label) = choice["label"]
+            .as_str()
+            .filter(|label| !label.trim().is_empty())
+        else {
+            continue;
+        };
+        let status = if checked { "checked" } else { "unchecked" };
+        let setting = format!("{label:?} {status}");
+        if settings.len() < 6 && bytes + setting.len() <= 384 {
+            bytes += setting.len();
+            settings.push(setting);
+        } else {
+            omitted += 1;
+        }
+    }
+    if omitted > 0 {
+        settings.push(format!("{omitted} more"));
+    }
+    if settings.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base} with checkbox settings: {}", settings.join(", "))
+    }
+}
+
+fn decision_labels(offered: &[Action], choices: &[Value]) -> Vec<String> {
+    offered
+        .iter()
+        .map(|action| {
+            if matches!(action.operation.as_str(), "enter" | "submit")
+                && let Some(control) = choices.iter().find(|choice| choice["id"] == action.target)
+            {
+                return submit_caption(&action.description, control, choices);
+            }
+            action.description.clone()
+        })
+        .collect()
 }
 
 fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserResult<Vec<Action>> {
@@ -221,26 +299,25 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                     });
                 }
             }
-            "click" => actions.push(Action {
-                operation: if choice["effect"]["destination"].is_array()
-                    && matches!(choice["inputType"].as_str(), Some("submit" | "image"))
-                {
-                    "submit"
+            "click" => {
+                let submits = choice["effect"]["destination"].is_array()
+                    && matches!(choice["inputType"].as_str(), Some("submit" | "image"));
+                let description = if let Some(checked) = native_checkbox_state(choice) {
+                    if checked {
+                        format!("Uncheck {label:?} (currently checked)")
+                    } else {
+                        format!("Check {label:?} (currently unchecked)")
+                    }
                 } else {
-                    operation
-                }
-                .to_owned(),
-                target: target.to_owned(),
-                value: None,
-                description: {
                     let path = choice["effect"]["href"]
                         .as_str()
                         .and_then(|url| validate_url(url).ok())
                         .map(|url| url.path().to_owned());
-                    let state = if choice["tag"] == "INPUT"
-                        && matches!(choice["inputType"].as_str(), Some("checkbox" | "radio"))
-                    {
-                        format!("; checked {}", current == "true")
+                    let state = if choice["tag"] == "INPUT" && choice["inputType"] == "radio" {
+                        match current {
+                            "true" | "false" => format!("; checked {current}"),
+                            _ => String::new(),
+                        }
                     } else {
                         let field = match choice["role"].as_str() {
                             Some("checkbox" | "radio" | "switch") => "checked",
@@ -259,8 +336,14 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                         path.map(|path| format!("; path {path:?}"))
                             .unwrap_or_default()
                     )
-                },
-            }),
+                };
+                actions.push(Action {
+                    operation: if submits { "submit" } else { operation }.to_owned(),
+                    target: target.to_owned(),
+                    value: None,
+                    description,
+                });
+            }
             _ => {}
         }
     }
@@ -740,14 +823,22 @@ pub(crate) fn execute_with_existing_tab(
                             .as_ref()
                             .map_or(255, |session| session.max_choices()),
                     );
-                    let labels = offered
+                    let base_labels = offered
                         .iter()
                         .map(|a| a.description.clone())
                         .collect::<Vec<_>>();
-                    private_text(&json!(labels), &blocked)?;
+                    private_text(&json!(base_labels), &blocked)?;
                     let mut selected = if let Some(session) = &session {
                         let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
                         let calls_left = (budget.max_calls - budget.calls) as usize;
+                        let mut labels = decision_labels(
+                            &offered,
+                            snapshot["choices"].as_array().ok_or("observation_failed")?,
+                        );
+                        if labels != base_labels && private_text(&json!(labels), &blocked).is_err()
+                        {
+                            labels.clone_from(&base_labels);
+                        }
                         // Optional context shares the remaining budget with later decisions.
                         let state = page_history.decision_state(
                             &snapshot,
@@ -758,6 +849,12 @@ pub(crate) fn execute_with_existing_tab(
                                     <= remaining_input / calls_left)
                             },
                         )?;
+                        if labels != base_labels
+                            && session.decision_request_bytes(goal, &state, &labels)?.len()
+                                > remaining_input / calls_left
+                        {
+                            labels = base_labels;
+                        }
                         budget.calls += 1;
                         let answer = session.decide_with_timeout(
                             goal,
@@ -1298,6 +1395,115 @@ mod tests {
             "ordinary"
         );
     }
+    #[test]
+    fn checkbox_actions_and_submission_describe_only_their_own_form() {
+        let checkbox = |id, label, current, owner| {
+            json!({"id":id, "label":label, "current":current, "formOwner":owner,
+                "tag":"INPUT", "inputType":"checkbox", "operation":"click", "effect":{}})
+        };
+        let submit = |id, owner| {
+            json!({"id":id, "label":"Apply preferences", "formOwner":owner,
+                "operation":"click", "tag":"BUTTON", "inputType":"submit",
+                "effect":{"destination":["https://example.org/form","post",""]}})
+        };
+        let snapshot = json!({"url":"https://example.org/form","choices":[
+            checkbox("a", "Keep cold", "false", 1),
+            checkbox("b", "Include lid", "true", 1),
+            checkbox("c", "Labels", "true", 2),
+            checkbox("d", "Unknown", "mixed", 1),
+            {"id":"r", "label":"Bus", "current":"true", "formOwner":1, "operation":"click",
+                "tag":"INPUT", "inputType":"radio", "effect":{}},
+            {"id":"aria", "label":"Colors", "role":"checkbox", "formOwner":1, "operation":"click",
+                "tag":"DIV", "effect":{"ariaState":{"checked":"mixed"}}},
+            {"id":"name", "label":"Name", "current":"Ada", "formOwner":1, "operation":"fill",
+                "tag":"INPUT", "inputType":"text",
+                "effect":{"destination":["https://example.org/form","post",""]}},
+            submit("first", 1), submit("second", 2)
+        ]});
+        let offered = actions(&snapshot, &json!({}), false).unwrap();
+        let action = |target| {
+            offered
+                .iter()
+                .find(|action| action.target == target)
+                .unwrap()
+        };
+        assert_eq!(
+            action("a").description,
+            r#"Check "Keep cold" (currently unchecked)"#
+        );
+        assert_eq!(
+            action("b").description,
+            r#"Uncheck "Include lid" (currently checked)"#
+        );
+        assert_eq!(action("d").description, r#"Click "Unknown""#);
+        assert!(action("r").description.starts_with(r#"Click "Bus""#));
+        assert!(action("aria").description.ends_with("checked mixed"));
+        assert_eq!(
+            proposal(&snapshot, action("a")).unwrap()["classification"],
+            "ordinary"
+        );
+        assert_eq!(
+            proposal(&snapshot, action("aria")).unwrap()["classification"],
+            "unresolved"
+        );
+        let labels = decision_labels(&offered, snapshot["choices"].as_array().unwrap());
+        let provider_caption = |id| {
+            let index = offered
+                .iter()
+                .position(|action| action.target == id)
+                .unwrap();
+            &labels[index]
+        };
+        for id in ["first", "name"] {
+            assert!(!action(id).description.contains("checkbox settings"));
+            let caption = provider_caption(id);
+            assert!(
+                caption.contains(r#""Keep cold" unchecked"#)
+                    && caption.contains(r#""Include lid" checked"#)
+            );
+            for other in ["Labels", "Unknown", "Bus", "Colors"] {
+                assert!(!caption.contains(other), "{caption}");
+            }
+        }
+        assert!(provider_caption("second").contains(r#""Labels" checked"#));
+        assert!(!provider_caption("second").contains("Keep cold"));
+        assert!(!provider_caption("second").contains("Include lid"));
+    }
+
+    #[test]
+    fn checkbox_guidance_is_optional_and_requires_an_observed_native_state() {
+        let mut snapshot = json!({"url":"https://example.org/form","text":"Preferences",
+            "choices":[{"tag":"INPUT","inputType":"checkbox","operation":"click","current":"false","formOwner":1}]});
+        let state = |page: &Value, fits| {
+            PageHistory::default()
+                .decision_state(page, &[], &[], |_| Ok(fits))
+                .unwrap()
+        };
+        assert!(
+            state(&snapshot, true)["form_instruction"]
+                .as_str()
+                .unwrap()
+                .contains("before submitting")
+        );
+        assert!(state(&snapshot, false).get("form_instruction").is_none());
+        for literal in ["form_instruction", "unrelated"] {
+            let blocked = vec![literal.to_owned()];
+            let state = PageHistory::default()
+                .decision_state(&snapshot, &[], &blocked, |_| Ok(true))
+                .unwrap();
+            assert!(state.get("form_instruction").is_none());
+            private_text(&state, &blocked).unwrap();
+        }
+        snapshot["choices"][0]["current"] = json!("mixed");
+        assert!(state(&snapshot, true).get("form_instruction").is_none());
+        snapshot["choices"][0]["current"] = json!("false");
+        snapshot["choices"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("formOwner");
+        assert!(state(&snapshot, true).get("form_instruction").is_none());
+    }
+
     #[test]
     fn native_toggle_and_custom_control_effects_keep_their_admission_classes() {
         let snapshot = json!({"url":"https://example.org/","choices":[
