@@ -252,6 +252,14 @@ confirmed case must use at least one provider call and the server must exit
 cleanly. A corpus case can fail under the
 product's admission or origin rules even when the standalone matrix passes.
 
+The product harness uses a native same-origin POST form for `click`.
+It keeps the Activate button, goal, page checks, and limits and requires
+exactly one activation. Its output marks the case with
+`fixture_variant: native_activation_form`. The standalone corpus keeps the
+scripted Activate button. Compare the two as separate fixture variants.
+Under `task_scope`, a click on the scripted button still has an unresolved
+effect and stops before dispatch.
+
 Build the harness and supply the SHA-256 of the executable extracted from the
 release archive. Choose a new output file for each route.
 

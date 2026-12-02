@@ -317,7 +317,10 @@ fn run_case(
         if digest(binary)? != expected_hash {
             return Err("binary digest changed".into());
         }
-        let fixture = fixture.insert(matrix_fixtures::start(name)?);
+        let fixture = fixture.insert(matrix_fixtures::start_product(name)?);
+        if name == "click" {
+            report["fixture_variant"] = json!("native_activation_form");
+        }
         process = Some(Client::start(
             binary,
             provider,

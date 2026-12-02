@@ -2864,6 +2864,73 @@ mod tests {
     }
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
+    fn product_click_uses_one_ordinary_submit_and_keeps_scripted_click_blocked() {
+        struct OrdinaryOnly {
+            submissions: AtomicUsize,
+            denials: AtomicUsize,
+        }
+        impl RunControl for OrdinaryOnly {
+            fn cancelled(&self) -> bool {
+                false
+            }
+
+            fn approve(&self, scope: Value) -> Result<(), &'static str> {
+                if scope["kind"] == "alpha" {
+                    return Ok(());
+                }
+                if scope["operation"] == "submit" && scope["classification"] == "ordinary" {
+                    self.submissions.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                } else {
+                    assert_eq!(scope["operation"], "click");
+                    assert_eq!(scope["classification"], "unresolved");
+                    self.denials.fetch_add(1, Ordering::SeqCst);
+                    Err("task_scope_expansion_required")
+                }
+            }
+        }
+
+        for native in [true, false] {
+            let fixture = if native {
+                crate::matrix_fixtures::start_product("click").unwrap()
+            } else {
+                crate::matrix_fixtures::start("click").unwrap()
+            };
+            let control = OrdinaryOnly {
+                submissions: AtomicUsize::new(0),
+                denials: AtomicUsize::new(0),
+            };
+            let result = execute(&fixture_request(&fixture), Provider::Fixture, &control);
+            let observed = fixture.oracle().unwrap();
+            if native {
+                assert_eq!(result.terminal, "verified", "{:?}", result.reason);
+                assert_eq!(result.usage["steps"], 1);
+                assert_eq!(control.submissions.load(Ordering::SeqCst), 1);
+                assert_eq!(control.denials.load(Ordering::SeqCst), 0);
+                assert_eq!(result.artifacts.len(), 1);
+                assert_eq!(observed["success"], true);
+                assert_eq!(
+                    observed["observed"],
+                    json!([{"name":"activate","query":null,"order":null}])
+                );
+            } else {
+                assert_eq!(result.terminal, "blocked");
+                assert_eq!(
+                    result.reason.as_deref(),
+                    Some("task_scope_expansion_required")
+                );
+                assert_eq!(result.usage["steps"], 0);
+                assert_eq!(control.submissions.load(Ordering::SeqCst), 0);
+                assert_eq!(control.denials.load(Ordering::SeqCst), 1);
+                assert!(result.artifacts.is_empty());
+                assert_eq!(observed["success"], false);
+                assert_eq!(observed["observed"], json!([]));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
     fn native_counter_form_produces_three_ordinary_submits() {
         struct OrdinaryOnly(AtomicUsize);
         impl RunControl for OrdinaryOnly {

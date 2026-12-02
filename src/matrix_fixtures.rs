@@ -55,14 +55,26 @@ pub fn names() -> Vec<String> {
         .collect()
 }
 
-pub fn start(name: &str) -> Result<Fixture> {
-    let spec = specs()["cases"]
+fn case_spec(name: &str) -> Result<Value> {
+    specs()["cases"]
         .as_array()
         .unwrap()
         .iter()
         .find(|case| case["name"] == name)
         .cloned()
-        .ok_or("unknown matrix case")?;
+        .ok_or_else(|| "unknown matrix case".into())
+}
+
+pub fn start(name: &str) -> Result<Fixture> {
+    start_spec(case_spec(name)?)
+}
+
+/// Use a native activation control for the product task-scope click case.
+pub fn start_product(name: &str) -> Result<Fixture> {
+    let mut spec = case_spec(name)?;
+    if name == "click" {
+        spec["kind"] = json!("native_click");
+    }
     start_spec(spec)
 }
 
@@ -191,6 +203,9 @@ impl Fixture {
         if self.spec["kind"] == "public" {
             return true;
         }
+        if self.spec["kind"] == "native_click" {
+            return state.activated == 1;
+        }
         if self.spec["kind"] == "baseline" {
             return match name {
                 "click" => state.activated >= 1,
@@ -309,6 +324,9 @@ fn serve(
         return native_counter(&mut stream, &method, &mut state);
     }
     match spec["kind"].as_str().unwrap() {
+        "native_click" if suffix.is_empty() && parsed.query().is_none() => {
+            native_click(&mut stream, &method, &mut state)
+        }
         "baseline" => baseline(&mut stream, &method, suffix, body, spec, &mut state),
         "workflow" => workflow(
             &mut stream,
@@ -458,6 +476,30 @@ fn native_counter(stream: &mut TcpStream, method: &str, state: &mut State) -> Re
 <button id="increment" type="submit">Increase</button></form>
 <p id="status">Count: {}</p></body></html>"#,
         state.count
+    );
+    reply(stream, 200, "text/html; charset=utf-8", &page, None)
+}
+
+fn native_click(stream: &mut TcpStream, method: &str, state: &mut State) -> Result<()> {
+    match method {
+        "POST" => {
+            state
+                .events
+                .push(json!({"name":"activate","query":null,"order":null}));
+            state.activated += 1;
+        }
+        "GET" => {}
+        _ => return reply(stream, 404, "text/plain", "not found", None),
+    }
+    let status = if state.activated == 0 {
+        "Not activated"
+    } else {
+        "Activated"
+    };
+    let page = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Benchmark click</title>
+<h1>Activation</h1><form action="/click/" method="post">
+<button id="activate" type="submit">Activate</button></form><p id="status">{status}</p></html>"#
     );
     reply(stream, 200, "text/html; charset=utf-8", &page, None)
 }
