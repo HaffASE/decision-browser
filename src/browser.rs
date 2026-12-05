@@ -298,10 +298,15 @@ struct Cdp {
     next_id: u64,
     deadline: Instant,
     origin_filter: Option<(String, String)>,
-    filter_commands: std::collections::HashSet<u64>,
+    filter_commands: std::collections::HashMap<u64, FilterCommand>,
     document_responses: std::collections::HashMap<u64, Value>,
     pending_network: std::collections::HashMap<String, PendingNetwork>,
     extraction: Option<ExtractionDocument>,
+}
+
+enum FilterCommand {
+    Required,
+    DenyReadOnlySubresource,
 }
 
 enum PendingNetwork {
@@ -438,7 +443,7 @@ impl Cdp {
             next_id: 0,
             deadline,
             origin_filter: None,
-            filter_commands: std::collections::HashSet::new(),
+            filter_commands: std::collections::HashMap::new(),
             document_responses: std::collections::HashMap::new(),
             pending_network: std::collections::HashMap::new(),
             extraction: None,
@@ -614,7 +619,8 @@ impl Cdp {
         let url = event["params"]["request"]["url"]
             .as_str()
             .ok_or_else(|| failure("paused request URL missing"))?;
-        let document_request = event["params"]["resourceType"] == "Document";
+        let resource_type = event["params"]["resourceType"].as_str();
+        let document_request = resource_type == Some("Document");
         let document_response = event["params"].get("responseStatusCode").is_some()
             || event["params"].get("responseErrorReason").is_some();
         let mut extraction_request_allowed = true;
@@ -723,7 +729,18 @@ impl Cdp {
             ),
             limits,
         )?;
-        self.filter_commands.insert(id);
+        let command = if !allow
+            && resource_type.is_some_and(|kind| !kind.is_empty() && kind != "Document")
+            && !document_response
+            && matches!(
+                event["params"]["request"]["method"].as_str(),
+                Some("GET" | "HEAD")
+            ) {
+            FilterCommand::DenyReadOnlySubresource
+        } else {
+            FilterCommand::Required
+        };
+        self.filter_commands.insert(id, command);
         Ok(())
     }
 
@@ -814,7 +831,7 @@ impl Cdp {
             self.next_id += 1;
             let id = self.next_id;
             self.send_message(Message::Text(json!({"id":id,"method":"Fetch.fulfillRequest","params":response,"sessionId":self.origin_filter.as_ref().unwrap().0}).to_string().into()), limits)?;
-            self.filter_commands.insert(id);
+            self.filter_commands.insert(id, FilterCommand::Required);
             return Ok(true);
         }
         if event["method"] == "Fetch.requestPaused" {
@@ -834,11 +851,17 @@ impl Cdp {
             }
             return Ok(true);
         }
-        if event["id"]
+        if let Some(command) = event["id"]
             .as_u64()
-            .is_some_and(|id| self.filter_commands.remove(&id))
+            .and_then(|id| self.filter_commands.remove(&id))
         {
-            if event.get("error").is_some() {
+            // Chrome can discard a read-only subresource before the denial
+            // arrives. This exact reply means its interception job is gone.
+            if let Some(error) = event.get("error")
+                && !(matches!(command, FilterCommand::DenyReadOnlySubresource)
+                    && error["code"] == -32602
+                    && error["message"] == "Invalid InterceptionId.")
+            {
                 return Err(failure("network guard command failed"));
             }
             return Ok(true);
@@ -1564,6 +1587,97 @@ mod cdp_probe_tests {
     use super::*;
 
     #[test]
+    fn missing_interception_is_accepted_only_for_read_only_subresource_denials() -> BrowserResult<()>
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let cases = [
+            (
+                "GET",
+                Some("Image"),
+                "foreign",
+                "Invalid InterceptionId.",
+                true,
+            ),
+            (
+                "GET",
+                Some("Document"),
+                "foreign",
+                "Invalid InterceptionId.",
+                false,
+            ),
+            (
+                "POST",
+                Some("Fetch"),
+                "foreign",
+                "Invalid InterceptionId.",
+                false,
+            ),
+            (
+                "GET",
+                Some("Image"),
+                "example",
+                "Invalid InterceptionId.",
+                false,
+            ),
+            (
+                "GET",
+                Some("Image"),
+                "foreign",
+                "Invalid request ID.",
+                false,
+            ),
+            ("GET", None, "foreign", "Invalid InterceptionId.", false),
+        ];
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for (_, _, host, _, _) in cases {
+                let command: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(
+                    command["method"],
+                    if host == "example" {
+                        "Fetch.continueRequest"
+                    } else {
+                        "Fetch.failRequest"
+                    }
+                );
+                if host == "foreign" {
+                    assert_eq!(command["params"]["errorReason"], "BlockedByClient");
+                }
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        for (method, kind, host, error, accepted) in cases {
+            let mut params = json!({
+                "requestId":"paused",
+                "request":{"url":format!("https://{host}.test/resource"),"method":method}
+            });
+            if let Some(kind) = kind {
+                params["resourceType"] = json!(kind);
+            }
+            cdp.handle_paused_request(&json!({"sessionId":"owned","params":params}), None)?;
+            let result = cdp.process_network_event(
+                &json!({"id":cdp.next_id,"error":{"code":-32602,"message":error}}),
+                None,
+            );
+            if accepted {
+                assert!(result?);
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "network guard command failed"
+                );
+            }
+            assert!(cdp.filter_commands.is_empty());
+        }
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
     fn extraction_filter_restricts_methods_destinations_and_preserves_site_policy()
     -> BrowserResult<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -1938,7 +2052,7 @@ mod cdp_probe_tests {
                 "requestId":"document-response", "responseCode":200, "responseHeaders":[]
             }),
         );
-        cdp.filter_commands.insert(7);
+        cdp.filter_commands.insert(7, FilterCommand::Required);
         let observation_cutoff = Instant::now();
         cdp.socket.get_mut().deadline = Some(observation_cutoff);
         let cancelled = || Err(failure("cancelled"));
