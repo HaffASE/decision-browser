@@ -609,6 +609,7 @@ if (!document.getElementById('overlay').hidden) {{
   setTimeout(() => {{
     document.getElementById('overlay').hidden = true;
     document.getElementById('serviceForm').hidden = false;
+    document.getElementById('status').textContent = 'Services loaded. Enter a query and choose Search services.';
   }}, 500);
 }}
 </script></html>"#

@@ -265,7 +265,8 @@ measurements.
 
 The product `loading_overlay` row uses `auto_loading_service_form`. The
 page starts the same 500 ms overlay on load, matching the goal's instruction
-to wait. Once visible, the search form posts the query to the fixture and
+to wait. When the overlay closes, the page displays that the services have
+loaded. The visible search form posts the query to the fixture and
 retains the original URL and exact event check. In the standalone fixture,
 the scripted Load services button starts the timer.
 
