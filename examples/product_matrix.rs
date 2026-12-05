@@ -318,8 +318,8 @@ fn run_case(
             return Err("binary digest changed".into());
         }
         let fixture = fixture.insert(matrix_fixtures::start_product(name)?);
-        if name == "click" {
-            report["fixture_variant"] = json!("native_activation_form");
+        if let Some(variant) = fixture.variant() {
+            report["fixture_variant"] = json!(variant);
         }
         process = Some(Client::start(
             binary,
