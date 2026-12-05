@@ -1127,6 +1127,10 @@ pub(crate) fn execute_with_existing_tab(
         } else {
             Some(provider.session()?)
         };
+        let can_verify_large_destination = !requested.is_empty()
+            && requested.iter().all(|check| check["kind"] == "route")
+            && request["visual"] != true
+            && blocked.is_empty();
         alive(budget.deadline)?;
         let deadline = budget.deadline;
         let run = {
@@ -1146,14 +1150,24 @@ pub(crate) fn execute_with_existing_tab(
                 loop {
                     alive(budget.deadline)?;
                     let snapshot = page.snapshot()?;
-                    if snapshot["oversized"] == true {
+                    let oversized = snapshot["oversized"] == true;
+                    if oversized && !(can_verify_large_destination && unobserved_input) {
                         return reject("observation_limit");
                     }
                     private_text(&snapshot, &blocked)?;
                     let observed =
                         validate_url(snapshot["url"].as_str().ok_or("observation_failed")?)?;
+                    let (destination, query_allowed) = &approved_destination;
+                    // A route check needs the live URL, even when the new page
+                    // cannot fit in a snapshot for model decisions.
+                    if oversized
+                        && (observed == previous_url
+                            || &observed != destination
+                            || observed.origin() != previous_url.origin())
+                    {
+                        return reject("observation_limit");
+                    }
                     if observed != previous_url {
-                        let (destination, query_allowed) = &approved_destination;
                         let matches = if *query_allowed {
                             observed.origin() == destination.origin()
                                 && observed.path() == destination.path()
@@ -1169,6 +1183,9 @@ pub(crate) fn execute_with_existing_tab(
                     outcome.last_url = snapshot["url"].as_str().map(str::to_owned);
                     let verified = checks(page, requested)?;
                     alive(budget.deadline)?;
+                    if oversized && !verified {
+                        return reject("observation_limit");
+                    }
                     unobserved_input = false;
                     progress.observe(&snapshot, page.observation_context())?;
                     if verified {
@@ -2862,6 +2879,111 @@ mod tests {
         assert_eq!(result.usage["steps"], 2);
         assert_eq!(control.proposals.load(Ordering::SeqCst), 3);
     }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn oversized_approved_destination_can_only_complete_through_route_checks() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc::{TryRecvError, channel};
+        use std::thread;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let (stop, stopped) = channel::<()>();
+        let server = thread::spawn(move || {
+            let page = format!("<p id=status>Opened</p>{}", "<p></p>".repeat(10_001));
+            while matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(error) => panic!("test HTTP accept failed: {error}"),
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request_line = String::new();
+                if BufReader::new(&stream)
+                    .read_line(&mut request_line)
+                    .is_err()
+                {
+                    continue;
+                }
+                let (status, headers, body) = match request_line.split_whitespace().nth(1) {
+                    Some("/") => ("200 OK", "", "<a href=/products/>Products</a>"),
+                    Some("/redirect") => ("200 OK", "", "<a href=/redirect-me>Products</a>"),
+                    Some("/redirect-me") => ("302 Found", "Location: /products/\r\n", ""),
+                    Some("/products/") => ("200 OK", "", page.as_str()),
+                    _ => ("404 Not Found", "", ""),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\n{headers}Content-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+
+        let destination = format!("{origin}/products/");
+        let exact_route = json!({"kind":"route","expected":destination});
+        for (start_path, checks, privacy, expected) in [
+            ("/", json!([exact_route]), json!({}), "verified"),
+            (
+                "/",
+                json!([{"kind":"route","expected":format!("{origin}/other/")}]),
+                json!({}),
+                "outcome_unknown",
+            ),
+            (
+                "/",
+                json!([exact_route, {"kind":"text","target":"#status","expected":"Opened"}]),
+                json!({}),
+                "outcome_unknown",
+            ),
+            (
+                "/",
+                json!([exact_route]),
+                json!({"blocked_literals":["reserved text absent from page"]}),
+                "outcome_unknown",
+            ),
+            (
+                "/redirect",
+                json!([exact_route]),
+                json!({}),
+                "outcome_unknown",
+            ),
+        ] {
+            let control = Admitted {
+                allow_actions: true,
+                proposals: AtomicUsize::new(0),
+            };
+            let result = execute(
+                &json!({
+                    "goal":"Open Products",
+                    "start_url":format!("{origin}{start_path}"),
+                    "checks":checks,
+                    "privacy":privacy,
+                    "limits":{"max_seconds":20}
+                }),
+                Provider::Fixture,
+                &control,
+            );
+            assert_eq!(result.terminal, expected, "{:?}", result.reason);
+            assert_eq!(result.usage["steps"], 1);
+            assert_eq!(control.proposals.load(Ordering::SeqCst), 2);
+            assert_eq!(result.artifacts.len(), usize::from(expected == "verified"));
+            if expected == "verified" {
+                assert_eq!(result.last_url.as_deref(), Some(destination.as_str()));
+            }
+        }
+        drop(stop);
+        server.join().unwrap();
+    }
+
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn product_click_uses_one_ordinary_submit_and_keeps_scripted_click_blocked() {
