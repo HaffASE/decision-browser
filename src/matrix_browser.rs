@@ -1,8 +1,9 @@
 use super::{
-    BrowserResult, Cdp, CdpProbeTimeout, CdpProtocolError, OwnedChrome, failure, number_field,
-    string_field,
+    BrowserResult, COMMAND_TIMEOUT, Cdp, CdpProbeTimeout, CdpProtocolError, OwnedChrome,
+    OwnedChromeCleanupFailure, combine_owned_cleanup, failure, number_field, string_field,
 };
 use serde_json::{Value, json};
+use std::error::Error;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,121 @@ const VIEWPORT: &str = "({width:innerWidth,height:innerHeight})";
 const STATE_POLL: Duration = Duration::from_millis(10);
 const ORDINARY_SETTLE: Duration = Duration::from_millis(50);
 const COMBOBOX_SETTLE: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BrowserDiagnostic {
+    pub(crate) stage: &'static str,
+    pub(crate) code: &'static str,
+}
+
+#[derive(Debug)]
+struct DiagnosedBrowserError {
+    diagnostic: BrowserDiagnostic,
+    cause: Box<dyn Error + Send + Sync>,
+}
+
+impl std::fmt::Display for DiagnosedBrowserError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.cause, formatter)
+    }
+}
+
+impl Error for DiagnosedBrowserError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.cause.as_ref())
+    }
+}
+
+pub(crate) fn browser_diagnostics(error: &(dyn Error + 'static)) -> Vec<BrowserDiagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(error) = error.downcast_ref::<DiagnosedBrowserError>() {
+            diagnostics.push(error.diagnostic);
+        } else if let Some(error) = error.downcast_ref::<OwnedChromeCleanupFailure>() {
+            diagnostics.extend(
+                error
+                    .during_run
+                    .iter()
+                    .flat_map(|run| browser_diagnostics(run.as_ref())),
+            );
+            diagnostics.push(error.cleanup.diagnostic());
+            break;
+        }
+        current = error.source();
+    }
+    diagnostics
+}
+
+fn diagnosed_error(
+    stage: &'static str,
+    code: &'static str,
+    cause: Box<dyn Error + Send + Sync>,
+) -> Box<dyn Error + Send + Sync> {
+    DiagnosedBrowserError {
+        diagnostic: BrowserDiagnostic { stage, code },
+        cause,
+    }
+    .into()
+}
+
+fn at_browser_stage(
+    stage: &'static str,
+    fallback: &'static str,
+    cause: Box<dyn Error + Send + Sync>,
+) -> Box<dyn Error + Send + Sync> {
+    if cause.downcast_ref::<DiagnosedBrowserError>().is_some() {
+        return cause;
+    }
+    let code = if cause.downcast_ref::<CdpProbeTimeout>().is_some() {
+        "cdp_command_timeout"
+    } else if cause.downcast_ref::<CdpProtocolError>().is_some() {
+        "cdp_protocol_error"
+    } else if cause.downcast_ref::<tungstenite::Error>().is_some() {
+        "cdp_transport_failed"
+    } else {
+        match cause.to_string().as_str() {
+            "cancelled" => "cancelled",
+            "budget_limit" | "CDP run deadline exceeded" => "budget_limit",
+            "Chrome not found; set DECISION_BROWSER_CHROME to its executable"
+            | "DECISION_BROWSER_CHROME must name a browser executable" => "executable_unavailable",
+            "Chrome did not publish its CDP endpoint within 10 seconds" => "endpoint_timeout",
+            "CDP WebSocket handshake timed out" => "handshake_timeout",
+            "network guard command failed" => "network_guard_failed",
+            "network settlement deadline exceeded" => "network_settlement_timeout",
+            "navigation escaped matrix origin" | "public navigation escaped Products scope" => {
+                "origin_changed"
+            }
+            "document changed before input" | "document changed before final checks" => {
+                "document_changed"
+            }
+            "target became stale, obscured or offscreen" => "target_unavailable",
+            "target changed after hover" => "target_changed_after_hover",
+            "target semantics changed after snapshot" => "target_semantics_changed",
+            text if text.starts_with("CDP command timed out: ") => "cdp_command_timeout",
+            _ => fallback,
+        }
+    };
+    diagnosed_error(stage, code, cause)
+}
+
+fn initial_navigation_error(error: &Value) -> Box<dyn Error + Send + Sync> {
+    let code = match error.as_str() {
+        Some("net::ERR_SOCKET_NOT_CONNECTED") => "socket_not_connected",
+        Some("net::ERR_CONNECTION_REFUSED") => "connection_refused",
+        Some("net::ERR_CONNECTION_RESET") => "connection_reset",
+        Some("net::ERR_TIMED_OUT") => "network_timeout",
+        Some("net::ERR_NAME_NOT_RESOLVED") => "name_not_resolved",
+        Some("net::ERR_ABORTED") => "aborted",
+        Some("net::ERR_BLOCKED_BY_CLIENT") => "blocked_by_client",
+        _ => "navigation_failed",
+    };
+    diagnosed_error(
+        "initial_navigation",
+        code,
+        failure("initial navigation failed"),
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExistingTabPresentation {
@@ -485,30 +601,9 @@ fn run_existing_endpoint_with_access<T>(
             input_started: false,
             extraction_capture: None,
         };
-        let result = (|| {
-            guard()?;
-            let navigation = page.cdp.call_with_guard(
-                "Page.navigate",
-                json!({"url":url}),
-                Some(&page.session),
-                matches!(access, PageAccess::Extraction).then_some(guard),
-            )?;
-            if navigation.get("errorText").is_some() {
-                return Err(failure(if matches!(access, PageAccess::Extraction) {
-                    "document_changed"
-                } else {
-                    "initial navigation failed"
-                }));
-            }
-            if matches!(access, PageAccess::Extraction) {
-                page.cdp.bind_extraction_navigation(&navigation)?;
-                page.ready_for_extraction(guard)?;
-            } else {
-                page.ready()?;
-            }
-            guard()?;
-            run(&mut page)
-        })();
+        let result = page
+            .navigate_initial(url, access, guard, false)
+            .and_then(|()| run(&mut page));
         if matches!(access, PageAccess::Extraction) {
             // Detaching Fetch can release paused requests. Keep this session
             // attached until the separate cleanup connection closes its tab.
@@ -559,40 +654,50 @@ fn run_page_with_access<T>(
     {
         return Err(failure("invalid_start_url"));
     }
-    let mut chrome = OwnedChrome::launch()?;
+    let deadline = Instant::now() + timeout;
+    let mut chrome = OwnedChrome::launch()
+        .map_err(|error| at_browser_stage("chrome_launch", "launch_failed", error))?;
+    let mut retained_page = None;
     let outcome = (|| {
-        let deadline = Instant::now() + timeout;
-        let endpoint = chrome.debugging_endpoint(deadline)?;
-        let mut cdp = Cdp::connect(&endpoint, deadline)?;
-        let context = cdp.call("Target.createBrowserContext", json!({}), None)?;
-        let context_id = string_field(&context, "browserContextId")?;
-        let target = cdp.call(
-            "Target.createTarget",
-            json!({"url":"about:blank", "browserContextId":context_id}),
-            None,
-        )?;
-        let target_id = string_field(&target, "targetId")?;
-        let attached = cdp.call(
-            "Target.attachToTarget",
-            json!({"targetId":target_id,"flatten":true}),
-            None,
-        )?;
-        let session = string_field(&attached, "sessionId")?;
-        cdp.call("Page.enable", json!({}), Some(&session))?;
-        cdp.call("Runtime.enable", json!({}), Some(&session))?;
+        let endpoint = chrome
+            .debugging_endpoint_guarded(deadline, guard)
+            .map_err(|error| at_browser_stage("cdp_ready", "endpoint_unavailable", error))?;
+        let mut cdp = Cdp::connect(&endpoint, deadline)
+            .map_err(|error| at_browser_stage("cdp_ready", "connection_failed", error))?;
         if !task_scope
             && !(parsed.scheme() == "http" && parsed.host_str() == Some("127.0.0.1")
                 || url == crate::matrix_fixtures::PUBLIC_START_URL)
         {
             return Err(failure("matrix URL is outside the fixture boundary"));
         }
-        match access {
-            PageAccess::Extraction => cdp.restrict_extraction(&session, &parsed, guard)?,
-            PageAccess::Interactive if task_scope => {
-                cdp.restrict_origin(&session, &parsed.origin().ascii_serialization())?
+        let session = (|| -> BrowserResult<String> {
+            guard()?;
+            let context = cdp.call("Target.createBrowserContext", json!({}), None)?;
+            let context_id = string_field(&context, "browserContextId")?;
+            let target = cdp.call(
+                "Target.createTarget",
+                json!({"url":"about:blank", "browserContextId":context_id}),
+                None,
+            )?;
+            let target_id = string_field(&target, "targetId")?;
+            let attached = cdp.call(
+                "Target.attachToTarget",
+                json!({"targetId":target_id,"flatten":true}),
+                None,
+            )?;
+            let session = string_field(&attached, "sessionId")?;
+            cdp.call("Page.enable", json!({}), Some(&session))?;
+            cdp.call("Runtime.enable", json!({}), Some(&session))?;
+            match access {
+                PageAccess::Extraction => cdp.restrict_extraction(&session, &parsed, guard)?,
+                PageAccess::Interactive if task_scope => {
+                    cdp.restrict_origin(&session, &parsed.origin().ascii_serialization())?
+                }
+                PageAccess::Interactive => {}
             }
-            PageAccess::Interactive => {}
-        }
+            Ok(session)
+        })()
+        .map_err(|error| at_browser_stage("cdp_ready", "session_setup_failed", error))?;
         let mut page = MatrixPage {
             cdp,
             session,
@@ -607,43 +712,69 @@ fn run_page_with_access<T>(
             input_started: false,
             extraction_capture: None,
         };
-        let result = (|| {
-            guard()?;
-            let navigation = page.cdp.call_with_guard(
-                "Page.navigate",
-                json!({"url":url}),
-                Some(&page.session),
-                matches!(access, PageAccess::Extraction).then_some(guard),
-            )?;
-            if navigation.get("errorText").is_some() {
-                return Err(failure(if matches!(access, PageAccess::Extraction) {
-                    "document_changed"
-                } else {
-                    "initial navigation failed"
-                }));
-            }
-            if matches!(access, PageAccess::Extraction) {
-                page.cdp.bind_extraction_navigation(&navigation)?;
-                page.ready_for_extraction(guard)?;
-            } else {
-                page.ready()?;
-            }
-            guard()?;
-            run(&mut page)
-        })();
-        let _ = page.cdp.call("Browser.close", json!({}), None);
+        let result = page
+            .navigate_initial(url, access, guard, true)
+            .and_then(|()| run(&mut page));
+        if guard().is_ok() {
+            let _ = page.cdp.call("Browser.close", json!({}), None);
+        }
+        // A cancelled or timed-out command can leave Fetch requests paused.
+        // Detaching releases them, so retain the session through owner cleanup.
+        retained_page = Some(page);
         result
     })();
     let cleanup = chrome.finish();
-    match (outcome, cleanup) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(_), Err(cleanup)) => Err(failure(format!("browser cleanup failed: {cleanup}"))),
-        (Err(error), Err(cleanup)) => Err(failure(format!("{error}; cleanup failed: {cleanup}"))),
-    }
+    drop(chrome);
+    drop(retained_page);
+    combine_owned_cleanup(outcome, cleanup)
 }
 
 impl MatrixPage {
+    fn navigate_initial(
+        &mut self,
+        url: &str,
+        access: PageAccess,
+        guard: &dyn Fn() -> BrowserResult<()>,
+        owned: bool,
+    ) -> BrowserResult<()> {
+        guard()?;
+        let extracting = matches!(access, PageAccess::Extraction);
+        let navigation = if owned || extracting {
+            let deadline = if extracting {
+                self.cdp.deadline
+            } else {
+                self.cdp.deadline.min(Instant::now() + COMMAND_TIMEOUT)
+            };
+            self.cdp.call_until(
+                "Page.navigate",
+                json!({"url":url}),
+                Some(&self.session),
+                deadline,
+                guard,
+            )
+        } else {
+            self.cdp
+                .call("Page.navigate", json!({"url":url}), Some(&self.session))
+        }
+        .map_err(|error| at_browser_stage("initial_navigation", "navigation_failed", error))?;
+        if let Some(error) = navigation.get("errorText") {
+            return Err(if extracting {
+                failure("document_changed")
+            } else {
+                initial_navigation_error(error)
+            });
+        }
+        if extracting {
+            self.cdp.bind_extraction_navigation(&navigation)?;
+            self.ready_for_extraction(guard)?;
+        } else {
+            self.ready_with_guard(guard).map_err(|error| {
+                at_browser_stage("first_observation", "document_not_ready", error)
+            })?;
+        }
+        guard()
+    }
+
     fn extraction_error(
         error: Box<dyn std::error::Error + Send + Sync>,
     ) -> Box<dyn std::error::Error + Send + Sync> {
@@ -657,7 +788,15 @@ impl MatrixPage {
             "devtools_port_unreadable" => failure("devtools_port_unreadable"),
             "devtools_port_malformed" => failure("devtools_port_malformed"),
             "endpoint_rejected" => failure("endpoint_rejected"),
-            _ if error.downcast_ref::<CdpProbeTimeout>().is_some() => failure("budget_limit"),
+            _ if error.downcast_ref::<CdpProbeTimeout>().is_some()
+                || error
+                    .downcast_ref::<DiagnosedBrowserError>()
+                    .is_some_and(|error| {
+                        error.cause.downcast_ref::<CdpProbeTimeout>().is_some()
+                    }) =>
+            {
+                failure("budget_limit")
+            }
             _ => failure("document_changed"),
         }
     }
@@ -813,7 +952,12 @@ impl MatrixPage {
     }
 
     fn ready(&mut self) -> BrowserResult<()> {
+        self.ready_with_guard(&|| Ok(()))
+    }
+
+    fn ready_with_guard(&mut self, guard: &dyn Fn() -> BrowserResult<()>) -> BrowserResult<()> {
         loop {
+            guard()?;
             let state = if self.task_scope {
                 "document.readyState !== 'loading' && location.href !== 'about:blank'"
             } else {
@@ -1000,11 +1144,25 @@ impl MatrixPage {
     }
 
     pub fn snapshot(&mut self) -> BrowserResult<Value> {
-        self.settle_network(None)?;
-        let started = Instant::now();
-        let result = self.observe();
-        self.timings.observe += started.elapsed();
-        result
+        let stage = self.observation_stage();
+        (|| {
+            self.settle_network(None)?;
+            let started = Instant::now();
+            let result = self.observe();
+            self.timings.observe += started.elapsed();
+            result
+        })()
+        .map_err(|error| at_browser_stage(stage, "snapshot_failed", error))
+    }
+
+    fn observation_stage(&self) -> &'static str {
+        if self.observed_url.is_empty() {
+            "first_observation"
+        } else if self.input_started {
+            "action_observation"
+        } else {
+            "observation"
+        }
     }
 
     pub(crate) fn observation_context(&self) -> Option<(i64, &str)> {
@@ -1186,11 +1344,15 @@ impl MatrixPage {
             Ok(probe)
         })();
         self.timings.dispatch += started.elapsed();
-        if let Some(probe) = result? {
+        if let Some(probe) =
+            result.map_err(|error| at_browser_stage("action_dispatch", "dispatch_failed", error))?
+        {
             let started = Instant::now();
             let settlement = self.wait_for_ui(probe, guard);
             self.timings.settle += started.elapsed();
-            match settlement? {
+            match settlement.map_err(|error| {
+                at_browser_stage("action_settlement", "ui_settlement_failed", error)
+            })? {
                 UiSettlement::Ready => self.timings.ui_ready += 1,
                 UiSettlement::WindowElapsed => self.timings.ui_window_elapsed += 1,
                 UiSettlement::DocumentChanged => {
@@ -1200,9 +1362,12 @@ impl MatrixPage {
                 }
             }
         }
-        guard()?;
-        self.settle_network(Some(guard))?;
-        guard()
+        (|| {
+            guard()?;
+            self.settle_network(Some(guard))?;
+            guard()
+        })()
+        .map_err(|error| at_browser_stage("action_settlement", "network_settlement_failed", error))
     }
 
     fn dispatch_guarded(
@@ -1382,7 +1547,13 @@ impl MatrixPage {
                         }
                         for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
                             guard()?;
-                            self.cdp.call("Input.dispatchMouseEvent", json!({"type":kind,"x":x,"y":y,"button":"left","buttons":buttons,"clickCount":1}), Some(&self.session))?;
+                            self.cdp.call("Input.dispatchMouseEvent", json!({"type":kind,"x":x,"y":y,"button":"left","buttons":buttons,"clickCount":1}), Some(&self.session)).map_err(|error| {
+                                if kind == "mouseReleased" && error.to_string() == "CDP command timed out: Input.dispatchMouseEvent" {
+                                    diagnosed_error("action_dispatch", "mouse_release_ack_timeout", error)
+                                } else {
+                                    error
+                                }
+                            })?;
                         }
                     }
                 }
@@ -1460,14 +1631,16 @@ impl MatrixPage {
 
     /// Evaluate the entire public check list in one synchronous document observation.
     pub fn read_public_checks(&mut self, checks: &[Value]) -> BrowserResult<bool> {
-        self.settle_network(None)?;
+        let stage = self.observation_stage();
+        self.settle_network(None)
+            .map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
         let started = Instant::now();
         let result = self.verify_public_checks(checks);
         self.timings.verify += started.elapsed();
         if self.cdp.extraction.is_some() {
             result.map_err(Self::extraction_error)
         } else {
-            result
+            result.map_err(|error| at_browser_stage(stage, "public_checks_failed", error))
         }
     }
 
@@ -1530,6 +1703,20 @@ mod tests {
         focus_error: Option<Value>,
         completion_error: Option<&str>,
     ) -> BrowserResult<(BrowserResult<bool>, Vec<Value>)> {
+        stub_existing_navigation(presentation, focus_error, json!({}), |page| {
+            if let Some(reason) = completion_error {
+                return Err(failure(reason));
+            }
+            Ok(page.background_focus_emulation_unavailable())
+        })
+    }
+
+    fn stub_existing_navigation<T>(
+        presentation: ExistingTabPresentation,
+        focus_error: Option<Value>,
+        navigation: Value,
+        run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
+    ) -> BrowserResult<(BrowserResult<T>, Vec<Value>)> {
         use std::net::TcpListener;
         use tungstenite::Message;
 
@@ -1563,6 +1750,7 @@ mod tests {
                             ]}),
                             "Target.createTarget" => json!({"targetId":"owned-task"}),
                             "Target.attachToTarget" => json!({"sessionId":"owned-session"}),
+                            "Page.navigate" => navigation.clone(),
                             "Runtime.evaluate" => json!({"result":{"value":true}}),
                             "Target.closeTarget" => json!({"success":true}),
                             _ => json!({}),
@@ -1582,15 +1770,140 @@ mod tests {
             Duration::from_secs(5),
             &|| Ok(()),
             presentation,
-            |page| {
-                if let Some(reason) = completion_error {
-                    return Err(failure(reason));
-                }
-                Ok(page.background_focus_emulation_unavailable())
-            },
+            run,
         );
         let requests = peer.join().expect("test browser peer panicked")?;
         Ok((result, requests))
+    }
+
+    #[test]
+    fn initial_navigation_failure_is_fixed_and_stops_before_observation() -> BrowserResult<()> {
+        for (error_text, code) in [
+            ("net::ERR_SOCKET_NOT_CONNECTED", "socket_not_connected"),
+            ("untrusted navigation token", "navigation_failed"),
+        ] {
+            let (result, requests) = stub_existing_navigation(
+                ExistingTabPresentation::Foreground,
+                None,
+                json!({"errorText":error_text}),
+                |_| -> BrowserResult<()> { panic!("a failed initial navigation must stop") },
+            )?;
+            let error = result.unwrap_err();
+            assert_eq!(error.to_string(), "initial navigation failed");
+            assert_eq!(
+                browser_diagnostics(error.as_ref()),
+                [BrowserDiagnostic {
+                    stage: "initial_navigation",
+                    code
+                }]
+            );
+            assert_owned_tab_commands(&requests, ExistingTabPresentation::Foreground);
+            assert!(
+                requests
+                    .iter()
+                    .all(|request| request["method"] != "Runtime.evaluate")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn first_snapshot_failure_preserves_the_error_and_identifies_the_observation()
+    -> BrowserResult<()> {
+        let (result, requests) = stub_existing_navigation(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            |page| page.snapshot(),
+        )?;
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "main frame missing");
+        assert_eq!(
+            browser_diagnostics(error.as_ref()),
+            [BrowserDiagnostic {
+                stage: "first_observation",
+                code: "snapshot_failed"
+            }]
+        );
+        assert_owned_tab_commands(&requests, ExistingTabPresentation::Foreground);
+        assert!(
+            requests
+                .iter()
+                .any(|request| request["method"] == "Page.getFrameTree")
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|request| request["method"] != "Input.dispatchMouseEvent")
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn cancelled_owned_initial_navigation_stops_before_observation() -> BrowserResult<()> {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc::channel;
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let url = format!("http://{}/initial", listener.local_addr()?);
+        let received = Arc::new(AtomicBool::new(false));
+        let requested = Arc::clone(&received);
+        let (stop, stopped) = channel();
+        let server = thread::spawn(move || -> BrowserResult<()> {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                if stopped.try_recv().is_ok() {
+                    return Ok(());
+                }
+                let stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(STATE_POLL);
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut stream = BufReader::new(stream);
+                let mut request = String::new();
+                stream.read_line(&mut request)?;
+                if request.starts_with("GET /initial ") {
+                    requested.store(true, Ordering::Release);
+                    let _ = stopped.recv_timeout(Duration::from_secs(8));
+                    return Ok(());
+                }
+            }
+            Err(failure("no initial request"))
+        });
+        let result = run_task_scenario(
+            &url,
+            Duration::from_secs(8),
+            &|| {
+                if received.load(Ordering::Acquire) {
+                    return Err(failure("cancelled"));
+                }
+                Ok(())
+            },
+            |_| -> BrowserResult<()> { panic!("a cancelled initial navigation must stop") },
+        );
+        let _ = stop.send(());
+        server.join().expect("test HTTP listener panicked")?;
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "cancelled");
+        assert_eq!(
+            browser_diagnostics(error.as_ref()),
+            [BrowserDiagnostic {
+                stage: "initial_navigation",
+                code: "cancelled"
+            }]
+        );
+        Ok(())
     }
 
     fn assert_owned_tab_commands(requests: &[Value], presentation: ExistingTabPresentation) {
@@ -2389,7 +2702,7 @@ mod tests {
             Ok(())
         })();
         let cleanup = chrome.finish();
-        result.and(cleanup)
+        combine_owned_cleanup(result, cleanup)
     }
 
     #[cfg(target_os = "linux")]
@@ -2634,7 +2947,7 @@ mod tests {
             Ok(())
         })();
         let cleanup = chrome.finish();
-        result.and(cleanup)
+        combine_owned_cleanup(result, cleanup)
     }
 
     struct HttpProbe {
@@ -2821,7 +3134,7 @@ mod tests {
             Ok(())
         })();
         let cleanup = chrome.finish();
-        result.and(cleanup)
+        combine_owned_cleanup(result, cleanup)
     }
 
     #[test]
@@ -2934,7 +3247,7 @@ mod tests {
             Ok(())
         })();
         let cleanup = chrome.finish();
-        result.and(cleanup)
+        combine_owned_cleanup(result, cleanup)
     }
 
     #[test]
@@ -3119,7 +3432,7 @@ mod tests {
             Ok(())
         })();
         let cleanup = chrome.finish();
-        result.and(cleanup)
+        combine_owned_cleanup(result, cleanup)
     }
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]

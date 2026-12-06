@@ -307,6 +307,11 @@ whether capture reached EOF. Only fixed recognized startup lines appear in
 the report. Protocol failures retain the numeric JSON-RPC code while omitting
 the server's error message and data.
 
+Browser failures can add `browser:stage=<stage> code=<code>` entries to the
+terminal result's `evidence` array. Use these entries with the task's `reason`
+and the browser input evidence to distinguish where the run stopped. The
+stage and code are fixed values and contain no browser error messages.
+
 ## Hosted checks and releases
 
 CI executes native formatting, Clippy, Rust tests and package lifecycle checks

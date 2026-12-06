@@ -384,6 +384,12 @@ fn lost_native_release_reply_never_replays_the_action() -> Result<()> {
                 .iter()
                 .any(|item| item == "browser:input_may_have_been_dispatched")
         );
+        assert!(
+            result.evidence.iter().any(|item| {
+                item == "browser:stage=action_dispatch code=mouse_release_ack_timeout"
+            }),
+            "{diagnostic}"
+        );
         return Ok(());
     }
     let fixture = matrix_fixtures::start("counter")?;

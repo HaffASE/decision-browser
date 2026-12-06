@@ -1,5 +1,5 @@
 use crate::browser::{
-    BrowserResult, ExistingTabPresentation, MatrixPage,
+    BrowserResult, ExistingTabPresentation, MatrixPage, browser_diagnostics,
     run_existing_task_scenario_with_presentation, run_extraction_scenario, run_task_scenario,
 };
 use crate::native_policy::{Classification, classify, validate_url};
@@ -30,6 +30,19 @@ pub struct TaskOutcome {
     pub timings: Value,
     pub evidence: Vec<String>,
     pub artifacts: Vec<(String, Vec<u8>)>,
+}
+
+impl TaskOutcome {
+    fn note_browser_diagnostic(&mut self, stage: &'static str, code: &'static str) {
+        self.evidence
+            .push(format!("browser:stage={stage} code={code}"));
+    }
+
+    fn note_browser_error(&mut self, error: &(dyn std::error::Error + 'static)) {
+        for diagnostic in browser_diagnostics(error) {
+            self.note_browser_diagnostic(diagnostic.stage, diagnostic.code);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -577,6 +590,21 @@ fn decision_labels(
             }
             if action.operation == "wait" && let Some((operation, field)) = repair {
                 return format!("Wait again — two waits left the page unchanged. Field {field:?} is invalid; an offered {operation} action can change its value.");
+            }
+            if action.operation == "fill"
+                && action.value.as_deref().is_some_and(|value| !value.is_empty())
+                && choices.iter().any(|choice| {
+                    choice["id"] == action.target
+                        && choice["tag"] == "INPUT"
+                        && choice["role"] == "combobox"
+                        && choice["current"] == ""
+                        && choice["effect"]["ariaState"]["expanded"] == "false"
+                })
+            {
+                return format!(
+                    "{} to request suggestions. Inspect the matching option after suggestions appear.",
+                    action.description
+                );
             }
             if matches!(action.operation.as_str(), "enter" | "submit")
                 && let Some(control) = choices.iter().find(|choice| choice["id"] == action.target)
@@ -1152,6 +1180,13 @@ pub(crate) fn execute_with_existing_tab(
                     let snapshot = page.snapshot()?;
                     let oversized = snapshot["oversized"] == true;
                     if oversized && !(can_verify_large_destination && unobserved_input) {
+                        if unobserved_input {
+                            outcome
+                                .note_browser_diagnostic("action_observation", "observation_limit");
+                        } else if outcome.last_url.is_none() {
+                            outcome
+                                .note_browser_diagnostic("first_observation", "observation_limit");
+                        }
                         return reject("observation_limit");
                     }
                     private_text(&snapshot, &blocked)?;
@@ -1165,6 +1200,12 @@ pub(crate) fn execute_with_existing_tab(
                             || &observed != destination
                             || observed.origin() != previous_url.origin())
                     {
+                        let code = if observed == previous_url {
+                            "observation_limit"
+                        } else {
+                            "unexpected_url"
+                        };
+                        outcome.note_browser_diagnostic("action_observation", code);
                         return reject("observation_limit");
                     }
                     if observed != previous_url {
@@ -1176,6 +1217,12 @@ pub(crate) fn execute_with_existing_tab(
                             observed == *destination
                         };
                         if !matches {
+                            let stage = if outcome.last_url.is_none() {
+                                "first_observation"
+                            } else {
+                                "action_observation"
+                            };
+                            outcome.note_browser_diagnostic(stage, "unexpected_url");
                             return reject("action_outcome_unknown");
                         }
                     }
@@ -1184,6 +1231,7 @@ pub(crate) fn execute_with_existing_tab(
                     let verified = checks(page, requested)?;
                     alive(budget.deadline)?;
                     if oversized && !verified {
+                        outcome.note_browser_diagnostic("action_observation", "observation_limit");
                         return reject("observation_limit");
                     }
                     unobserved_input = false;
@@ -1462,6 +1510,7 @@ pub(crate) fn execute_with_existing_tab(
                         if matches!(selected.operation.as_str(), "scroll" | "wait") {
                             return Err(error);
                         }
+                        outcome.note_browser_error(error.as_ref());
                         outcome.evidence.push(
                             if page.input_started() {
                                 "browser:input_may_have_been_dispatched"
@@ -1499,6 +1548,7 @@ pub(crate) fn execute_with_existing_tab(
         Ok(()) if outcome.functional == "verified" => outcome.terminal = "verified".to_owned(),
         Ok(()) => {}
         Err(error) => {
+            outcome.note_browser_error(error.as_ref());
             let text = error.to_string();
             let reason = match text.as_str() {
                 "cancelled" => "cancelled",
@@ -1991,6 +2041,52 @@ mod tests {
             .collect();
         let paged_labels = decision_labels(&paged, choices, &Default::default(), false, true);
         assert!(paged_labels.iter().any(|s| s == "Wait for a changing page"));
+    }
+
+    #[test]
+    fn closed_combobox_fill_with_a_provided_value_explains_suggestions() {
+        let snapshot = json!({"choices":[{
+            "id":"origin", "label":"Origin", "tag":"INPUT", "inputType":"text",
+            "role":"combobox", "operation":"fill", "current":"",
+            "effect":{"ariaState":{"expanded":"false"}}
+        }]});
+        let supplied = json!({"Origin":"Zurich"});
+        let menu = actions(&snapshot, &supplied, true).unwrap();
+        let base = base_labels(&menu, false);
+        let labels = |page: &Value, menu: &[Action], values: &Value| {
+            decision_labels(
+                menu,
+                page["choices"].as_array().unwrap(),
+                values.as_object().unwrap(),
+                false,
+                false,
+            )
+        };
+        let suggested = labels(&snapshot, &menu, &supplied);
+        assert_eq!(
+            suggested[0],
+            r#"Fill "Origin" with its provided value to request suggestions. Inspect the matching option after suggestions appear."#
+        );
+        assert_eq!(suggested[1..], base[1..]);
+        assert_eq!(menu[0].value.as_deref(), Some("Zurich"));
+
+        for (field, replacement) in [
+            ("/tag", json!("TEXTAREA")),
+            ("/role", json!("textbox")),
+            ("/current", json!("London")),
+            ("/effect/ariaState/expanded", json!("true")),
+            ("/effect/ariaState/expanded", Value::Null),
+        ] {
+            let mut other = snapshot.clone();
+            *other.pointer_mut(&format!("/choices/0{field}")).unwrap() = replacement;
+            assert_eq!(labels(&other, &menu, &supplied), base, "{field}");
+        }
+        let missing = json!({});
+        let generated = actions(&snapshot, &missing, true).unwrap();
+        assert_eq!(
+            labels(&snapshot, &generated, &missing),
+            base_labels(&generated, false)
+        );
     }
 
     #[test]
@@ -2885,6 +2981,7 @@ mod tests {
     fn oversized_approved_destination_can_only_complete_through_route_checks() {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
+        use std::sync::Arc;
         use std::sync::mpsc::{TryRecvError, channel};
         use std::thread;
 
@@ -2892,6 +2989,8 @@ mod tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
         let (stop, stopped) = channel::<()>();
+        let destination_requests = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::clone(&destination_requests);
         let server = thread::spawn(move || {
             let page = format!("<p id=status>Opened</p>{}", "<p></p>".repeat(10_001));
             while matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
@@ -2917,7 +3016,10 @@ mod tests {
                     Some("/") => ("200 OK", "", "<a href=/products/>Products</a>"),
                     Some("/redirect") => ("200 OK", "", "<a href=/redirect-me>Products</a>"),
                     Some("/redirect-me") => ("302 Found", "Location: /products/\r\n", ""),
-                    Some("/products/") => ("200 OK", "", page.as_str()),
+                    Some("/products/") => {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        ("200 OK", "", page.as_str())
+                    }
                     _ => ("404 Not Found", "", ""),
                 };
                 let _ = write!(
@@ -2961,6 +3063,7 @@ mod tests {
                 allow_actions: true,
                 proposals: AtomicUsize::new(0),
             };
+            let before = destination_requests.load(Ordering::SeqCst);
             let result = execute(
                 &json!({
                     "goal":"Open Products",
@@ -2975,9 +3078,15 @@ mod tests {
             assert_eq!(result.terminal, expected, "{:?}", result.reason);
             assert_eq!(result.usage["steps"], 1);
             assert_eq!(control.proposals.load(Ordering::SeqCst), 2);
+            assert_eq!(destination_requests.load(Ordering::SeqCst), before + 1);
             assert_eq!(result.artifacts.len(), usize::from(expected == "verified"));
             if expected == "verified" {
                 assert_eq!(result.last_url.as_deref(), Some(destination.as_str()));
+            }
+            if start_path == "/redirect" {
+                assert!(result.evidence.iter().any(|entry| {
+                    entry == "browser:stage=action_observation code=unexpected_url"
+                }));
             }
         }
         drop(stop);

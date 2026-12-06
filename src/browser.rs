@@ -16,8 +16,9 @@ use tungstenite::{Message, WebSocket};
 #[path = "matrix_browser.rs"]
 mod matrix_browser;
 pub(crate) use matrix_browser::{
-    ExistingTabPresentation, explicit_existing_chrome_available,
-    run_existing_task_scenario_with_presentation, run_extraction_scenario,
+    BrowserDiagnostic, ExistingTabPresentation, browser_diagnostics,
+    explicit_existing_chrome_available, run_existing_task_scenario_with_presentation,
+    run_extraction_scenario,
 };
 pub use matrix_browser::{
     MatrixPage, MatrixPhaseTimings, existing_chrome_available, run_existing_task_scenario,
@@ -152,15 +153,7 @@ pub fn run_counter_guarded(
     check_cancelled()?;
     let mut chrome = OwnedChrome::launch()?;
     let outcome = run_counter_in_browser(&fixture.url, &chrome, choose_increment, &check_cancelled);
-    let cleanup = chrome.finish();
-    match (outcome, cleanup) {
-        (Ok(evidence), Ok(())) => Ok(evidence),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(_), Err(error)) => Err(error),
-        (Err(error), Err(cleanup)) => Err(failure(format!(
-            "{error}; browser cleanup failed: {cleanup}"
-        ))),
-    }
+    combine_owned_cleanup(outcome, chrome.finish())
 }
 
 fn run_counter_in_browser(
@@ -1154,6 +1147,100 @@ struct OwnedChrome {
     profile: PathBuf,
 }
 
+const OWNED_CHILD_EXIT_GRACE: Duration = Duration::from_secs(2);
+const OWNED_CHILD_TERMINATION_GRACE: Duration = Duration::from_secs(2);
+#[cfg(unix)]
+const OWNED_GROUP_EXIT_GRACE: Duration = Duration::from_secs(4);
+#[cfg(unix)]
+const OWNED_GROUP_POLL: Duration = Duration::from_millis(100);
+const OWNED_PROCESS_POLL: Duration = Duration::from_millis(25);
+
+#[derive(Debug)]
+pub(crate) enum OwnedChromeCleanupError {
+    ChildWaitFailed,
+    ChildExitUnconfirmed,
+    TerminationFailed,
+    #[cfg(unix)]
+    GroupIdentityChanged,
+    #[cfg(unix)]
+    GroupProbeFailed,
+    #[cfg(unix)]
+    GroupInventoryUnverified,
+    #[cfg(unix)]
+    GroupStillPresent,
+    ProfileRemoveFailed,
+}
+
+impl OwnedChromeCleanupError {
+    pub(crate) fn diagnostic(&self) -> BrowserDiagnostic {
+        let (stage, code) = match self {
+            Self::ChildWaitFailed => ("cleanup_child", "wait_failed"),
+            Self::ChildExitUnconfirmed => ("cleanup_child", "exit_unconfirmed"),
+            #[cfg(unix)]
+            Self::TerminationFailed => ("cleanup_group", "termination_failed"),
+            #[cfg(not(unix))]
+            Self::TerminationFailed => ("cleanup_child", "termination_failed"),
+            #[cfg(unix)]
+            Self::GroupIdentityChanged => ("cleanup_group", "identity_changed"),
+            #[cfg(unix)]
+            Self::GroupProbeFailed => ("cleanup_group", "probe_failed"),
+            #[cfg(unix)]
+            Self::GroupInventoryUnverified => ("cleanup_group", "inventory_unverified"),
+            #[cfg(unix)]
+            Self::GroupStillPresent => ("cleanup_group", "still_present"),
+            Self::ProfileRemoveFailed => ("cleanup_profile", "remove_failed"),
+        };
+        BrowserDiagnostic { stage, code }
+    }
+}
+
+impl std::fmt::Display for OwnedChromeCleanupError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let diagnostic = self.diagnostic();
+        write!(formatter, "{}: {}", diagnostic.stage, diagnostic.code)
+    }
+}
+
+impl Error for OwnedChromeCleanupError {}
+
+#[derive(Debug)]
+pub(crate) struct OwnedChromeCleanupFailure {
+    pub(crate) during_run: Option<Box<dyn Error + Send + Sync>>,
+    pub(crate) cleanup: OwnedChromeCleanupError,
+}
+
+impl std::fmt::Display for OwnedChromeCleanupFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(error) = &self.during_run {
+            write!(formatter, "{error}; ")?;
+        }
+        write!(formatter, "browser cleanup failed: {}", self.cleanup)
+    }
+}
+
+impl Error for OwnedChromeCleanupFailure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.during_run
+            .as_deref()
+            .map(|error| error as &(dyn Error + 'static))
+            .or(Some(&self.cleanup))
+    }
+}
+
+pub(crate) fn combine_owned_cleanup<T>(
+    outcome: BrowserResult<T>,
+    cleanup: Result<(), OwnedChromeCleanupError>,
+) -> BrowserResult<T> {
+    match cleanup {
+        Ok(()) => outcome,
+        Err(cleanup) => Err(OwnedChromeCleanupFailure {
+            during_run: outcome.err(),
+            cleanup,
+        }
+        .into()),
+    }
+}
+
 impl OwnedChrome {
     fn launch() -> BrowserResult<Self> {
         Self::launch_with_headless(true)
@@ -1207,9 +1294,18 @@ impl OwnedChrome {
     }
 
     fn debugging_endpoint(&self, deadline: Instant) -> BrowserResult<String> {
+        self.debugging_endpoint_guarded(deadline, &|| Ok(()))
+    }
+
+    fn debugging_endpoint_guarded(
+        &self,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<String> {
         let deadline = deadline.min(Instant::now() + Duration::from_secs(10));
         let port_file = self.profile.join("DevToolsActivePort");
         loop {
+            guard()?;
             if let Ok(contents) = fs::read_to_string(&port_file) {
                 let mut lines = contents.lines();
                 if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
@@ -1224,81 +1320,142 @@ impl OwnedChrome {
                     "Chrome did not publish its CDP endpoint within 10 seconds",
                 ));
             }
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(OWNED_PROCESS_POLL),
+            );
         }
     }
 
-    fn finish(&mut self) -> BrowserResult<()> {
+    fn finish(&mut self) -> Result<(), OwnedChromeCleanupError> {
         if let Some(child) = self.child.as_mut() {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let mut exited = child.try_wait()?.is_some();
-            while !exited && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(25));
-                exited = child.try_wait()?.is_some();
-            }
             #[cfg(unix)]
-            {
-                let group = i32::try_from(child.id())?;
-                // The live child still owns the process group. Once reaped, only
-                // probe the group so a recycled ID cannot authorize a signal.
-                unsafe extern "C" {
-                    fn kill(pid: i32, signal: i32) -> i32;
-                }
-                if !exited && unsafe { kill(-group, 9) } != 0 {
-                    let error = io::Error::last_os_error();
-                    if error.raw_os_error() != Some(3) {
-                        return Err(failure(format!(
-                            "owned Chrome group termination failed: {error}"
-                        )));
-                    }
-                }
-                child.wait()?;
-                let deadline = Instant::now() + Duration::from_secs(2);
-                loop {
-                    if unsafe { kill(-group, 0) } != 0 {
-                        let error = io::Error::last_os_error();
-                        if error.raw_os_error() == Some(libc::ESRCH) {
-                            break;
-                        }
-                        if error.raw_os_error() == Some(libc::EPERM) {
-                            if !process_group_in_inventory(group, deadline)? {
-                                break;
-                            }
-                        } else {
-                            return Err(failure(format!(
-                                "owned Chrome group liveness unverified: {error}"
-                            )));
-                        }
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(failure("owned Chrome process group is still present"));
-                    }
-                    thread::sleep(Duration::from_millis(25));
+            let group = i32::try_from(child.id())
+                .map_err(|_| OwnedChromeCleanupError::GroupIdentityChanged)?;
+            if !wait_for_owned_child(child, OWNED_CHILD_EXIT_GRACE)? {
+                #[cfg(unix)]
+                terminate_owned_group(child)?;
+                #[cfg(not(unix))]
+                child
+                    .kill()
+                    .map_err(|_| OwnedChromeCleanupError::TerminationFailed)?;
+                if !wait_for_owned_child(child, OWNED_CHILD_TERMINATION_GRACE)? {
+                    return Err(OwnedChromeCleanupError::ChildExitUnconfirmed);
                 }
             }
-            #[cfg(not(unix))]
-            {
-                if !exited {
-                    child.kill()?;
-                }
-                child.wait()?;
-            }
+            // After reaping the leader, never send a terminating signal to the
+            // group. Its number can no longer prove its identity.
+            #[cfg(unix)]
+            wait_for_owned_group(group)?;
             self.child = None;
         }
-        if self.profile.exists() {
-            fs::remove_dir_all(&self.profile).map_err(|error| {
-                failure(format!("owned Chrome profile cleanup failed: {error}"))
-            })?;
+        match fs::remove_dir_all(&self.profile) {
+            Ok(()) => Ok(()),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&self.profile)
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+            {
+                Ok(())
+            }
+            Err(_) => Err(OwnedChromeCleanupError::ProfileRemoveFailed),
         }
-        Ok(())
+    }
+}
+
+fn wait_for_owned_child(
+    child: &mut Child,
+    grace: Duration,
+) -> Result<bool, OwnedChromeCleanupError> {
+    let deadline = Instant::now() + grace;
+    loop {
+        if child
+            .try_wait()
+            .map_err(|_| OwnedChromeCleanupError::ChildWaitFailed)?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+        thread::sleep(remaining.min(OWNED_PROCESS_POLL));
     }
 }
 
 #[cfg(unix)]
-fn inventory_contains_group(bytes: &[u8], group: i32, owner: u32) -> BrowserResult<bool> {
+fn terminate_owned_group(child: &mut Child) -> Result<(), OwnedChromeCleanupError> {
+    let group =
+        i32::try_from(child.id()).map_err(|_| OwnedChromeCleanupError::GroupIdentityChanged)?;
+    if child
+        .try_wait()
+        .map_err(|_| OwnedChromeCleanupError::ChildWaitFailed)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    // The unreaped child keeps its PID from being reused. Also check that it
+    // remains the leader of the group created at launch.
+    let current_group = unsafe { libc::getpgid(group) };
+    if current_group == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return Ok(());
+    }
+    if current_group != group {
+        return Err(OwnedChromeCleanupError::GroupIdentityChanged);
+    }
+    if unsafe { libc::kill(-group, libc::SIGKILL) } != 0
+        && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    {
+        return Err(OwnedChromeCleanupError::TerminationFailed);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn wait_for_owned_group(group: i32) -> Result<(), OwnedChromeCleanupError> {
+    let deadline = Instant::now() + OWNED_GROUP_EXIT_GRACE;
+    let mut unresolved = OwnedChromeCleanupError::GroupInventoryUnverified;
+    loop {
+        if unsafe { libc::kill(-group, 0) } != 0 {
+            match io::Error::last_os_error().raw_os_error() {
+                Some(libc::ESRCH) => return Ok(()),
+                Some(libc::EPERM) => {}
+                _ => return Err(OwnedChromeCleanupError::GroupProbeFailed),
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(unresolved);
+        }
+        // A present group may only contain zombies. If inventory shows no
+        // matching rows, keep waiting for the group probe to report ESRCH.
+        unresolved = match process_group_in_inventory(group, deadline) {
+            Ok(GroupInventory::ZombiesOnly) => return Ok(()),
+            Ok(GroupInventory::Live) => OwnedChromeCleanupError::GroupStillPresent,
+            Err(_) if Instant::now() >= deadline => unresolved,
+            Ok(GroupInventory::Absent) | Err(_) => {
+                OwnedChromeCleanupError::GroupInventoryUnverified
+            }
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(remaining.min(OWNED_GROUP_POLL));
+    }
+}
+
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum GroupInventory {
+    Absent,
+    ZombiesOnly,
+    Live,
+}
+
+#[cfg(unix)]
+fn inventory_group_state(bytes: &[u8], group: i32, owner: u32) -> BrowserResult<GroupInventory> {
     let text = std::str::from_utf8(bytes).map_err(|_| failure("process inventory is not UTF-8"))?;
     let mut rows = 0;
-    let mut present = false;
+    let mut state = GroupInventory::Absent;
     for line in text.lines() {
         let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
         if fields.len() != 3 {
@@ -1319,9 +1476,9 @@ fn inventory_contains_group(bytes: &[u8], group: i32, owner: u32) -> BrowserResu
         let observed_owner = fields[1]
             .parse::<i64>()
             .map_err(|_| failure("process inventory has an invalid owner"))?;
-        let state = fields[2];
+        let process_state = fields[2];
         if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&observed_owner)
-            || !state.bytes().all(|byte| byte.is_ascii_graphic())
+            || !process_state.bytes().all(|byte| byte.is_ascii_graphic())
         {
             return Err(failure("process inventory has invalid process state"));
         }
@@ -1331,16 +1488,20 @@ fn inventory_contains_group(bytes: &[u8], group: i32, owner: u32) -> BrowserResu
         }
         // Zombies have no executable work or open resources. Treat any other
         // state, including an unknown status, as potentially live.
-        present |= !state.starts_with('Z');
+        if !process_state.starts_with('Z') {
+            state = GroupInventory::Live;
+        } else if state == GroupInventory::Absent {
+            state = GroupInventory::ZombiesOnly;
+        }
     }
     if rows == 0 {
         return Err(failure("process inventory is empty"));
     }
-    Ok(present)
+    Ok(state)
 }
 
 #[cfg(unix)]
-fn process_group_in_inventory(group: i32, deadline: Instant) -> BrowserResult<bool> {
+fn process_group_in_inventory(group: i32, deadline: Instant) -> BrowserResult<GroupInventory> {
     use std::os::fd::AsRawFd;
     let mut process = Command::new("/bin/ps")
         .args(["-A", "-o", "pgid=,uid=,stat="])
@@ -1387,7 +1548,7 @@ fn process_group_in_inventory(group: i32, deadline: Instant) -> BrowserResult<bo
                 if !status.success() {
                     return Err(failure("process inventory failed"));
                 }
-                return inventory_contains_group(&bytes, group, unsafe { libc::geteuid() });
+                return inventory_group_state(&bytes, group, unsafe { libc::geteuid() });
             }
             if Instant::now() >= deadline {
                 return Err(failure("process inventory timed out"));
@@ -2293,10 +2454,23 @@ mod cancellation_tests {
     #[cfg(unix)]
     #[test]
     fn process_inventory_requires_complete_unambiguous_liveness() {
-        assert!(inventory_contains_group(b"0 0 Ss\n2 -2 Ss\n123 501 S+\n", 123, 501).unwrap());
-        assert!(inventory_contains_group(b"0 0 Ss\n123 501 ?\n", 123, 501).unwrap());
-        assert!(!inventory_contains_group(b"0 0 Ss\n123 501 Z+\n987 501 R<\n", 123, 501).unwrap());
-        assert!(!inventory_contains_group(b"0 0 Ss\n-1 -2 ?\n987 - R>!\n", 123, 501).unwrap());
+        for (inventory, expected) in [
+            (
+                b"0 0 Ss\n2 -2 Ss\n123 501 S+\n123 501 Z\n".as_slice(),
+                GroupInventory::Live,
+            ),
+            (b"0 0 Ss\n123 501 ?\n", GroupInventory::Live),
+            (
+                b"0 0 Ss\n123 501 Z+\n987 501 R<\n",
+                GroupInventory::ZombiesOnly,
+            ),
+            (b"0 0 Ss\n-1 -2 ?\n987 - R>!\n", GroupInventory::Absent),
+        ] {
+            assert_eq!(
+                inventory_group_state(inventory, 123, 501).unwrap(),
+                expected
+            );
+        }
         for invalid in [
             b"".as_slice(),
             b"123 501\n",
@@ -2307,7 +2481,7 @@ mod cancellation_tests {
             b"123 uid S\n",
             b"123 501 \x01\n",
         ] {
-            assert!(inventory_contains_group(invalid, 123, 501).is_err());
+            assert!(inventory_group_state(invalid, 123, 501).is_err());
         }
     }
 
@@ -2325,16 +2499,16 @@ mod cancellation_tests {
             .spawn()?;
         let group = i32::try_from(child.id())?;
         let result = (|| {
-            assert!(process_group_in_inventory(
-                group,
-                Instant::now() + Duration::from_secs(2)
-            )?);
+            assert_eq!(
+                process_group_in_inventory(group, Instant::now() + Duration::from_secs(2))?,
+                GroupInventory::Live
+            );
             child.kill()?;
             child.wait()?;
-            assert!(!process_group_in_inventory(
-                group,
-                Instant::now() + Duration::from_secs(2)
-            )?);
+            assert_eq!(
+                process_group_in_inventory(group, Instant::now() + Duration::from_secs(2))?,
+                GroupInventory::Absent
+            );
             Ok(())
         })();
         if child.try_wait()?.is_none() {
@@ -2342,6 +2516,86 @@ mod cancellation_tests {
             let _ = child.wait();
         }
         result
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires permission to inspect native process inventory"]
+    fn cleanup_preserves_a_slow_same_group_member_until_its_natural_exit() -> BrowserResult<()> {
+        use std::os::unix::process::CommandExt;
+        let mut chrome = OwnedChrome {
+            child: None,
+            profile: unique_profile()?,
+        };
+        let mut leader = Command::new("/bin/sh")
+            .args(["-c", "(/bin/sleep 3 && printf exited) &"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut output = leader
+            .stdout
+            .take()
+            .ok_or_else(|| failure("slow group member output missing"))?;
+        let group = i32::try_from(leader.id())?;
+        chrome.child = Some(leader);
+        let leader = chrome.child.as_mut().unwrap();
+        assert!(wait_for_owned_child(leader, Duration::from_secs(1))?);
+        assert_eq!(
+            process_group_in_inventory(group, Instant::now() + Duration::from_secs(1))?,
+            GroupInventory::Live
+        );
+        chrome.finish()?;
+        let mut message = String::new();
+        output.read_to_string(&mut message)?;
+        assert_eq!(message, "exited");
+        assert!(!chrome.profile.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn termination_requires_the_owned_child_to_be_group_leader() -> BrowserResult<()> {
+        let mut child = Command::new("/bin/sleep")
+            .arg("20")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let result = terminate_owned_group(&mut child);
+        let stayed_live = child.try_wait()?.is_none();
+        if stayed_live {
+            child.kill()?;
+            child.wait()?;
+        }
+        assert!(matches!(
+            result,
+            Err(OwnedChromeCleanupError::GroupIdentityChanged)
+        ));
+        assert!(stayed_live);
+        Ok(())
+    }
+
+    #[test]
+    fn waiting_for_devtools_checks_cancellation_before_the_endpoint_exists() -> BrowserResult<()> {
+        let chrome = OwnedChrome {
+            child: None,
+            profile: unique_profile()?,
+        };
+        let polls = Cell::new(0);
+        let result =
+            chrome.debugging_endpoint_guarded(Instant::now() + Duration::from_secs(2), &|| {
+                polls.set(polls.get() + 1);
+                if polls.get() == 2 {
+                    Err(failure("cancelled"))
+                } else {
+                    Ok(())
+                }
+            });
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        assert_eq!(polls.get(), 2);
+        Ok(())
     }
 
     #[test]

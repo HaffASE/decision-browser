@@ -586,7 +586,38 @@ fn extract_request(url: &str, mode: &str) -> Value {
     })
 }
 
-fn wait_extract(client: &mut Client, started: Value) -> Value {
+#[test]
+fn browser_launch_failure_reports_a_fixed_stage_and_code() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_decision-browser"));
+    command
+        .args(["serve", "--admission", "task_scope"])
+        .env_clear()
+        .env("DECISION_BROWSER_PROVIDER", "local")
+        .env(
+            "DECISION_BROWSER_ENDPOINT",
+            "http://127.0.0.1:9/v1/systemone",
+        )
+        .env("DECISION_BROWSER_MODEL", "test-local")
+        .env("DECISION_BROWSER_CHROME", std::env::temp_dir());
+    let mut client = Client::spawn(command, json!({}));
+    let started = client.tool(
+        "start_task",
+        json!({"request":{
+            "goal":"Observe the local test page", "start_url":"http://127.0.0.1:9/",
+            "values":{},"checks":[],"privacy":{},"limits":{"max_seconds":5.0}
+        }}),
+    );
+    let result = wait_without_model_calls(&mut client, started);
+    assert_eq!(result["terminal"], "failed", "{result}");
+    assert_eq!(result["reason"], "execution_failed", "{result}");
+    assert_eq!(result["artifact_ids"], json!([]));
+    assert_eq!(
+        result["evidence"],
+        json!(["browser:stage=chrome_launch code=executable_unavailable"])
+    );
+}
+
+fn wait_without_model_calls(client: &mut Client, started: Value) -> Value {
     assert_ne!(started["result"]["isError"], true, "{started}");
     let run = started["result"]["structuredContent"]["result"]["run_id"].clone();
     assert!(run.is_string(), "{started}");
@@ -617,7 +648,7 @@ fn wait_extract(client: &mut Client, started: Value) -> Value {
 
 fn start_extract(client: &mut Client, request: Value) -> Value {
     let started = client.tool("start_task", json!({"request":request}));
-    wait_extract(client, started)
+    wait_without_model_calls(client, started)
 }
 
 fn artifact_bytes(client: &mut Client, result: &Value, channel: &str, limit: usize) -> Vec<u8> {
@@ -958,7 +989,7 @@ fn extraction_rejects_redirects_and_retains_form_denial_and_cancellation() {
         "result":{"action":"accept","content":{"reviewed":true}}
     }));
     let admitted = client.receive();
-    let result = wait_extract(&mut client, admitted);
+    let result = wait_without_model_calls(&mut client, admitted);
     assert_eq!(result["terminal"], "completed_unverified", "{result}");
     assert_eq!(result["artifact_ids"].as_array().unwrap().len(), 1);
     assert_eq!(result["admission_class"], "ordinary_admitted");
@@ -1131,7 +1162,7 @@ fn extraction_sequential_runs_keep_prior_artifacts_and_isolate_cancellation() {
         stale_form["result"]["structuredContent"]["error"],
         "presentation_resolved"
     );
-    let second = wait_extract(&mut client, second_start);
+    let second = wait_without_model_calls(&mut client, second_start);
     assert_eq!(second["terminal"], "completed_unverified");
     let second_bytes = artifact_bytes(&mut client, &second, "resource", 127);
     assert_ne!(first_bytes, second_bytes);
