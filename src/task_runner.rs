@@ -3619,6 +3619,8 @@ mod tests {
         let (stop, stopped) = channel::<()>();
         let destination_requests = Arc::new(AtomicUsize::new(0));
         let requests = Arc::clone(&destination_requests);
+        let redirect_requests = Arc::new(AtomicUsize::new(0));
+        let redirects = Arc::clone(&redirect_requests);
         let spa_activations = Arc::new(AtomicUsize::new(0));
         let activations = Arc::clone(&spa_activations);
         let server = thread::spawn(move || {
@@ -3645,7 +3647,10 @@ mod tests {
                 let (status, headers, body) = match request_line.split_whitespace().nth(1) {
                     Some("/") => ("200 OK", "", "<a href=/products/>Products</a>"),
                     Some("/redirect") => ("200 OK", "", "<a href=/redirect-me>Products</a>"),
-                    Some("/redirect-me") => ("302 Found", "Location: /products/\r\n", ""),
+                    Some("/redirect-me") => {
+                        redirects.fetch_add(1, Ordering::SeqCst);
+                        ("302 Found", "Location: /products/\r\n", "")
+                    }
                     Some("/spa-exact") => (
                         "200 OK",
                         "",
@@ -3743,6 +3748,7 @@ mod tests {
                 proposals: AtomicUsize::new(0),
             };
             let before = destination_requests.load(Ordering::SeqCst);
+            let redirects_before = redirect_requests.load(Ordering::SeqCst);
             let activations_before = spa_activations.load(Ordering::SeqCst);
             let result = execute(
                 &json!({
@@ -3755,14 +3761,31 @@ mod tests {
                 Provider::Fixture,
                 &control,
             );
-            assert_eq!(result.terminal, expected, "{:?}", result.reason);
-            assert_eq!(result.usage["steps"], 1);
-            assert_eq!(control.proposals.load(Ordering::SeqCst), 2);
+            let observed_requests = destination_requests.load(Ordering::SeqCst);
+            let observed_redirects = redirect_requests.load(Ordering::SeqCst);
+            let diagnostic = format!(
+                "start_path={start_path} checks={checks} reason={:?} evidence={:?}",
+                result.reason, result.evidence
+            );
+            assert_eq!(result.terminal, expected, "{diagnostic}");
+            assert_eq!(result.usage["steps"], 1, "{diagnostic}");
+            assert_eq!(control.proposals.load(Ordering::SeqCst), 2, "{diagnostic}");
             let spa = matches!(start_path, "/spa-exact" | "/spa-other");
             assert_eq!(
-                destination_requests.load(Ordering::SeqCst),
-                before + usize::from(!spa)
+                observed_redirects,
+                redirects_before + usize::from(start_path == "/redirect"),
+                "{diagnostic}"
             );
+            if start_path == "/redirect" {
+                // Fail-closed shutdown may happen before Chrome follows the redirect.
+                assert!(observed_requests <= before + 1, "{diagnostic}");
+            } else {
+                assert_eq!(
+                    observed_requests,
+                    before + usize::from(!spa),
+                    "{diagnostic}"
+                );
+            }
             assert_eq!(
                 spa_activations.load(Ordering::SeqCst),
                 activations_before + usize::from(spa)
@@ -3796,10 +3819,17 @@ mod tests {
                 }));
             }
             if matches!(start_path, "/redirect" | "/spa-other") {
-                assert_eq!(result.reason.as_deref(), Some("action_outcome_unknown"));
-                assert!(result.evidence.iter().any(|entry| {
-                    entry == "browser:stage=action_observation code=unexpected_url"
-                }));
+                assert_eq!(
+                    result.reason.as_deref(),
+                    Some("action_outcome_unknown"),
+                    "{diagnostic}"
+                );
+                assert!(
+                    result.evidence.iter().any(|entry| {
+                        entry == "browser:stage=action_observation code=unexpected_url"
+                    }),
+                    "{diagnostic}"
+                );
             }
         }
         drop(stop);
