@@ -6,8 +6,8 @@ use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::{Message, WebSocket};
@@ -139,6 +139,33 @@ struct RelayState {
     pressed: AtomicUsize,
     released: AtomicUsize,
     dropped: AtomicUsize,
+    commands: Mutex<Vec<String>>,
+    interruption: Option<Interruption>,
+    interruption_started: AtomicBool,
+}
+
+struct Interruption {
+    boundary: &'static str,
+    signal: PathBuf,
+}
+
+fn input_command(command: &Value) -> Option<&'static str> {
+    match command["method"].as_str()? {
+        "DOM.focus" => Some("focus"),
+        "Input.insertText" => Some("insert_text"),
+        "Input.dispatchMouseEvent" => match command["params"]["type"].as_str()? {
+            "mouseMoved" => Some("mouse_move"),
+            "mousePressed" => Some("mouse_press"),
+            "mouseReleased" => Some("mouse_release"),
+            _ => None,
+        },
+        "Input.dispatchKeyEvent" => match command["params"]["type"].as_str()? {
+            "keyDown" => Some("key_down"),
+            "keyUp" => Some("key_up"),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 struct Relay {
@@ -148,6 +175,14 @@ struct Relay {
 
 impl Relay {
     fn start(endpoint: String, port_file: &Path) -> Result<Self> {
+        Self::with_interruption(endpoint, port_file, None)
+    }
+
+    fn with_interruption(
+        endpoint: String,
+        port_file: &Path,
+        interruption: Option<Interruption>,
+    ) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let mut options = fs::OpenOptions::new();
@@ -163,7 +198,10 @@ impl Relay {
             "{}\n/devtools/browser/lost-input\n",
             listener.local_addr()?.port()
         )?;
-        let state = Arc::new(RelayState::default());
+        let state = Arc::new(RelayState {
+            interruption,
+            ..RelayState::default()
+        });
         let shared = state.clone();
         let worker = thread::spawn(move || {
             let mut clients = Vec::new();
@@ -232,7 +270,7 @@ fn disconnected(error: &tungstenite::Error) -> bool {
             | tungstenite::Error::Protocol(
                 tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
             )
-    )
+    ) || matches!(error, tungstenite::Error::Io(error) if error.kind() == io::ErrorKind::ConnectionReset)
 }
 
 fn send(socket: &mut WebSocket<TcpStream>, message: Message) -> Result<()> {
@@ -264,16 +302,32 @@ fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result
     client.get_ref().set_nonblocking(true)?;
     upstream.get_ref().set_nonblocking(true)?;
     let mut lost_id = None;
+    let mut interruption_id = None;
     while !state.stop.load(Ordering::Acquire) {
         match client.read() {
             Ok(Message::Text(text)) => {
                 let command: Value = serde_json::from_str(&text)?;
+                if let Some(input) = input_command(&command) {
+                    state.commands.lock().unwrap().push(input.to_owned());
+                }
+                if let Some(interruption) = &state.interruption {
+                    let matches = input_command(&command) == Some(interruption.boundary)
+                        || interruption.boundary == "settlement"
+                            && command["method"] == "Runtime.evaluate"
+                            && command["params"]["expression"]
+                                == "globalThis.__matrixSettle?.poll() ?? 'document_changed'";
+                    if matches && !state.interruption_started.swap(true, Ordering::SeqCst) {
+                        interruption_id = command["id"].as_u64();
+                    }
+                }
                 if command["method"] == "Input.dispatchMouseEvent" {
                     if command["params"]["type"] == "mousePressed" {
                         state.pressed.fetch_add(1, Ordering::SeqCst);
                     } else if command["params"]["type"] == "mouseReleased" {
                         state.released.fetch_add(1, Ordering::SeqCst);
-                        lost_id = command["id"].as_u64();
+                        if state.interruption.is_none() {
+                            lost_id = command["id"].as_u64();
+                        }
                     }
                 }
                 send(&mut upstream, Message::Text(text))?;
@@ -287,7 +341,15 @@ fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result
         match upstream.read() {
             Ok(Message::Text(text)) => {
                 let response: Value = serde_json::from_str(&text)?;
-                if lost_id.is_some() && response["id"].as_u64() == lost_id {
+                if interruption_id.is_some() && response["id"].as_u64() == interruption_id {
+                    let interruption = state.interruption.as_ref().unwrap();
+                    if interruption.boundary != "settlement" && response.get("error").is_some() {
+                        return Err("Chrome rejected the selected input command".into());
+                    }
+                    fs::write(&interruption.signal, b"acknowledged")?;
+                    state.dropped.fetch_add(1, Ordering::SeqCst);
+                    interruption_id = None;
+                } else if lost_id.is_some() && response["id"].as_u64() == lost_id {
                     if response.get("error").is_some() {
                         return Err("Chrome rejected the release command before reply loss".into());
                     }
@@ -317,6 +379,42 @@ impl task_runner::RunControl for Admit {
         false
     }
     fn approve(&self, _: Value) -> std::result::Result<(), &'static str> {
+        Ok(())
+    }
+}
+
+struct InterruptControl {
+    signal: PathBuf,
+    boundary: String,
+    expiry: bool,
+    deadline: Instant,
+    approved_actions: AtomicUsize,
+}
+
+impl task_runner::RunControl for InterruptControl {
+    fn cancelled(&self) -> bool {
+        if !self.signal.is_file() {
+            return false;
+        }
+        if self.expiry {
+            thread::sleep(
+                self.deadline
+                    .saturating_duration_since(Instant::now())
+                    .saturating_add(Duration::from_millis(50)),
+            );
+            false
+        } else {
+            true
+        }
+    }
+
+    fn approve(&self, proposal: Value) -> std::result::Result<(), &'static str> {
+        if proposal["kind"] == "beta" {
+            self.approved_actions.fetch_add(1, Ordering::SeqCst);
+            if self.boundary == "before_input" {
+                fs::write(&self.signal, b"before input").map_err(|_| "failed")?;
+            }
+        }
         Ok(())
     }
 }
@@ -378,6 +476,18 @@ fn lost_native_release_reply_never_replays_the_action() -> Result<()> {
         assert_eq!(result.terminal, "outcome_unknown", "{diagnostic}");
         assert_eq!(result.reason.as_deref(), Some("action_outcome_unknown"));
         assert!(result.artifacts.is_empty());
+        let recovery = result
+            .recovery
+            .expect("lost release must expose recovery evidence");
+        assert_eq!(
+            recovery.dispatch,
+            task_runner::RecoveryDispatch::MayHaveBeenDispatched
+        );
+        assert_eq!(
+            recovery.reconciliation,
+            task_runner::RecoveryReconciliation::Unsupported
+        );
+        assert!(!recovery.continuation_available);
         assert!(
             result
                 .evidence
@@ -451,5 +561,180 @@ fn lost_native_release_reply_never_replays_the_action() -> Result<()> {
         "task cleanup must preserve existing targets"
     );
     assert!(chrome.child.try_wait()?.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn cancel_and_expiry_stop_the_original_input_without_followup_or_replay() -> Result<()> {
+    if let Ok(request) = std::env::var("DECISION_BROWSER_INTERRUPTION_REQUEST") {
+        let request: Value = serde_json::from_str(&request)?;
+        let boundary = std::env::var("DECISION_BROWSER_INTERRUPTION_BOUNDARY")?;
+        let control = InterruptControl {
+            signal: PathBuf::from(
+                std::env::var_os("DECISION_BROWSER_INTERRUPTION_SIGNAL").unwrap(),
+            ),
+            boundary: boundary.clone(),
+            expiry: std::env::var("DECISION_BROWSER_INTERRUPTION_MODE")? == "expiry",
+            deadline: Instant::now()
+                + Duration::from_secs_f64(request["limits"]["max_seconds"].as_f64().unwrap()),
+            approved_actions: AtomicUsize::new(0),
+        };
+        let result = task_runner::execute(&request, Provider::Fixture, &control);
+        let diagnostic = json!({"boundary":boundary,"expiry":control.expiry,
+            "terminal":result.terminal,"reason":result.reason,"usage":result.usage,
+            "evidence":result.evidence});
+        eprintln!("Interrupted input result: {diagnostic}");
+        assert_eq!(control.approved_actions.load(Ordering::SeqCst), 1);
+        assert!(result.artifacts.is_empty());
+        if boundary == "before_input" {
+            assert_eq!(result.usage["steps"], 0, "{diagnostic}");
+            assert_eq!(
+                result.terminal,
+                if control.expiry {
+                    "limit_exceeded"
+                } else {
+                    "cancelled"
+                },
+                "{diagnostic}"
+            );
+            assert_eq!(
+                result.reason.as_deref(),
+                Some(if control.expiry {
+                    "budget_limit"
+                } else {
+                    "cancelled"
+                }),
+                "{diagnostic}"
+            );
+        } else {
+            assert_eq!(result.usage["steps"], 1, "{diagnostic}");
+            assert_eq!(result.terminal, "outcome_unknown", "{diagnostic}");
+            assert_eq!(result.reason.as_deref(), Some("action_outcome_unknown"));
+            assert!(
+                result
+                    .evidence
+                    .iter()
+                    .any(|item| { item == "browser:input_may_have_been_dispatched" }),
+                "{diagnostic}"
+            );
+            let phase = if boundary == "settlement" {
+                "completed".to_owned()
+            } else {
+                format!("before_{boundary}")
+            };
+            assert!(
+                result
+                    .evidence
+                    .contains(&format!("browser:input_phase={phase}")),
+                "{diagnostic}"
+            );
+        }
+        return Ok(());
+    }
+
+    for boundary in [
+        "before_input",
+        "focus",
+        "mouse_move",
+        "mouse_press",
+        "mouse_release",
+        "key_down",
+        "key_up",
+        "insert_text",
+        "settlement",
+    ] {
+        for mode in ["cancel", "expiry"] {
+            let text_input = matches!(boundary, "focus" | "key_down" | "key_up" | "insert_text");
+            let fixture =
+                matrix_fixtures::start_product(if text_input { "search" } else { "counter" })?;
+            let mut chrome = Chrome::start()?;
+            let endpoint = chrome.endpoint()?;
+            let before = inventory(&endpoint)?;
+            let port_file = chrome.profile.join("RelayDevToolsActivePort");
+            let signal = chrome.profile.join("input-interruption");
+            let mut relay = Relay::with_interruption(
+                endpoint.clone(),
+                &port_file,
+                Some(Interruption {
+                    boundary,
+                    signal: signal.clone(),
+                }),
+            )?;
+            let request = json!({
+                "goal":fixture.goal,"start_url":fixture.url,"mode":"existing_chrome",
+                "values":fixture.values,"privacy":{"send_images":false},
+                "checks":[{"kind":"text","target":"#status","expected":
+                    if text_input { "Results for orbital mechanics" } else { "Count: 3" }}],
+                "limits":{"max_seconds":3.0,"max_steps":3,"max_provider_calls":3}
+            });
+            let mut worker = Command::new(std::env::current_exe()?)
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "cancel_and_expiry_stop_the_original_input_without_followup_or_replay",
+                    "--nocapture",
+                ])
+                .env("DECISION_BROWSER_INTERRUPTION_REQUEST", request.to_string())
+                .env("DECISION_BROWSER_INTERRUPTION_BOUNDARY", boundary)
+                .env("DECISION_BROWSER_INTERRUPTION_MODE", mode)
+                .env("DECISION_BROWSER_INTERRUPTION_SIGNAL", &signal)
+                .env("DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT", &port_file)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while worker.try_wait()?.is_none() {
+                if Instant::now() >= deadline {
+                    worker.kill()?;
+                    let _ = worker.wait();
+                    return Err(format!("{boundary}/{mode} worker exceeded its deadline").into());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let output = worker.wait_with_output()?;
+            let relay_errors = relay.finish();
+            let trace = relay.state.commands.lock().unwrap().clone();
+            let oracle = fixture.oracle()?;
+            let diagnostic = json!({"boundary":boundary,"mode":mode,"trace":trace,
+                "dropped":relay.state.dropped.load(Ordering::SeqCst),"oracle":oracle,
+                "relay_errors":relay_errors});
+            eprintln!("Interrupted input trace: {diagnostic}");
+            assert!(
+                output.status.success(),
+                "{diagnostic}\n{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(relay_errors.is_empty(), "{diagnostic}");
+            let expected: &[&str] = match boundary {
+                "before_input" => &[],
+                "focus" => &["focus"],
+                "key_down" => &["focus", "key_down"],
+                "key_up" => &["focus", "key_down", "key_up"],
+                "insert_text" => &["focus", "key_down", "key_up", "insert_text"],
+                "mouse_move" => &["mouse_move"],
+                "mouse_press" => &["mouse_move", "mouse_press"],
+                "mouse_release" | "settlement" => &["mouse_move", "mouse_press", "mouse_release"],
+                _ => unreachable!(),
+            };
+            assert_eq!(trace, expected, "{diagnostic}");
+            assert_eq!(
+                relay.state.dropped.load(Ordering::SeqCst),
+                usize::from(boundary != "before_input")
+            );
+            assert!(signal.is_file(), "{diagnostic}");
+            let events = oracle["observed"].as_array().unwrap();
+            if matches!(boundary, "mouse_release" | "settlement") {
+                assert!(events.len() <= 1, "{diagnostic}");
+                assert_eq!(oracle["counter"].as_u64(), Some(events.len() as u64));
+                assert!(events.iter().all(|event| event["name"] == "increment"));
+            } else {
+                assert!(events.is_empty(), "{diagnostic}");
+            }
+            assert_eq!(inventory(&endpoint)?, before, "{diagnostic}");
+            assert!(chrome.child.try_wait()?.is_none(), "{diagnostic}");
+        }
+    }
     Ok(())
 }

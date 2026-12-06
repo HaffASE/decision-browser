@@ -17,6 +17,7 @@ const ORDINARY_SETTLE: Duration = Duration::from_millis(50);
 const COMBOBOX_SETTLE: Duration = Duration::from_millis(200);
 const OWNED_PAGE_ENABLE_TIMEOUT: Duration = Duration::from_secs(10);
 const SOCKET_NOT_CONNECTED: &str = "net::ERR_SOCKET_NOT_CONNECTED";
+const ROUTE_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserDiagnostic {
@@ -178,6 +179,20 @@ struct ExtractionCapture {
     generation: u64,
 }
 
+/// Renderer identity retained only by the driver while a human reviews a step.
+#[derive(Clone)]
+pub(crate) struct ActionApproval {
+    frame: String,
+    loader: String,
+    context: i64,
+    backend_node: u64,
+    url: String,
+    operation: String,
+    target: String,
+    value: Option<String>,
+    choice: Value,
+}
+
 pub struct MatrixPage {
     cdp: Cdp,
     session: String,
@@ -190,7 +205,10 @@ pub struct MatrixPage {
     background_focus_emulation_unavailable: bool,
     timings: MatrixPhaseTimings,
     input_started: bool,
+    input_phase: &'static str,
     extraction_capture: Option<ExtractionCapture>,
+    action_approval: Option<ActionApproval>,
+    completed_route: bool,
 }
 
 pub fn run_scenario<T>(
@@ -603,7 +621,10 @@ fn run_existing_endpoint_with_access<T>(
             background_focus_emulation_unavailable,
             timings: MatrixPhaseTimings::default(),
             input_started: false,
+            input_phase: "before_input",
             extraction_capture: None,
+            action_approval: None,
+            completed_route: false,
         };
         let result = page
             .navigate_initial(url, access, guard, false)
@@ -736,7 +757,10 @@ fn run_page_with_access<T>(
             background_focus_emulation_unavailable: false,
             timings: MatrixPhaseTimings::default(),
             input_started: false,
+            input_phase: "before_input",
             extraction_capture: None,
+            action_approval: None,
+            completed_route: false,
         };
         let result = page
             .navigate_initial(url, access, guard, true)
@@ -993,6 +1017,97 @@ impl MatrixPage {
         self.input_started
     }
 
+    pub(crate) fn input_phase(&self) -> &'static str {
+        self.input_phase
+    }
+
+    pub(crate) fn reconcile_completed_route(
+        &mut self,
+        error: &(dyn Error + 'static),
+        expected: &str,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
+        (|| {
+        let completed = std::mem::take(&mut self.completed_route);
+        let diagnostics = browser_diagnostics(error);
+        let timed_out = diagnostics.iter().any(|diagnostic| {
+            diagnostic.stage == "action_settlement"
+                && diagnostic.code == "network_settlement_timeout"
+        });
+        let mut source = Some(error);
+        let mut network_timeout = false;
+        while let Some(error) = source {
+            network_timeout |= error.is::<NetworkSettlementTimeout>();
+            source = error.source();
+        }
+        if !completed || self.input_phase != "completed" || !timed_out || !network_timeout {
+            return Ok(false);
+        }
+        guard()?;
+        let guarded = self
+            .cdp
+            .origin_filter
+            .as_ref()
+            .is_some_and(|(session, origin)| session == &self.session && origin == &self.origin);
+        let eligible = self.cdp.route_navigation.as_ref().is_some_and(|route| {
+            !route.invalidated
+                && route.anchor_requested
+                    && route.native_default_click
+                && route.expected == expected
+                && route.expected != self.observed_url
+                && route.network_id.is_some()
+                && route
+                    .network_id
+                    .as_ref()
+                    .is_some_and(|id| self.cdp.pending_network.contains_key(id))
+        });
+        if !guarded || !eligible || !self.cdp.has_only_pending_route(expected) {
+            return Ok(false);
+        }
+        let deadline = self
+            .cdp
+            .deadline
+            .min(Instant::now() + ROUTE_RECONCILIATION_TIMEOUT);
+        self.cdp.settle_network_until(deadline, guard)?;
+        let tree = self.cdp.call_until(
+            "Page.getFrameTree",
+            json!({}),
+            Some(&self.session),
+            deadline,
+            guard,
+        )?;
+        let frame = tree
+            .pointer("/frameTree/frame")
+            .ok_or_else(|| failure("main frame missing"))?;
+        let route = self
+            .cdp
+            .route_navigation
+            .as_ref()
+            .ok_or_else(|| failure("route witness missing"))?;
+        if route.invalidated
+            || route.committed_loader.is_none()
+            || frame["id"] != route.frame
+            || frame["loaderId"].as_str() != route.committed_loader.as_deref()
+            || Cdp::frame_document_url(frame).as_deref() != Some(expected)
+        {
+            return Ok(false);
+        }
+        let observed = self.cdp.call_until(
+            "Runtime.evaluate",
+            json!({"expression":"({url:location.href,ready:document.readyState})","returnByValue":true}),
+            Some(&self.session), deadline, guard,
+        )?;
+        let observed = Self::eval_result(observed)?;
+        guard()?;
+            Ok(observed["url"] == expected
+                && matches!(observed["ready"].as_str(), Some("interactive" | "complete"))
+                && self.cdp.pending_network.is_empty()
+                && self.cdp.filter_commands.is_empty()
+                && self.cdp.document_responses.is_empty())
+        })()
+        .map_err(|error| at_browser_stage("action_reconciliation", "route_reconciliation_failed", error))
+    }
+
     pub(crate) fn background_focus_emulation_unavailable(&self) -> bool {
         self.background_focus_emulation_unavailable
     }
@@ -1009,7 +1124,13 @@ impl MatrixPage {
             } else {
                 "document.readyState === 'complete' && location.href !== 'about:blank'"
             };
-            if self.cdp.evaluate(state, &self.session)? == true {
+            let observed = self.cdp.call_with_guard(
+                "Runtime.evaluate",
+                json!({"expression":state,"returnByValue":true}),
+                Some(&self.session),
+                Some(guard),
+            )?;
+            if Self::eval_result(observed)? == true {
                 return Ok(());
             }
             thread::sleep(Duration::from_millis(20));
@@ -1216,6 +1337,172 @@ impl MatrixPage {
         self.world.zip(self.world_loader.as_deref())
     }
 
+    pub(crate) fn capture_action_approval(
+        &mut self,
+        operation: &str,
+        target: &str,
+        value: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Option<ActionApproval>> {
+        self.action_approval = None;
+        guard()?;
+        if matches!(operation, "wait" | "scroll") {
+            return Ok(None);
+        }
+        let choice = self
+            .observed_choices
+            .iter()
+            .find(|choice| choice["id"] == target)
+            .cloned()
+            .ok_or_else(|| failure("target was not offered in the snapshot"))?;
+        let (context, loader) = self
+            .observation_context()
+            .map(|(context, loader)| (context, loader.to_owned()))
+            .ok_or_else(|| failure("document changed before input"))?;
+        let (frame, live_loader) = self.main_frame_identity(guard)?;
+        if loader != live_loader {
+            return Err(failure("document changed before input"));
+        }
+        let backend_node = self.target_backend_node(target, guard)?;
+        Ok(Some(ActionApproval {
+            frame,
+            loader,
+            context,
+            backend_node,
+            url: self.observed_url.clone(),
+            operation: operation.to_owned(),
+            target: target.to_owned(),
+            value: value.map(str::to_owned),
+            choice,
+        }))
+    }
+
+    pub(crate) fn revalidate_action_approval(
+        &mut self,
+        approval: &ActionApproval,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        self.action_approval = None;
+        (|| {
+            guard()?;
+            self.settle_network(Some(guard), None)?;
+            let started = Instant::now();
+            let observed = self.observe_with_guard(guard);
+            self.timings.observe += started.elapsed();
+            observed?;
+            self.validate_action_identity(approval, guard)?;
+            self.action_approval = Some(approval.clone());
+            Ok(())
+        })()
+        .map_err(|error| at_browser_stage("action_approval", "approval_target_changed", error))
+    }
+
+    fn main_frame_identity(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<(String, String)> {
+        let tree = self.cdp.call_with_guard(
+            "Page.getFrameTree",
+            json!({}),
+            Some(&self.session),
+            Some(guard),
+        )?;
+        let frame = tree
+            .pointer("/frameTree/frame/id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("main frame missing"))?;
+        let loader = tree
+            .pointer("/frameTree/frame/loaderId")
+            .and_then(Value::as_str)
+            .filter(|loader| !loader.is_empty())
+            .ok_or_else(|| failure("document changed before input"))?;
+        Ok((frame.to_owned(), loader.to_owned()))
+    }
+
+    fn target_backend_node(
+        &mut self,
+        target: &str,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<u64> {
+        let context = self.world.ok_or_else(|| failure("snapshot required"))?;
+        let evaluated = self.cdp.call_with_guard(
+            "Runtime.evaluate",
+            json!({"expression":self.element_expression(target)?,"contextId":context}),
+            Some(&self.session),
+            Some(guard),
+        )?;
+        let object = evaluated
+            .pointer("/result/objectId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("target became stale, obscured or offscreen"))?;
+        let node = self.cdp.call_with_guard(
+            "DOM.describeNode",
+            json!({"objectId":object}),
+            Some(&self.session),
+            Some(guard),
+        );
+        let released = self.cdp.call_with_guard(
+            "Runtime.releaseObject",
+            json!({"objectId":object}),
+            Some(&self.session),
+            Some(guard),
+        );
+        let node = node?;
+        released?;
+        node.pointer("/node/backendNodeId")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| failure("focus node missing"))
+    }
+
+    fn validate_action_identity(
+        &mut self,
+        approval: &ActionApproval,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        guard()?;
+        let (frame, loader) = self.main_frame_identity(guard)?;
+        if frame != approval.frame
+            || loader != approval.loader
+            || self.observation_context() != Some((approval.context, approval.loader.as_str()))
+            || self.observed_url != approval.url
+            || self.eval_until("location.href", self.cdp.deadline, guard)? != approval.url
+        {
+            return Err(failure("document changed before input"));
+        }
+        let choice = self
+            .observed_choices
+            .iter()
+            .find(|choice| choice["id"] == approval.target);
+        if choice != Some(&approval.choice)
+            || self.target_backend_node(&approval.target, guard)? != approval.backend_node
+        {
+            return Err(failure("target semantics changed after snapshot"));
+        }
+        let element = self.element_expression(&approval.target)?;
+        let geometry = self.eval_until(
+            &self.geometry_expression(&element)?,
+            self.cdp.deadline,
+            guard,
+        )?;
+        if !Self::choice_matches_geometry(&approval.choice, &geometry) {
+            return Err(failure("target semantics changed after snapshot"));
+        }
+        guard()
+    }
+
+    fn choice_matches_geometry(choice: &Value, geometry: &Value) -> bool {
+        !geometry.is_null()
+            && choice["label"] == geometry["label"]
+            && choice["tag"] == geometry["tag"]
+            && choice["inputType"] == geometry["type"]
+            && choice["role"] == geometry["role"]
+            && choice["editable"] == geometry["editable"]
+            && choice["effect"] == geometry["effect"]
+            && choice
+                .get("current")
+                .is_none_or(|current| current == &geometry["current"])
+    }
+
     fn settle_network(
         &mut self,
         guard: Option<&dyn Fn() -> BrowserResult<()>>,
@@ -1231,9 +1518,16 @@ impl MatrixPage {
     }
 
     fn observe(&mut self) -> BrowserResult<Value> {
-        self.ready()?;
-        self.enter_world()?;
-        let state = self.eval(OBSERVE)?;
+        self.observe_with_guard(&|| Ok(()))
+    }
+
+    fn observe_with_guard(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        self.ready_with_guard(guard)?;
+        self.enter_world_with_guard(Some(guard))?;
+        let state = self.eval_until(OBSERVE, self.cdp.deadline, guard)?;
         let url = string_field(&state, "url")?;
         self.check_url(&url)?;
         self.observed_url = url;
@@ -1322,7 +1616,7 @@ impl MatrixPage {
                 return true;
             }})()"#
         );
-        self.begin_input(guard)?;
+        self.begin_input("before_native_activation", guard)?;
         if self.eval(&expression)? != true {
             self.input_started = false;
             return Err(failure(
@@ -1332,9 +1626,14 @@ impl MatrixPage {
         Ok(())
     }
 
-    fn begin_input(&mut self, guard: &dyn Fn() -> BrowserResult<()>) -> BrowserResult<()> {
+    fn begin_input(
+        &mut self,
+        phase: &'static str,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         guard()?;
         self.input_started = true;
+        self.input_phase = phase;
         Ok(())
     }
 
@@ -1358,7 +1657,7 @@ impl MatrixPage {
             .pointer("/node/backendNodeId")
             .and_then(Value::as_u64)
             .ok_or_else(|| failure("focus node missing"))?;
-        self.begin_input(guard)?;
+        self.begin_input("before_focus", guard)?;
         self.cdp.call(
             "DOM.focus",
             json!({"backendNodeId":backend}),
@@ -1374,6 +1673,100 @@ impl MatrixPage {
 
     pub fn act(&mut self, operation: &str, target: &str, value: Option<&str>) -> BrowserResult<()> {
         self.act_guarded(operation, target, value, &|| Ok(()))
+    }
+
+    fn watch_route_click(
+        &mut self,
+        target: &str,
+        expected: &str,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let (frame, loader) = self.main_frame_identity(guard)?;
+        let context = self.world.ok_or_else(|| failure("snapshot required"))?;
+        let binding = format!("__decision_route_click_{}", self.cdp.next_id + 1);
+        let added = self.cdp.call_with_guard(
+            "Runtime.addBinding",
+            json!({"name":binding,"executionContextName":"decision-browser-matrix"}),
+            Some(&self.session),
+            Some(guard),
+        );
+        match added {
+            Err(error)
+                if error
+                    .downcast_ref::<CdpProtocolError>()
+                    .is_some_and(|error| error.unsupported_command("Runtime.addBinding")) =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+        self.cdp.route_navigation = Some(super::RouteNavigation {
+            frame,
+            initial_loader: loader,
+            expected: expected.to_owned(),
+            anchor_requested: false,
+            native_default_click: false,
+            context,
+            binding: binding.clone(),
+            click_reports: 0,
+            network_id: None,
+            committed_loader: None,
+            invalidated: false,
+        });
+        let element = self.element_expression(target)?;
+        let binding = serde_json::to_string(&binding)?;
+        let installed = self.eval_until(&format!(r#"(() => {{
+            globalThis.__decisionRouteClick?.stop();
+            const control = {element};
+            if (!control) return false;
+            let count = 0;
+            let timer = null;
+            const stop = () => {{
+                if (timer !== null) clearTimeout(timer);
+                document.removeEventListener('click', listener, true);
+                delete globalThis.__decisionRouteClick;
+            }};
+            const listener = event => {{
+                if (event.isTrusted && event.button === 0 && event.composedPath().includes(control)) {{
+                    count = Math.min(count + 1, 2);
+                    timer = setTimeout(() => {{
+                        const valid = count === 1 && event.eventPhase === 0 && !event.defaultPrevented
+                            && control.isConnected && control.ownerDocument === document;
+                        globalThis[{binding}](valid ? 'native_default_click' : 'invalid_click');
+                        stop();
+                    }}, 0);
+                }}
+            }};
+            globalThis.__decisionRouteClick = {{stop}};
+            document.addEventListener('click', listener, true);
+            return true;
+        }})()"#), self.cdp.deadline, guard);
+        match installed {
+            Ok(value) if value == true => {}
+            Ok(_) => self.cdp.route_navigation.as_mut().unwrap().invalidated = true,
+            Err(error)
+                if matches!(
+                    error.to_string().as_str(),
+                    "matrix evaluation failed" | "matrix evaluation returned no value"
+                ) || error
+                    .downcast_ref::<CdpProtocolError>()
+                    .is_some_and(|error| {
+                        error.code == Some(-32000)
+                            && matches!(
+                                error.detail["message"].as_str(),
+                                Some(
+                                    "Cannot find context with specified id"
+                                        | "Execution context was destroyed."
+                                )
+                            )
+                    }) =>
+            {
+                self.cdp.route_navigation.as_mut().unwrap().invalidated = true
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     pub fn act_guarded(
@@ -1395,10 +1788,56 @@ impl MatrixPage {
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         self.input_started = false;
+        self.input_phase = "before_input";
+        self.completed_route = false;
+        if let Some(previous) = self.cdp.route_navigation.take() {
+            self.cdp.call_with_guard(
+                "Runtime.removeBinding",
+                json!({"name":previous.binding}),
+                Some(&self.session),
+                Some(guard),
+            )?;
+        }
+        let approval = self.action_approval.take();
         let started = Instant::now();
         let result = (|| -> BrowserResult<_> {
+            if let Some(approval) = &approval {
+                if approval.operation != operation
+                    || approval.target != target
+                    || approval.value.as_deref() != value
+                {
+                    return Err(failure("target semantics changed after snapshot"));
+                }
+                self.validate_action_identity(approval, guard)?;
+            }
             let probe = self.prepare_ui_probe(operation, target, guard)?;
-            self.dispatch_guarded(operation, target, value, guard)?;
+            if operation == "click"
+                && let Some(expected) = expected_route.filter(|route| *route != self.observed_url)
+                && self.observed_choices.iter().any(|choice| {
+                    let signals = choice["effect"]["signals"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>();
+                    choice["id"] == target
+                        && choice["tag"] == "A"
+                        && choice["effect"]["href"] == expected
+                        && crate::native_policy::classify(expected, &signals, false)
+                            == crate::native_policy::Classification::Ordinary
+                })
+                && !self.background_focus_emulation_unavailable
+                && self.cdp.pending_network.is_empty()
+                && self.cdp.filter_commands.is_empty()
+                && self.cdp.document_responses.is_empty()
+            {
+                self.watch_route_click(target, expected, guard)?;
+            }
+            self.dispatch_guarded(operation, target, value, approval.as_ref(), guard)?;
+            self.input_phase = "completed";
+            self.completed_route = self.cdp.route_navigation.is_some();
+
             Ok(probe)
         })();
         self.timings.dispatch += started.elapsed();
@@ -1435,6 +1874,7 @@ impl MatrixPage {
         operation: &str,
         target: &str,
         value: Option<&str>,
+        approval: Option<&ActionApproval>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         guard()?;
@@ -1461,7 +1901,7 @@ impl MatrixPage {
                 } else {
                     500
                 };
-                self.begin_input(guard)?;
+                self.begin_input("before_scroll", guard)?;
                 self.cdp.call(
                     "Input.dispatchMouseEvent",
                     json!({"type":"mouseWheel","x":450,"y":300,"deltaX":0,"deltaY":delta}),
@@ -1498,17 +1938,7 @@ impl MatrixPage {
                 let compatible = offered == Some(operation)
                     || operation == "submit" && offered == Some("click")
                     || operation == "enter" && offered == Some("fill");
-                if !compatible
-                    || choice["label"] != geometry["label"]
-                    || choice["tag"] != geometry["tag"]
-                    || choice["inputType"] != geometry["type"]
-                    || choice["role"] != geometry["role"]
-                    || choice["editable"] != geometry["editable"]
-                    || choice["effect"] != geometry["effect"]
-                    || choice
-                        .get("current")
-                        .is_some_and(|current| current != &geometry["current"])
-                {
+                if !compatible || !Self::choice_matches_geometry(choice, &geometry) {
                     return Err(failure("target semantics changed after snapshot"));
                 }
                 if let Some(href) = geometry["effect"]["href"].as_str() {
@@ -1537,12 +1967,15 @@ impl MatrixPage {
                             return Err(failure("fill target is not editable"));
                         }
                         self.focus(target, guard)?;
+                        if let Some(approval) = approval {
+                            self.validate_action_identity(approval, guard)?;
+                        }
                         if editable {
                             self.check_editable_focus(&element, &geometry_expression, &geometry)?;
                         }
-                        guard()?;
+                        self.begin_input("before_key_down", guard)?;
                         self.cdp.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":"a","code":"KeyA","modifiers":if cfg!(target_os="macos"){4}else{2},"commands":["selectAll"]}), Some(&self.session))?;
-                        guard()?;
+                        self.begin_input("before_key_up", guard)?;
                         self.cdp.call(
                             "Input.dispatchKeyEvent",
                             json!({"type":"keyUp","key":"a","code":"KeyA"}),
@@ -1551,7 +1984,7 @@ impl MatrixPage {
                         if editable {
                             self.check_editable_focus(&element, &geometry_expression, &geometry)?;
                         }
-                        guard()?;
+                        self.begin_input("before_insert_text", guard)?;
                         self.cdp.call(
                             "Input.insertText",
                             json!({"text":value.ok_or_else(|| failure("fill value missing"))?}),
@@ -1566,7 +1999,7 @@ impl MatrixPage {
                         let desired = serde_json::to_string(
                             value.ok_or_else(|| failure("select value missing"))?,
                         )?;
-                        self.begin_input(guard)?;
+                        self.begin_input("before_select", guard)?;
                         if self.eval(&format!("(() => {{const e={element};const v={desired};const matches=Array.from(e.options).filter(o=>!o.disabled&&(o.value===v||o.textContent.trim()===v));if(matches.length!==1)return false;Reflect.apply(Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set,e,[matches[0].value]);e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return true;}})()"))? != true {
                             self.input_started = false;
                             return Err(failure("select option is absent or ambiguous"));
@@ -1574,8 +2007,18 @@ impl MatrixPage {
                     }
                     "enter" => {
                         self.focus(target, guard)?;
+                        if let Some(approval) = approval {
+                            self.validate_action_identity(approval, guard)?;
+                        }
                         for kind in ["keyDown", "keyUp"] {
-                            guard()?;
+                            self.begin_input(
+                                if kind == "keyDown" {
+                                    "before_key_down"
+                                } else {
+                                    "before_key_up"
+                                },
+                                guard,
+                            )?;
                             let mut event = json!({"type":kind,"key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"nativeVirtualKeyCode":13});
                             if kind == "keyDown" {
                                 event["text"] = json!("\r");
@@ -1596,7 +2039,7 @@ impl MatrixPage {
                     _ => {
                         let x = number_field(&geometry, "x")?;
                         let y = number_field(&geometry, "y")?;
-                        self.begin_input(guard)?;
+                        self.begin_input("before_mouse_move", guard)?;
                         self.cdp.call(
                             "Input.dispatchMouseEvent",
                             json!({"type":"mouseMoved","x":x,"y":y}),
@@ -1605,8 +2048,18 @@ impl MatrixPage {
                         if self.eval(&geometry_expression)? != geometry {
                             return Err(failure("target changed after hover"));
                         }
+                        if let Some(approval) = approval {
+                            self.validate_action_identity(approval, guard)?;
+                        }
                         for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
-                            guard()?;
+                            self.begin_input(
+                                if kind == "mousePressed" {
+                                    "before_mouse_press"
+                                } else {
+                                    "before_mouse_release"
+                                },
+                                guard,
+                            )?;
                             self.cdp.call("Input.dispatchMouseEvent", json!({"type":kind,"x":x,"y":y,"button":"left","buttons":buttons,"clickCount":1}), Some(&self.session)).map_err(|error| {
                                 if kind == "mouseReleased" && error.to_string() == "CDP command timed out: Input.dispatchMouseEvent" {
                                     diagnosed_error("action_dispatch", "mouse_release_ack_timeout", error)
@@ -1983,7 +2436,10 @@ mod tests {
                 background_focus_emulation_unavailable: false,
                 timings: MatrixPhaseTimings::default(),
                 input_started: false,
+                input_phase: "before_input",
                 extraction_capture: None,
+                action_approval: None,
+                completed_route: false,
             };
             let result = page.navigate_initial(URL, PageAccess::Interactive, &|| Ok(()), true);
             drop(page);
@@ -2450,6 +2906,105 @@ mod tests {
             .and_then(|choices| choices.iter().find(|choice| choice["label"] == label))
             .map(|choice| string_field(choice, "id"))
             .transpose()
+    }
+
+    #[test]
+    #[ignore = "requires an installed sandboxed Chrome"]
+    fn approval_identity_preserves_the_original_control_and_dispatches_once() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start("click")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            let target = offered_control(&page.snapshot()?, "Activate")?
+                .ok_or_else(|| failure("activation control missing"))?;
+            let approval = page
+                .capture_action_approval("click", &target, None, &|| Ok(()))?
+                .ok_or_else(|| failure("approval identity missing"))?;
+            page.revalidate_action_approval(&approval, &|| Ok(()))?;
+            assert_eq!(page.input_phase(), "before_input");
+            assert!(!page.input_started());
+            page.act("click", &target, None)?;
+            assert_eq!(page.input_phase(), "completed");
+            assert!(fixture.verify()?);
+            assert_eq!(fixture.oracle()?["observed"].as_array().unwrap().len(), 1);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires an installed sandboxed Chrome"]
+    fn approval_identity_rejects_a_replaced_node_and_same_url_reload() -> BrowserResult<()> {
+        for reload in [false, true] {
+            let fixture = crate::matrix_fixtures::start("click")?;
+            run_task_scenario(&fixture.url, Duration::from_secs(15), &|| Ok(()), |page| {
+                let target = offered_control(&page.snapshot()?, "Activate")?
+                    .ok_or_else(|| failure("activation control missing"))?;
+                let approval = page
+                    .capture_action_approval("click", &target, None, &|| Ok(()))?
+                    .ok_or_else(|| failure("approval identity missing"))?;
+                if reload {
+                    page.cdp
+                        .call("Page.reload", json!({}), Some(&page.session))?;
+                } else {
+                    page.eval("(() => {const e=document.querySelector('#activate');e.replaceWith(e.cloneNode(true));return true})()")?;
+                }
+                let error = page
+                    .revalidate_action_approval(&approval, &|| Ok(()))
+                    .unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    if reload {
+                        "document changed before input"
+                    } else {
+                        "target semantics changed after snapshot"
+                    }
+                );
+                assert_eq!(
+                    browser_diagnostics(error.as_ref())[0].stage,
+                    "action_approval"
+                );
+                assert!(!page.input_started());
+                assert!(fixture.oracle()?["observed"].as_array().unwrap().is_empty());
+                assert!(page.action_approval.is_none());
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an installed sandboxed Chrome"]
+    fn approval_identity_rejects_replacement_after_revalidation_and_after_hover()
+    -> BrowserResult<()> {
+        for on_hover in [false, true] {
+            let fixture = crate::matrix_fixtures::start("click")?;
+            run_task_scenario(&fixture.url, Duration::from_secs(15), &|| Ok(()), |page| {
+                let target = offered_control(&page.snapshot()?, "Activate")?
+                    .ok_or_else(|| failure("activation control missing"))?;
+                let approval = page
+                    .capture_action_approval("click", &target, None, &|| Ok(()))?
+                    .ok_or_else(|| failure("approval identity missing"))?;
+                page.revalidate_action_approval(&approval, &|| Ok(()))?;
+                let change = if on_hover {
+                    "(() => {const e=document.querySelector('#activate');e.addEventListener('mouseover',()=>e.replaceWith(e.cloneNode(true)),{once:true});return true})()"
+                } else {
+                    "(() => {const e=document.querySelector('#activate');e.replaceWith(e.cloneNode(true));return true})()"
+                };
+                page.eval(change)?;
+                assert!(page.act("click", &target, None).is_err());
+                assert_eq!(page.input_started(), on_hover);
+                assert_eq!(
+                    page.input_phase(),
+                    if on_hover {
+                        "before_mouse_move"
+                    } else {
+                        "before_input"
+                    }
+                );
+                assert!(fixture.oracle()?["observed"].as_array().unwrap().is_empty());
+                assert!(page.action_approval.is_none());
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -3104,7 +3659,7 @@ mod tests {
                             let witness = std::cell::RefCell::new(&mut witness);
                             let before_validation = std::cell::Cell::new(true);
                             let error = page
-                                .dispatch_guarded("click", &button_id, None, &|| {
+                                .dispatch_guarded("click", &button_id, None, None, &|| {
                                     if !before_validation.replace(false) {
                                         witness.borrow_mut().evaluate(
                                             "document.querySelector('#increment').textContent='Changed'",
@@ -3212,12 +3767,20 @@ mod tests {
         hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         posts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         reloads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        route_hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         held_responses: std::sync::mpsc::Receiver<&'static str>,
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
         worker: Option<std::thread::JoinHandle<()>>,
     }
     impl HttpProbe {
         fn start(foreign: Option<String>) -> BrowserResult<Self> {
+            Self::start_with_route_delay(foreign, Duration::ZERO)
+        }
+
+        fn start_with_route_delay(
+            foreign: Option<String>,
+            route_delay: Duration,
+        ) -> BrowserResult<Self> {
             use std::io::{Read, Write};
             use std::sync::{
                 Arc,
@@ -3229,11 +3792,13 @@ mod tests {
             let hits = Arc::new(AtomicUsize::new(0));
             let posts = Arc::new(AtomicUsize::new(0));
             let reloads = Arc::new(AtomicUsize::new(0));
+            let route_hits = Arc::new(AtomicUsize::new(0));
             let stop = Arc::new(AtomicBool::new(false));
             let (headers_sent, held_responses) = std::sync::mpsc::channel();
             let counted = hits.clone();
             let posted = posts.clone();
             let reloaded = reloads.clone();
+            let navigated = route_hits.clone();
             let stopped = stop.clone();
             let worker = thread::spawn(move || {
                 let mut streams = Vec::new();
@@ -3283,7 +3848,13 @@ mod tests {
                                     foreign.as_deref().unwrap()
                                 )
                             } else {
-                                let body = if request.starts_with("GET /extract-rewrite ") {
+                                let body = if request.starts_with("GET /route-start ") {
+                                    "<!doctype html><a id=details href='/route-destination'>Details</a><script>sessionStorage.press=0;sessionStorage.release=0;document.addEventListener('mousedown',()=>sessionStorage.press=Number(sessionStorage.press)+1);document.addEventListener('mouseup',()=>sessionStorage.release=Number(sessionStorage.release)+1);</script>".to_owned()
+                                } else if request.starts_with("GET /route-destination ") {
+                                    navigated.fetch_add(1, Ordering::AcqRel);
+                                    thread::sleep(route_delay);
+                                    "<!doctype html><p id=status>Exact destination</p>".to_owned()
+                                } else if request.starts_with("GET /extract-rewrite ") {
                                     "<!doctype html><main>Initial document</main><script>setTimeout(()=>{document.open();document.write('<main>Replacement document</main>');document.close()},0)</script>".to_owned()
                                 } else if request.starts_with("GET /extract-reload ") {
                                     if reloaded.fetch_add(1, Ordering::AcqRel) == 0 {
@@ -3329,6 +3900,7 @@ mod tests {
                 hits,
                 posts,
                 reloads,
+                route_hits,
                 held_responses,
                 stop,
                 worker: Some(worker),
@@ -3342,6 +3914,156 @@ mod tests {
                 let _ = worker.join();
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn route_reconciliation_keeps_ordinary_completion_when_witness_is_unavailable()
+    -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        let expected = format!("{}/route-destination", server.url);
+        run_task_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(10),
+            &|| Ok(()),
+            |page| {
+                let target = offered_control(&page.snapshot()?, "Details")?
+                    .ok_or_else(|| failure("route control missing"))?;
+                page.eval("globalThis.setTimeout=()=>undefined;true")?;
+                page.act_guarded_for_route("click", &target, None, Some(&expected), &|| Ok(()))?;
+                assert!(
+                    !page
+                        .cdp
+                        .route_navigation
+                        .as_ref()
+                        .unwrap()
+                        .native_default_click
+                );
+                page.snapshot()?;
+                assert!(page.read_public_checks(&[
+                    json!({"kind":"text","target":"#status","expected":"Exact destination"})
+                ])?);
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn route_reconciliation_observes_one_completed_native_anchor_navigation() -> BrowserResult<()> {
+        use std::sync::atomic::Ordering;
+        let server = HttpProbe::start_with_route_delay(None, Duration::from_millis(6400))?;
+        let expected = format!("{}/route-destination", server.url);
+        run_task_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            |page| {
+                let target = offered_control(&page.snapshot()?, "Details")?
+                    .ok_or_else(|| failure("route control missing"))?;
+                let error = page
+                    .act_guarded_for_route("click", &target, None, Some(&expected), &|| Ok(()))
+                    .unwrap_err();
+                assert_eq!(page.input_phase(), "completed");
+                let witness = page.cdp.route_navigation.as_ref().unwrap();
+                assert!(witness.anchor_requested && !witness.invalidated);
+                assert!(page.reconcile_completed_route(error.as_ref(), &expected, &|| Ok(()))?);
+                assert!(!page.reconcile_completed_route(error.as_ref(), &expected, &|| Ok(()))?);
+                page.snapshot()?;
+                assert!(page.read_public_checks(&[
+                    json!({"kind":"text","target":"#status","expected":"Exact destination"})
+                ])?);
+                assert_eq!(page.eval("({press:Number(sessionStorage.press),release:Number(sessionStorage.release)})")?, json!({"press":1,"release":1}));
+                Ok(())
+            },
+        )?;
+        assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
+        assert_eq!(server.posts.load(Ordering::Acquire), 0);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn route_reconciliation_rejects_a_scripted_route_and_wrong_expected_route() -> BrowserResult<()>
+    {
+        use std::sync::atomic::Ordering;
+        for variant in ["wrong_expected", "scripted", "timer_anchor"] {
+            let server = HttpProbe::start_with_route_delay(None, Duration::from_millis(6400))?;
+            let expected = format!("{}/route-destination", server.url);
+            run_task_scenario(
+                &format!("{}/route-start", server.url),
+                Duration::from_secs(15),
+                &|| Ok(()),
+                |page| {
+                    let target = offered_control(&page.snapshot()?, "Details")?
+                        .ok_or_else(|| failure("route control missing"))?;
+                    if variant == "scripted" {
+                        page.eval("(() => {document.querySelector('#details').onclick=event=>{event.preventDefault();location.href=event.currentTarget.href};return true})()")?;
+                    } else if variant == "timer_anchor" {
+                        page.eval("(() => {document.querySelector('#details').onclick=event=>{event.preventDefault();const href=event.currentTarget.href;setTimeout(()=>{const other=document.createElement('a');other.href=href;document.body.append(other);other.click()},0)};return true})()")?;
+                    }
+                    let error = page
+                        .act_guarded_for_route("click", &target, None, Some(&expected), &|| Ok(()))
+                        .unwrap_err();
+                    let requested = if variant == "wrong_expected" {
+                        format!("{}/other", server.url)
+                    } else {
+                        expected.clone()
+                    };
+                    assert!(!page.reconcile_completed_route(
+                        error.as_ref(),
+                        &requested,
+                        &|| Ok(())
+                    )?);
+                    Ok(())
+                },
+            )?;
+            assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn route_reconciliation_honors_its_bound_and_original_guard() -> BrowserResult<()> {
+        use std::sync::atomic::Ordering;
+        for cancelled in [false, true] {
+            let server = HttpProbe::start_with_route_delay(None, Duration::from_secs(8))?;
+            let expected = format!("{}/route-destination", server.url);
+            run_task_scenario(
+                &format!("{}/route-start", server.url),
+                Duration::from_secs(15),
+                &|| Ok(()),
+                |page| {
+                    let target = offered_control(&page.snapshot()?, "Details")?
+                        .ok_or_else(|| failure("route control missing"))?;
+                    let error = page
+                        .act_guarded_for_route("click", &target, None, Some(&expected), &|| Ok(()))
+                        .unwrap_err();
+                    let started = Instant::now();
+                    let result = page.reconcile_completed_route(error.as_ref(), &expected, &|| {
+                        if cancelled {
+                            Err(failure("cancelled"))
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    assert!(result.is_err());
+                    assert!(started.elapsed() < Duration::from_millis(1500));
+                    assert_eq!(
+                        result.unwrap_err().to_string(),
+                        if cancelled {
+                            "cancelled"
+                        } else {
+                            "network settlement deadline exceeded"
+                        }
+                    );
+                    Ok(())
+                },
+            )?;
+            assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
+        }
+        Ok(())
     }
 
     #[test]

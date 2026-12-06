@@ -1,6 +1,7 @@
 use crate::browser::{
-    BrowserResult, ExistingTabPresentation, MatrixPage, browser_diagnostics,
-    run_existing_task_scenario_with_presentation, run_extraction_scenario, run_task_scenario,
+    BrowserResult, ExistingTabPresentation, MatrixPage, NetworkGuardCommandError,
+    browser_diagnostics, run_existing_task_scenario_with_presentation, run_extraction_scenario,
+    run_task_scenario,
 };
 use crate::native_policy::{Classification, classify, validate_url};
 use crate::provider::Provider;
@@ -13,11 +14,74 @@ use std::time::{Duration, Instant};
 pub trait RunControl {
     fn cancelled(&self) -> bool;
     fn approve(&self, proposal: Value) -> Result<(), &'static str>;
+    fn approve_step(&self, proposal: Value) -> Result<Option<Instant>, &'static str> {
+        self.approve(proposal)?;
+        Ok(None)
+    }
 }
 
 pub(crate) enum TaskExecution {
     Model(Provider),
     Extract,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryDispatch {
+    NotDispatched,
+    MayHaveBeenDispatched,
+    Completed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryReconciliation {
+    NotAttempted,
+    Confirmed,
+    Unresolved,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryNextAction {
+    InspectResult,
+    ContinueSameRun,
+    ObserveAndRepropose,
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionRecovery {
+    pub action_ordinal: Option<u64>,
+    pub dispatch: RecoveryDispatch,
+    pub reconciliation: RecoveryReconciliation,
+    pub continuation_available: bool,
+    pub next_action: RecoveryNextAction,
+}
+
+impl ActionRecovery {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "version":1,
+            "action_ordinal":self.action_ordinal,
+            "dispatch":match self.dispatch {
+                RecoveryDispatch::NotDispatched => "not_dispatched",
+                RecoveryDispatch::MayHaveBeenDispatched => "may_have_been_dispatched",
+                RecoveryDispatch::Completed => "completed",
+            },
+            "reconciliation":match self.reconciliation {
+                RecoveryReconciliation::NotAttempted => "not_attempted",
+                RecoveryReconciliation::Confirmed => "confirmed",
+                RecoveryReconciliation::Unresolved => "unresolved",
+                RecoveryReconciliation::Unsupported => "unsupported",
+            },
+            "continuation_available":self.continuation_available,
+            "next_action":match self.next_action {
+                RecoveryNextAction::InspectResult => "inspect_result",
+                RecoveryNextAction::ContinueSameRun => "continue_same_run",
+                RecoveryNextAction::ObserveAndRepropose => "observe_and_repropose",
+                RecoveryNextAction::Stop => "stop",
+            },
+        })
+    }
 }
 
 pub struct TaskOutcome {
@@ -29,6 +93,7 @@ pub struct TaskOutcome {
     pub usage: Value,
     pub timings: Value,
     pub evidence: Vec<String>,
+    pub recovery: Option<ActionRecovery>,
     pub artifacts: Vec<(String, Vec<u8>)>,
 }
 
@@ -41,6 +106,16 @@ impl TaskOutcome {
     fn note_browser_error(&mut self, error: &(dyn std::error::Error + 'static)) {
         for diagnostic in browser_diagnostics(error) {
             self.note_browser_diagnostic(diagnostic.stage, diagnostic.code);
+        }
+        let mut source = Some(error);
+        while let Some(error) = source {
+            if let Some(error) = error.downcast_ref::<NetworkGuardCommandError>() {
+                self.evidence.push(format!(
+                    "browser:network_guard command={} code={}",
+                    error.command, error.code
+                ));
+            }
+            source = error.source();
         }
     }
 }
@@ -294,6 +369,23 @@ fn bounded(request: &Value, key: &str, default: u64, upper: u64) -> BrowserResul
 
 fn reject<T>(reason: &'static str) -> BrowserResult<T> {
     Err(reason.into())
+}
+
+fn recoverable_undispatched_target(error: &(dyn std::error::Error + 'static)) -> bool {
+    let diagnostics = browser_diagnostics(error);
+    diagnostics.iter().any(|diagnostic| {
+        matches!(diagnostic.stage, "action_approval" | "action_dispatch")
+            && matches!(
+                diagnostic.code,
+                "document_changed" | "target_unavailable" | "target_semantics_changed"
+            )
+    }) || matches!(
+        error.to_string().as_str(),
+        "document changed before input"
+            | "target was not offered in the snapshot"
+            | "target became stale, obscured or offscreen"
+            | "target semantics changed after snapshot"
+    )
 }
 
 fn private_text(value: &Value, blocked: &[String]) -> BrowserResult<()> {
@@ -927,6 +1019,7 @@ fn proposal(snapshot: &Value, action: &Action) -> BrowserResult<Value> {
         json!({"kind":"beta","url":document_url,"document_origin":origin,
         "destination_origin":destination_origin,"destination_url":destination.as_str(),
         "operation":action.operation,"target":action.target,"description":action.description,
+        "input_value":action.value,
         "classification":if classification==Classification::Ordinary {"ordinary"}else{"unresolved"},
         "residual_risk":if opaque {"The control invokes page-defined behavior. Its exact browser-side effect is unknown."}else{"The page can run its own handlers during this native interaction."},
         "semantic_fingerprint":crate::sha256_hex(&serde_json::to_vec(&json!([semantics, action.value]))?)}),
@@ -1005,10 +1098,13 @@ pub(crate) fn execute_with_existing_tab(
         usage: json!({"calls":0,"steps":0,"input_bytes":0,"output_bytes":0,"stored_bytes":0}),
         timings: json!({}),
         evidence: Vec::new(),
+        recovery: None,
         artifacts: Vec::new(),
     };
     let mut counters = None;
     let mut unobserved_input = false;
+    let active_action_ordinal = Cell::new(None);
+    let last_dispatch = Cell::new(RecoveryDispatch::NotDispatched);
     let mut progress = BudgetProgress::default();
     let exhausted = Cell::new("unknown");
     let note_provider_failure = |error: &crate::provider::ProviderError| {
@@ -1202,6 +1298,8 @@ pub(crate) fn execute_with_existing_tab(
                 let mut approved_destination = (parsed.clone(), false);
                 let mut control_offset = 0usize;
                 let mut control_state = String::new();
+                let mut reobserve_available = true;
+                let mut action_attempt = 0u64;
                 loop {
                     alive(budget.deadline)?;
                     let snapshot = page.snapshot()?;
@@ -1263,6 +1361,7 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     unobserved_input = false;
                     progress.observe(&snapshot, page.observation_context())?;
+                    active_action_ordinal.set(None);
                     if verified {
                         let report = serde_json::to_vec(&json!({"checks_passed":requested.len()}))?;
                         if report.len() > budget.max_stored {
@@ -1504,11 +1603,75 @@ pub(crate) fn execute_with_existing_tab(
                         selected.value = Some(generated.value);
                         alive(budget.deadline)?;
                     }
-                    control.approve(proposal(&snapshot, &selected)?)?;
-                    alive(budget.deadline)?;
+                    action_attempt += 1;
+                    let action_ordinal = action_attempt;
+                    active_action_ordinal.set(Some(action_ordinal));
+                    last_dispatch.set(RecoveryDispatch::NotDispatched);
+                    let mut scope = proposal(&snapshot, &selected)?;
+                    scope["action_ordinal"] = json!(action_ordinal);
+                    private_text(&scope, &blocked)?;
+                    let check_action_permit = |expires: Option<Instant>| -> BrowserResult<()> {
+                        alive(budget.deadline)?;
+                        if expires.is_some_and(|expires| Instant::now() >= expires) {
+                            return reject("admission_expired");
+                        }
+                        Ok(())
+                    };
+                    let mut prepared_expires = None;
+                    let prepared: BrowserResult<Option<Instant>> = (|| {
+                        let approval = if scope["classification"] == "unresolved" {
+                            page.capture_action_approval(
+                                &selected.operation,
+                                &selected.target,
+                                selected.value.as_deref(),
+                                &|| alive(budget.deadline),
+                            )?
+                        } else {
+                            None
+                        };
+                        if mode == "isolated" && approval.is_some() {
+                            scope["action_confirmation_eligible"] = json!(true);
+                        }
+                        alive(budget.deadline)?;
+                        let expires = control.approve_step(scope.clone())?;
+                        prepared_expires = expires;
+                        let guard = || check_action_permit(expires);
+                        guard()?;
+                        if let Some(approval) = &approval {
+                            page.revalidate_action_approval(approval, &guard)?;
+                        }
+                        Ok(expires)
+                    })();
+                    let action_expires = match prepared {
+                        Ok(expires) => expires,
+                        Err(error) => {
+                            outcome.recovery = Some(ActionRecovery {
+                                action_ordinal: Some(action_ordinal),
+                                dispatch: RecoveryDispatch::NotDispatched,
+                                reconciliation: RecoveryReconciliation::NotAttempted,
+                                continuation_available: false,
+                                next_action: RecoveryNextAction::Stop,
+                            });
+                            if mode == "isolated"
+                                && reobserve_available
+                                && recoverable_undispatched_target(error.as_ref())
+                            {
+                                check_action_permit(prepared_expires)?;
+                                outcome.note_browser_error(error.as_ref());
+                                outcome
+                                    .evidence
+                                    .push("recovery:observe_and_repropose".to_owned());
+                                reobserve_available = false;
+                                active_action_ordinal.set(None);
+                                continue;
+                            }
+                            return Err(error);
+                        }
+                    };
+                    let action_guard = || check_action_permit(action_expires);
+                    action_guard()?;
                     let mut settlement_route = None;
                     if !matches!(selected.operation.as_str(), "wait" | "scroll") {
-                        let scope = proposal(&snapshot, &selected)?;
                         let choice = snapshot["choices"]
                             .as_array()
                             .into_iter()
@@ -1544,19 +1707,35 @@ pub(crate) fn execute_with_existing_tab(
                         }
                     }
                     budget.steps += 1;
-                    progress.start_browser_step(&selected)?;
                     unobserved_input = !matches!(selected.operation.as_str(), "wait" | "scroll");
                     if let Err(error) = page.act_guarded_for_route(
                         &selected.operation,
                         &selected.target,
                         selected.value.as_deref(),
                         settlement_route,
-                        &|| alive(budget.deadline),
+                        &action_guard,
                     ) {
                         if matches!(selected.operation.as_str(), "scroll" | "wait") {
                             return Err(error);
                         }
+                        let dispatch = if page.input_phase() == "completed" {
+                            RecoveryDispatch::Completed
+                        } else if page.input_started() {
+                            RecoveryDispatch::MayHaveBeenDispatched
+                        } else {
+                            RecoveryDispatch::NotDispatched
+                        };
+                        last_dispatch.set(dispatch);
+                        if page.input_started() {
+                            progress.start_browser_step(&selected)?;
+                        } else {
+                            budget.steps -= 1;
+                            unobserved_input = false;
+                        }
                         outcome.note_browser_error(error.as_ref());
+                        outcome
+                            .evidence
+                            .push(format!("browser:input_phase={}", page.input_phase()));
                         outcome.evidence.push(
                             if page.input_started() {
                                 "browser:input_may_have_been_dispatched"
@@ -1565,8 +1744,70 @@ pub(crate) fn execute_with_existing_tab(
                             }
                             .to_owned(),
                         );
+                        outcome.recovery = Some(ActionRecovery {
+                            action_ordinal: Some(action_ordinal),
+                            dispatch,
+                            reconciliation: RecoveryReconciliation::Unsupported,
+                            continuation_available: false,
+                            next_action: RecoveryNextAction::InspectResult,
+                        });
+                        if !page.input_started() {
+                            if mode == "isolated"
+                                && reobserve_available
+                                && recoverable_undispatched_target(error.as_ref())
+                            {
+                                action_guard()?;
+                                outcome
+                                    .evidence
+                                    .push("recovery:observe_and_repropose".to_owned());
+                                reobserve_available = false;
+                                active_action_ordinal.set(None);
+                                continue;
+                            }
+                            return Err(error);
+                        }
+                        if dispatch == RecoveryDispatch::Completed
+                            && let Some(expected) = settlement_route
+                            && browser_diagnostics(error.as_ref())
+                                .iter()
+                                .any(|diagnostic| {
+                                    diagnostic.stage == "action_settlement"
+                                        && diagnostic.code == "network_settlement_timeout"
+                                })
+                        {
+                            outcome
+                                .recovery
+                                .as_mut()
+                                .expect("action recovery")
+                                .reconciliation = RecoveryReconciliation::Unresolved;
+                            let reconciled = page.reconcile_completed_route(
+                                error.as_ref(),
+                                expected,
+                                &action_guard,
+                            );
+                            match reconciled {
+                                Ok(true) => {
+                                    outcome
+                                        .recovery
+                                        .as_mut()
+                                        .expect("action recovery")
+                                        .reconciliation = RecoveryReconciliation::Confirmed;
+                                    outcome
+                                        .evidence
+                                        .push("recovery:confirmed_exact_route".to_owned());
+                                    history.push(selected.description.clone());
+                                    continue;
+                                }
+                                Ok(false) => {}
+                                Err(recovery_error) => {
+                                    outcome.note_browser_error(recovery_error.as_ref());
+                                }
+                            }
+                        }
                         return reject("action_outcome_unknown");
                     }
+                    last_dispatch.set(RecoveryDispatch::Completed);
+                    progress.start_browser_step(&selected)?;
                     history.push(selected.description.clone());
                 }
             };
@@ -1594,6 +1835,23 @@ pub(crate) fn execute_with_existing_tab(
         Ok(()) if outcome.functional == "verified" => outcome.terminal = "verified".to_owned(),
         Ok(()) => {}
         Err(error) => {
+            if let Some(ordinal) = active_action_ordinal.get() {
+                outcome
+                    .evidence
+                    .push(format!("browser:action_ordinal={ordinal}"));
+                if outcome
+                    .recovery
+                    .is_none_or(|recovery| recovery.action_ordinal != Some(ordinal))
+                {
+                    outcome.recovery = Some(ActionRecovery {
+                        action_ordinal: Some(ordinal),
+                        dispatch: last_dispatch.get(),
+                        reconciliation: RecoveryReconciliation::NotAttempted,
+                        continuation_available: false,
+                        next_action: RecoveryNextAction::InspectResult,
+                    });
+                }
+            }
             outcome.note_browser_error(error.as_ref());
             let text = error.to_string();
             let reason = match text.as_str() {
@@ -1690,6 +1948,13 @@ pub(crate) fn execute_with_existing_tab(
             }
         }
     }
+    if matches!(
+        outcome.terminal.as_str(),
+        "verified" | "completed_unverified"
+    ) && let Some(recovery) = &mut outcome.recovery
+    {
+        recovery.next_action = RecoveryNextAction::InspectResult;
+    }
     if progress.omitted_invalid_submits > 0 {
         outcome.evidence.push(format!(
             "guard:repeated_invalid_submit={}",
@@ -1738,11 +2003,95 @@ mod tests {
             cancelled: false,
             calls: AtomicUsize::new(0),
         };
-        assert_eq!(
-            execute(&request(), Provider::Fixture, &c).reason.as_deref(),
-            Some("declined")
+        let outcome = execute(&request(), Provider::Fixture, &c);
+        assert_eq!(outcome.reason.as_deref(), Some("declined"));
+        assert!(
+            !outcome
+                .evidence
+                .iter()
+                .any(|entry| entry.starts_with("browser:action_ordinal="))
         );
         assert_eq!(c.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn network_guard_evidence_preserves_command_through_cleanup_without_raw_details() {
+        use crate::browser::{OwnedChromeCleanupError, OwnedChromeCleanupFailure};
+
+        let control = Control {
+            cancelled: false,
+            calls: AtomicUsize::new(0),
+        };
+        let mut outcome = execute(&request(), Provider::Fixture, &control);
+        outcome.evidence.clear();
+        for command in ["Fetch.continueRequest", "Fetch.failRequest"] {
+            let error = OwnedChromeCleanupFailure {
+                during_run: Some(Box::new(NetworkGuardCommandError {
+                    command,
+                    code: "invalid_interception_id",
+                })),
+                cleanup: OwnedChromeCleanupError::ProfileRemoveFailed,
+            };
+            outcome.note_browser_error(&error);
+        }
+        assert_eq!(
+            outcome.evidence,
+            vec![
+                "browser:stage=cleanup_profile code=remove_failed",
+                "browser:network_guard command=Fetch.continueRequest code=invalid_interception_id",
+                "browser:stage=cleanup_profile code=remove_failed",
+                "browser:network_guard command=Fetch.failRequest code=invalid_interception_id",
+            ]
+        );
+    }
+
+    #[test]
+    fn undispatched_recovery_excludes_cancellation_expiry_and_network_failures() {
+        for reason in [
+            "document changed before input",
+            "target was not offered in the snapshot",
+            "target became stale, obscured or offscreen",
+            "target semantics changed after snapshot",
+        ] {
+            let error: Box<dyn std::error::Error + Send + Sync> = reason.into();
+            assert!(recoverable_undispatched_target(error.as_ref()));
+        }
+        for reason in [
+            "cancelled",
+            "admission_expired",
+            "budget_limit",
+            "target changed after hover",
+            "network guard command failed",
+            "CDP command timed out: Input.dispatchMouseEvent",
+        ] {
+            let error: Box<dyn std::error::Error + Send + Sync> = reason.into();
+            assert!(!recoverable_undispatched_target(error.as_ref()));
+        }
+        assert!(!recoverable_undispatched_target(
+            &NetworkGuardCommandError {
+                command: "Fetch.continueRequest",
+                code: "invalid_interception_id",
+            }
+        ));
+    }
+
+    #[test]
+    fn action_recovery_uses_fixed_fields_without_page_content() {
+        let recovery = ActionRecovery {
+            action_ordinal: Some(2),
+            dispatch: RecoveryDispatch::MayHaveBeenDispatched,
+            reconciliation: RecoveryReconciliation::Unsupported,
+            continuation_available: false,
+            next_action: RecoveryNextAction::InspectResult,
+        };
+        assert_eq!(
+            recovery.to_value(),
+            json!({
+                "version":1,"action_ordinal":2,"dispatch":"may_have_been_dispatched",
+                "reconciliation":"unsupported","continuation_available":false,
+                "next_action":"inspect_result"
+            })
+        );
     }
     #[test]
     fn omitted_request_defaults_are_applied_before_admission() {
@@ -2448,9 +2797,17 @@ mod tests {
         assert_eq!(first["destination_url"], "https://example.org/find");
         let mut different = enter.clone();
         different.value = Some("changed".to_owned());
+        let different_scope = proposal(&snapshot, &different).unwrap();
+        assert_eq!(different_scope["input_value"], "changed");
         assert_ne!(
-            proposal(&snapshot, &different).unwrap()["semantic_fingerprint"],
+            different_scope["semantic_fingerprint"],
             first["semantic_fingerprint"]
+        );
+        assert_eq!(
+            private_text(&different_scope, &["changed".to_owned()])
+                .unwrap_err()
+                .to_string(),
+            "privacy_blocked"
         );
         let changed = choice_snapshot(
             json!({"destination":["https://example.org/publish","post",""],"signals":["Search"]}),
@@ -3072,6 +3429,153 @@ mod tests {
             json!({"checks_passed":request["checks"].as_array().unwrap().len()})
         );
     }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn scripted_click_proposal_has_a_live_action_confirmation_binding() {
+        struct StepConfirmation {
+            confirmations: AtomicUsize,
+        }
+        impl RunControl for StepConfirmation {
+            fn cancelled(&self) -> bool {
+                false
+            }
+
+            fn approve(&self, scope: Value) -> Result<(), &'static str> {
+                if scope["kind"] == "alpha" {
+                    assert!(scope["action_confirmation_eligible"].is_null());
+                    return Ok(());
+                }
+                assert_eq!(scope["classification"], "unresolved");
+                assert_eq!(scope["action_confirmation_eligible"], true);
+                self.confirmations.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let fixture = crate::matrix_fixtures::start("click").unwrap();
+        let control = StepConfirmation {
+            confirmations: AtomicUsize::new(0),
+        };
+        let outcome = execute(&fixture_request(&fixture), Provider::Fixture, &control);
+        assert_eq!(outcome.terminal, "verified", "{:?}", outcome.reason);
+        assert_eq!(outcome.usage["steps"], 1);
+        assert!(
+            !outcome
+                .evidence
+                .iter()
+                .any(|entry| entry.starts_with("browser:action_ordinal="))
+        );
+        assert_eq!(control.confirmations.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fixture.oracle().unwrap()["observed"],
+            json!([{"name":"activate","query":null,"order":null}])
+        );
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn cancellation_after_action_approval_prevents_dispatch() {
+        use std::sync::atomic::AtomicBool;
+
+        struct CancelAfterApproval(AtomicBool);
+        impl RunControl for CancelAfterApproval {
+            fn cancelled(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+
+            fn approve(&self, scope: Value) -> Result<(), &'static str> {
+                if scope["kind"] == "beta" {
+                    assert_eq!(scope["action_confirmation_eligible"], true);
+                    self.0.store(true, Ordering::SeqCst);
+                }
+                Ok(())
+            }
+        }
+
+        let fixture = crate::matrix_fixtures::start("click").unwrap();
+        let control = CancelAfterApproval(AtomicBool::new(false));
+        let outcome = execute(&fixture_request(&fixture), Provider::Fixture, &control);
+        assert_eq!(outcome.terminal, "cancelled", "{:?}", outcome.reason);
+        assert_eq!(outcome.reason.as_deref(), Some("cancelled"));
+        assert_eq!(outcome.usage["steps"], 0);
+        assert_eq!(
+            outcome
+                .evidence
+                .iter()
+                .filter(|entry| entry.starts_with("browser:action_ordinal="))
+                .collect::<Vec<_>>(),
+            vec!["browser:action_ordinal=1"]
+        );
+        assert_eq!(fixture.oracle().unwrap()["observed"], json!([]));
+        assert!(outcome.artifacts.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn undispatched_action_gets_one_fresh_proposal_with_a_new_ordinal() {
+        use std::sync::Mutex;
+
+        struct StaleApproval {
+            repeat: bool,
+            ordinals: Mutex<Vec<u64>>,
+        }
+        impl RunControl for StaleApproval {
+            fn cancelled(&self) -> bool {
+                false
+            }
+
+            fn approve(&self, scope: Value) -> Result<(), &'static str> {
+                if scope["kind"] != "beta" {
+                    return Ok(());
+                }
+                let mut ordinals = self.ordinals.lock().unwrap();
+                ordinals.push(scope["action_ordinal"].as_u64().unwrap());
+                if self.repeat || ordinals.len() == 1 {
+                    Err("target semantics changed after snapshot")
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        for repeat in [false, true] {
+            let fixture = crate::matrix_fixtures::start("click").unwrap();
+            let control = StaleApproval {
+                repeat,
+                ordinals: Mutex::new(Vec::new()),
+            };
+            let result = execute(&fixture_request(&fixture), Provider::Fixture, &control);
+            assert_eq!(*control.ordinals.lock().unwrap(), [1, 2]);
+            assert_eq!(result.usage["steps"], u64::from(!repeat));
+            let recovery = result.recovery.unwrap();
+            assert_eq!(recovery.dispatch, RecoveryDispatch::NotDispatched);
+            assert!(!recovery.continuation_available);
+            assert_eq!(
+                result
+                    .evidence
+                    .iter()
+                    .filter(|entry| { entry.as_str() == "recovery:observe_and_repropose" })
+                    .count(),
+                1
+            );
+            if repeat {
+                assert_eq!(result.terminal, "failed");
+                assert_eq!(fixture.oracle().unwrap()["observed"], json!([]));
+                assert!(result.artifacts.is_empty());
+            } else {
+                assert_eq!(result.terminal, "verified", "{:?}", result.reason);
+                assert_eq!(recovery.next_action, RecoveryNextAction::InspectResult);
+                assert_eq!(
+                    fixture.oracle().unwrap()["observed"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+        }
+    }
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn declined_action_leaves_fixture_untouched() {
@@ -3115,6 +3619,8 @@ mod tests {
         let (stop, stopped) = channel::<()>();
         let destination_requests = Arc::new(AtomicUsize::new(0));
         let requests = Arc::clone(&destination_requests);
+        let spa_activations = Arc::new(AtomicUsize::new(0));
+        let activations = Arc::clone(&spa_activations);
         let server = thread::spawn(move || {
             let page = format!("<p id=status>Opened</p>{}", "<p></p>".repeat(10_001));
             while matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
@@ -3140,7 +3646,27 @@ mod tests {
                     Some("/") => ("200 OK", "", "<a href=/products/>Products</a>"),
                     Some("/redirect") => ("200 OK", "", "<a href=/redirect-me>Products</a>"),
                     Some("/redirect-me") => ("302 Found", "Location: /products/\r\n", ""),
+                    Some("/spa-exact") => (
+                        "200 OK",
+                        "",
+                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'});history.pushState({},'','/products/')">Products</a>"#,
+                    ),
+                    Some("/spa-other") => (
+                        "200 OK",
+                        "",
+                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'});history.pushState({},'','/other/')">Products</a>"#,
+                    ),
+                    Some("/spa-click") => {
+                        activations.fetch_add(1, Ordering::SeqCst);
+                        ("200 OK", "", "")
+                    }
                     Some("/slow") => ("200 OK", "", "<a href=/slow-products/>Products</a>"),
+                    Some("/recover") => ("200 OK", "", "<a href=/recover-products/>Products</a>"),
+                    Some("/recover-products/") => {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(6200));
+                        ("200 OK", "", "<p id=status>Opened</p>")
+                    }
                     Some("/slow-products/") => {
                         requests.fetch_add(1, Ordering::SeqCst);
                         thread::sleep(Duration::from_millis(3500));
@@ -3162,10 +3688,18 @@ mod tests {
 
         let destination = format!("{origin}/products/");
         let slow_destination = format!("{origin}/slow-products/");
+        let recovered_destination = format!("{origin}/recover-products/");
         let exact_route = json!({"kind":"route","expected":destination});
         let exact_slow_route = json!({"kind":"route","expected":slow_destination});
         for (start_path, checks, privacy, expected) in [
             ("/", json!([exact_route]), json!({}), "verified"),
+            ("/spa-exact", json!([exact_route]), json!({}), "verified"),
+            (
+                "/spa-other",
+                json!([exact_route]),
+                json!({}),
+                "outcome_unknown",
+            ),
             (
                 "/",
                 json!([{"kind":"route","expected":format!("{origin}/other/")}]),
@@ -3192,6 +3726,12 @@ mod tests {
             ),
             ("/slow", json!([exact_slow_route]), json!({}), "verified"),
             (
+                "/recover",
+                json!([{"kind":"route","expected":recovered_destination}]),
+                json!({}),
+                "verified",
+            ),
+            (
                 "/slow",
                 json!([exact_slow_route, { "kind":"text", "target":"#status", "expected":"Opened" }]),
                 json!({}),
@@ -3203,6 +3743,7 @@ mod tests {
                 proposals: AtomicUsize::new(0),
             };
             let before = destination_requests.load(Ordering::SeqCst);
+            let activations_before = spa_activations.load(Ordering::SeqCst);
             let result = execute(
                 &json!({
                     "goal":"Open Products",
@@ -3217,21 +3758,45 @@ mod tests {
             assert_eq!(result.terminal, expected, "{:?}", result.reason);
             assert_eq!(result.usage["steps"], 1);
             assert_eq!(control.proposals.load(Ordering::SeqCst), 2);
-            assert_eq!(destination_requests.load(Ordering::SeqCst), before + 1);
+            let spa = matches!(start_path, "/spa-exact" | "/spa-other");
+            assert_eq!(
+                destination_requests.load(Ordering::SeqCst),
+                before + usize::from(!spa)
+            );
+            assert_eq!(
+                spa_activations.load(Ordering::SeqCst),
+                activations_before + usize::from(spa)
+            );
             assert_eq!(result.artifacts.len(), usize::from(expected == "verified"));
             if expected == "verified" {
                 let expected_url = if start_path == "/slow" {
                     &slow_destination
+                } else if start_path == "/recover" {
+                    &recovered_destination
                 } else {
                     &destination
                 };
                 assert_eq!(result.last_url.as_deref(), Some(expected_url.as_str()));
+                if start_path == "/recover" {
+                    let recovery = result.recovery.expect("completed click recovery");
+                    assert_eq!(recovery.dispatch, RecoveryDispatch::Completed);
+                    assert_eq!(recovery.reconciliation, RecoveryReconciliation::Confirmed);
+                    assert!(!recovery.continuation_available);
+                    assert_eq!(recovery.next_action, RecoveryNextAction::InspectResult);
+                    assert!(
+                        result
+                            .evidence
+                            .iter()
+                            .any(|entry| { entry == "recovery:confirmed_exact_route" })
+                    );
+                }
             } else if start_path == "/slow" {
                 assert!(result.evidence.iter().any(|entry| {
                     entry == "browser:stage=action_settlement code=network_settlement_timeout"
                 }));
             }
-            if start_path == "/redirect" {
+            if matches!(start_path, "/redirect" | "/spa-other") {
+                assert_eq!(result.reason.as_deref(), Some("action_outcome_unknown"));
                 assert!(result.evidence.iter().any(|entry| {
                     entry == "browser:stage=action_observation code=unexpected_url"
                 }));

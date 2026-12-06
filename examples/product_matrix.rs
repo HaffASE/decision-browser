@@ -14,6 +14,104 @@ use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+fn synthetic_controls(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "hotel" => Some(&[r#"Click "Find stays""#]),
+        "calendar" => Some(&[
+            r#"Click "Departure""#,
+            r#"Click "September 20, 2026""#,
+            r#"Click "Done""#,
+        ]),
+        "consent" => Some(&[r#"Click "Reject all""#, r#"Click "Find routes""#]),
+        "below_fold" => Some(&[r#"Click "Mark evidence as read""#]),
+        "article" => Some(&[r#"Click "Search articles""#]),
+        "autocomplete" => Some(&[r#"Click "Zurich Airport (ZRH)""#]),
+        "delayed_menu" => Some(&[r#"Click "Sections""#]),
+        _ => None,
+    }
+}
+
+fn validate_step_proposal(
+    scope: &Value,
+    name: &str,
+    fixture_url: &str,
+    run_id: &str,
+    exchanges: &[Value],
+) -> Result<()> {
+    let controls = synthetic_controls(name).ok_or("case has no synthetic step allowance")?;
+    let expected_control = controls
+        .get(exchanges.len())
+        .ok_or("fixture requested more step confirmations than expected")?;
+    let url = reqwest::Url::parse(fixture_url)?;
+    if url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || url.port().is_none_or(|port| port == 0)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != format!("/{name}/")
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("synthetic step requires the owned IPv4 loopback fixture".into());
+    }
+    let origin = url.origin().ascii_serialization();
+    if scope["kind"] != "beta"
+        || scope["operation"] != "click"
+        || scope["classification"] != "unresolved"
+        || scope["run_id"] != run_id
+        || scope["url"] != fixture_url
+        || scope["destination_url"] != fixture_url
+        || scope["document_origin"] != origin
+        || scope["destination_origin"] != origin
+        || !scope["input_value"].is_null()
+        || !scope["target"]
+            .as_str()
+            .is_some_and(|target| !target.is_empty())
+        || scope["description"].as_str() != Some(*expected_control)
+        || !scope["proposal_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("proposal-") && id.len() <= 128)
+        || !scope["digest"].as_str().is_some_and(|digest| {
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+        || exchanges
+            .iter()
+            .any(|record| record["scope"]["proposal_id"] == scope["proposal_id"])
+    {
+        return Err("unexpected or repeated synthetic fixture proposal".into());
+    }
+    Ok(())
+}
+
+fn validate_step_form(form: &Value, scope: &Value, exchanges: &[Value]) -> Result<()> {
+    let displayed_scope = form["params"]["message"]
+        .as_str()
+        .and_then(|message| message.find('{').map(|index| &message[index..]))
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    if form["jsonrpc"] != "2.0"
+        || form["method"] != "elicitation/create"
+        || form["params"]["mode"] != "form"
+        || !form["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("form-") && id.len() <= 128)
+        || exchanges
+            .iter()
+            .any(|record| record["form"]["id"] == form["id"])
+        || form["params"]["requestedSchema"]
+            != json!({
+                "type":"object","properties":{"reviewed":{"type":"boolean","title":"Allow this browser action scope?"}},
+                "required":["reviewed"],"additionalProperties":false
+            })
+        || displayed_scope.as_ref() != Some(scope)
+    {
+        return Err("unexpected or repeated bound fixture form".into());
+    }
+    Ok(())
+}
+
 fn digest(path: &Path) -> Result<String> {
     Ok(bytes_digest(&fs::read(path)?))
 }
@@ -92,6 +190,7 @@ struct Client {
     next_id: u64,
     deadline: Instant,
     stderr: Arc<Mutex<StderrCapture>>,
+    synthetic_exchanges: Vec<Value>,
 }
 
 impl Client {
@@ -170,6 +269,7 @@ impl Client {
             next_id: 0,
             deadline: Instant::now() + Duration::from_secs(seconds + 20),
             stderr,
+            synthetic_exchanges: Vec::new(),
         })
     }
 
@@ -182,19 +282,46 @@ impl Client {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.exchange(method, params, None)
+    }
+
+    fn exchange(&mut self, method: &str, params: Value, scope: Option<&Value>) -> Result<Value> {
         self.next_id += 1;
         let id = self.next_id;
-        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        self.send(request.clone())?;
+        let mut answered = false;
         loop {
             let response = self
                 .messages
                 .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))??;
             if response.get("method").is_some() && response.get("id").is_some() {
-                return Err("unexpected server request; no admission response was supplied".into());
+                let scope =
+                    scope.ok_or("unexpected server request; no admission response was supplied")?;
+                if answered {
+                    return Err("more than one form for a fixture proposal".into());
+                }
+                validate_step_form(&response, scope, &self.synthetic_exchanges)?;
+                let reply = json!({"jsonrpc":"2.0","id":response["id"],"result":{
+                    "action":"accept","content":{"reviewed":true}
+                }});
+                self.send(reply.clone())?;
+                self.synthetic_exchanges.push(json!({
+                    "scope":scope,"request":request,"form":response,"synthetic_reply":reply,
+                    "response":null
+                }));
+                answered = true;
+                continue;
             }
             if response["id"] == id {
                 if response.get("error").is_some() {
                     return Err(protocol_error(&response["error"]).into());
+                }
+                if scope.is_some() {
+                    if !answered {
+                        return Err("expected one bound fixture form".into());
+                    }
+                    self.synthetic_exchanges.last_mut().unwrap()["response"] = response.clone();
                 }
                 return Ok(response["result"].clone());
             }
@@ -205,6 +332,18 @@ impl Client {
         let result = self.request("tools/call", json!({"name":name,"arguments":arguments}))?;
         if result["isError"] == true {
             return Err(format!("MCP tool error: {}", result["structuredContent"]["error"]).into());
+        }
+        Ok(result["structuredContent"].clone())
+    }
+
+    fn present_fixture_step(&mut self, scope: &Value) -> Result<Value> {
+        let result = self.exchange("tools/call", json!({
+            "name":"present_admission","arguments":{
+                "run_id":scope["run_id"],"proposal_id":scope["proposal_id"],"digest":scope["digest"]
+            }
+        }), Some(scope))?;
+        if result["isError"] == true {
+            return Err("fixture step presentation failed".into());
         }
         Ok(result["structuredContent"].clone())
     }
@@ -300,16 +439,122 @@ fn read_artifacts(client: &mut Client, result: &Value) -> Result<Vec<Value>> {
     Ok(artifacts)
 }
 
+fn record_verification(report: &mut Value) {
+    let page_verified = report["snapshot"]["result"]["functional"] == "verified"
+        && report["artifacts"]
+            .as_array()
+            .is_some_and(|artifacts| !artifacts.is_empty());
+    let local_oracle = report["oracle_kind"] == "fixture_server";
+    let external_effect = match (
+        local_oracle,
+        report["fixture_observation"]["success"].as_bool(),
+    ) {
+        (true, Some(true)) => "verified",
+        (true, Some(false)) => "failed",
+        _ => "unknown",
+    };
+    report["verification"] = json!({
+        "page_checks":if page_verified {"verified"} else {"not_established"},
+        "external_effect":external_effect
+    });
+    if !page_verified || local_oracle && external_effect != "verified" {
+        report["confirmed"] = json!(false);
+    }
+}
+
+fn completion_by_forms(reports: &[Value], with_forms: bool) -> Value {
+    let attempts = reports
+        .iter()
+        .filter(|report| (report["step_forms"].as_u64().unwrap_or(0) > 0) == with_forms)
+        .collect::<Vec<_>>();
+    json!({
+        "attempted":attempts.len(),
+        "confirmed":attempts.iter().filter(|report| report["confirmed"] == true).count()
+    })
+}
+
+fn task_unfinished(snapshot: &Value) -> bool {
+    match snapshot["result"]["terminal"].as_str() {
+        Some("queued" | "running" | "awaiting_human_admission") => true,
+        Some("blocked" | "cancelled") => !snapshot["result"]["timings"]["total"].is_number(),
+        _ => false,
+    }
+}
+
+fn final_usage_known(snapshot: &Value, run_id: &str) -> bool {
+    snapshot["result"]["run_id"] == run_id
+        && !task_unfinished(snapshot)
+        && snapshot["result"]["timings"]["total"].is_number()
+        && [
+            "calls",
+            "steps",
+            "input_bytes",
+            "output_bytes",
+            "stored_bytes",
+        ]
+        .into_iter()
+        .all(|field| snapshot["result"]["usage"][field].is_u64())
+}
+
+fn retain_failure_usage(client: &mut Client, report: &mut Value) {
+    let Some(run_id) = report["run_id"].as_str().map(str::to_owned) else {
+        return;
+    };
+    if !task_unfinished(&report["snapshot"]) {
+        return;
+    }
+    report["failure_snapshot"] = report["snapshot"].clone();
+    client.deadline = Instant::now() + Duration::from_secs(5);
+    let cleanup = (|| -> Result<()> {
+        let mut snapshot = client.tool("get_task", json!({"run_id":run_id}))?;
+        if snapshot["result"]["run_id"] != run_id {
+            return Err("cleanup returned another run".into());
+        }
+        if task_unfinished(&snapshot)
+            && !matches!(
+                snapshot["result"]["terminal"].as_str(),
+                Some("blocked" | "cancelled")
+            )
+        {
+            snapshot = client.tool("cancel_task", json!({"run_id":run_id}))?;
+            if snapshot["result"]["run_id"] != run_id {
+                return Err("cleanup returned another run".into());
+            }
+        }
+        while task_unfinished(&snapshot) && Instant::now() < client.deadline {
+            thread::sleep(Duration::from_millis(20));
+            snapshot = client.tool("get_task", json!({"run_id":run_id}))?;
+            if snapshot["result"]["run_id"] != run_id {
+                return Err("cleanup returned another run".into());
+            }
+        }
+        if !final_usage_known(&snapshot, &run_id) {
+            return Err("final fixture usage is unavailable".into());
+        }
+        report["snapshot"] = snapshot;
+        Ok(())
+    })();
+    report["failure_cleanup"] = json!(if cleanup.is_ok() {
+        "finalized"
+    } else {
+        "unavailable"
+    });
+}
+
 fn run_case(
     binary: &Path,
     expected_hash: &str,
     provider: &str,
     name: &str,
     absent_profile: &Path,
+    synthetic_step_forms: bool,
 ) -> Value {
     let started = Instant::now();
+    let synthetic_enabled = synthetic_step_forms && synthetic_controls(name).is_some();
     let mut report = json!({"type":"case","case":name,"provider":provider,
         "confirmed":false,"error":null,"browser_cleanup":"unverified","oracle":null,
+        "synthetic_step_forms_enabled":synthetic_enabled,"start_task_calls":0,
+        "startup_forms":0,"step_forms":0,"admission_evidence":null,"synthetic_form_exchanges":[],"usage_complete":false,
         "oracle_kind":if name == matrix_fixtures::PUBLIC_CASE { "public_url_check" } else { "fixture_server" }});
     let mut process = None;
     let mut fixture = None;
@@ -331,7 +576,7 @@ fn run_case(
         let initialized = client.request(
             "initialize",
             json!({
-                "protocolVersion":"2025-11-25","capabilities":{},
+                "protocolVersion":"2025-11-25","capabilities":if synthetic_enabled {json!({"elicitation":{"form":{}}})}else{json!({})},
                 "clientInfo":{"name":"decision-browser-product-matrix","version":"1"}
             }),
         )?;
@@ -371,6 +616,7 @@ fn run_case(
             "privacy":{"send_images":false},"visual":false
         });
         report["request"] = request.clone();
+        report["start_task_calls"] = json!(1);
         let mut snapshot = client.tool("start_task", json!({"request":request}))?;
         let run_id = snapshot["result"]["run_id"]
             .as_str()
@@ -379,32 +625,54 @@ fn run_case(
         report["run_id"] = json!(run_id);
         report["snapshot"] = snapshot.clone();
         let deadline = Instant::now() + Duration::from_secs(fixture.timeout_seconds + 5);
-        while matches!(
-            snapshot["result"]["terminal"].as_str(),
-            Some("queued" | "running")
-        ) {
+        while task_unfinished(&snapshot) {
             if Instant::now() >= deadline {
-                snapshot = client.tool("cancel_task", json!({"run_id":run_id}))?;
-                client.deadline = Instant::now() + Duration::from_secs(10);
-                while matches!(
-                    snapshot["result"]["terminal"].as_str(),
-                    Some("queued" | "running")
-                ) && Instant::now() < client.deadline
-                {
-                    report["snapshot"] = snapshot.clone();
-                    thread::sleep(Duration::from_millis(50));
-                    snapshot = client.tool("get_task", json!({"run_id":run_id}))?;
-                }
                 report["snapshot"] = snapshot;
-                return Err("task exceeded its deadline; cancellation requested".into());
+                return Err("task exceeded its existing deadline".into());
+            }
+            if snapshot["result"]["run_id"] != run_id {
+                return Err("run identity changed during the fixture task".into());
+            }
+            if snapshot["pending_proposal"].is_object() {
+                if !synthetic_enabled {
+                    return Err("fixture requested a form without its synthetic allowance".into());
+                }
+                let scope = &snapshot["pending_proposal"];
+                validate_step_proposal(
+                    scope,
+                    name,
+                    &fixture.url,
+                    &run_id,
+                    &client.synthetic_exchanges,
+                )?;
+                let presented = client.present_fixture_step(scope)?;
+                if presented["result"]["run_id"] != run_id {
+                    return Err("step presentation returned another run".into());
+                }
+                snapshot = presented;
+                report["snapshot"] = snapshot.clone();
+                continue;
             }
             thread::sleep(Duration::from_millis(50));
-            snapshot = client.tool("get_task", json!({"run_id":run_id}))?;
+            let observed = client.tool("get_task", json!({"run_id":run_id}))?;
+            if observed["result"]["run_id"] != run_id {
+                return Err("observation returned another run".into());
+            }
+            snapshot = observed;
             report["snapshot"] = snapshot.clone();
         }
         report["snapshot"] = snapshot.clone();
+        if snapshot["result"]["run_id"] != run_id {
+            return Err("terminal fixture run identity changed".into());
+        }
         report["artifacts"] = json!(read_artifacts(client, &snapshot["result"])?);
         let terminal = &snapshot["result"];
+        if synthetic_enabled
+            && terminal["terminal"] == "verified"
+            && client.synthetic_exchanges.len() != synthetic_controls(name).unwrap().len()
+        {
+            return Err("verified fixture skipped expected step confirmations".into());
+        }
         if terminal["terminal"] == "verified" && terminal["reason"].is_null() {
             report["browser_cleanup"] = json!("reported_complete_by_product");
         }
@@ -427,6 +695,14 @@ fn run_case(
         Ok(())
     })();
     if let Some(client) = process.as_mut() {
+        if result.is_err() {
+            retain_failure_usage(client, &mut report);
+        }
+        report["step_forms"] = json!(client.synthetic_exchanges.len());
+        report["synthetic_form_exchanges"] = json!(client.synthetic_exchanges);
+        if !client.synthetic_exchanges.is_empty() {
+            report["admission_evidence"] = json!("synthetic_fixture_only");
+        }
         let exited = client.shutdown().unwrap_or(false);
         report["server_exited_cleanly"] = json!(exited);
         report["stderr"] = client.stderr_evidence();
@@ -456,6 +732,13 @@ fn run_case(
         report["confirmed"] = json!(false);
         report["error"] = json!(error.to_string());
     }
+    report["usage_complete"] = json!(
+        report["start_task_calls"] == 0
+            || report["run_id"]
+                .as_str()
+                .is_some_and(|id| final_usage_known(&report["snapshot"], id))
+    );
+    record_verification(&mut report);
     report
 }
 
@@ -468,9 +751,13 @@ fn main() -> Result<()> {
     }
     let [binary, expected_hash, provider, output, cases @ ..] = args.as_slice() else {
         return Err(
-            "usage: product_matrix BINARY SHA256 jev|luna|gemini|local OUTPUT.jsonl [CASE ...]"
+            "usage: product_matrix BINARY SHA256 jev|luna|gemini|local OUTPUT.jsonl [--synthetic-step-forms] [CASE ...]"
                 .into(),
         );
+    };
+    let (synthetic_step_forms, cases) = match cases.split_first() {
+        Some((flag, cases)) if flag == "--synthetic-step-forms" => (true, cases),
+        _ => (false, cases),
     };
     if !matches!(provider.as_str(), "jev" | "luna" | "gemini" | "local")
         || expected_hash.len() != 64
@@ -520,13 +807,21 @@ fn main() -> Result<()> {
         "harness_sha256":digest(&std::env::current_exe()?)?,
         "provider":provider,"cases":cases,"max_provider_calls":call_ceiling,
         "attempts_per_case":1,"admission_mode":"task_scope","browser_mode":"isolated",
+        "synthetic_step_forms":synthetic_step_forms,
         "platform":std::env::consts::OS,"architecture":std::env::consts::ARCH});
     serde_json::to_writer(&mut output, &manifest)?;
     output.write_all(b"\n")?;
     output.flush()?;
     let mut reports = Vec::new();
     for name in cases {
-        let report = run_case(&binary, expected_hash, provider, name, &absent_profile);
+        let report = run_case(
+            &binary,
+            expected_hash,
+            provider,
+            name,
+            &absent_profile,
+            synthetic_step_forms,
+        );
         println!(
             "{}",
             json!({"case":name,"confirmed":report["confirmed"],"elapsed_ms":report["elapsed_ms"],
@@ -545,7 +840,11 @@ fn main() -> Result<()> {
     let summary = json!({"type":"summary","binary":binary,"binary_sha256":expected_hash,
         "provider":provider,"cases":cases.len(),"confirmed":confirmed,"attempts_per_case":1,
         "platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,
-        "calls":reports.iter().filter_map(|r|r["snapshot"]["result"]["usage"]["calls"].as_u64()).sum::<u64>(),
+        "calls":reports.iter().filter(|report|report["usage_complete"] == true).filter_map(|r|r["snapshot"]["result"]["usage"]["calls"].as_u64()).sum::<u64>(),
+        "calls_complete":reports.iter().all(|report|report["usage_complete"] == true),
+        "incomplete_usage_cases":reports.iter().filter(|report|report["usage_complete"] != true).map(|report|report["case"].clone()).collect::<Vec<_>>(),
+        "completion_without_forms":completion_by_forms(&reports,false),
+        "completion_with_synthetic_forms":completion_by_forms(&reports,true),
         "response_model":"not exposed by product MCP","human_admission":"not exercised"});
     serde_json::to_writer(&mut output, &summary)?;
     output.write_all(b"\n")?;
@@ -560,6 +859,286 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn calendar_proposal() -> Value {
+        json!({
+            "kind":"beta","operation":"click","classification":"unresolved",
+            "run_id":"run-test","proposal_id":"proposal-first","digest":"a".repeat(64),
+            "url":"http://127.0.0.1:1234/calendar/","destination_url":"http://127.0.0.1:1234/calendar/",
+            "document_origin":"http://127.0.0.1:1234","destination_origin":"http://127.0.0.1:1234",
+            "description":r#"Click "Departure""#,"target":"e1","input_value":null,
+            "deadline":1796591264.4941225,"expires_at":1796591264.4941225
+        })
+    }
+
+    fn calendar_form(scope: &Value) -> Value {
+        json!({
+            "jsonrpc":"2.0","id":"form-first","method":"elicitation/create",
+            "params":{"mode":"form","message":format!("Review this fixture action. {scope}"),
+                "requestedSchema":{
+                    "type":"object","properties":{"reviewed":{"type":"boolean","title":"Allow this browser action scope?"}},
+                    "required":["reviewed"],"additionalProperties":false
+                }}
+        })
+    }
+
+    #[test]
+    fn synthetic_allowance_covers_only_the_seven_original_workflows() {
+        let names = matrix_fixtures::names();
+        let allowed = names
+            .iter()
+            .filter(|name| synthetic_controls(name).is_some())
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            allowed,
+            std::collections::BTreeSet::from([
+                "hotel",
+                "calendar",
+                "consent",
+                "below_fold",
+                "article",
+                "autocomplete",
+                "delayed_menu"
+            ])
+        );
+        assert!(synthetic_controls(matrix_fixtures::PUBLIC_CASE).is_none());
+    }
+
+    #[test]
+    fn synthetic_proposals_require_the_exact_owned_scope_and_order() {
+        let scope = calendar_proposal();
+        let check = |proposal: &Value, url: &str, previous: &[Value]| {
+            validate_step_proposal(proposal, "calendar", url, "run-test", previous)
+        };
+        let url = "http://127.0.0.1:1234/calendar/";
+        assert!(check(&scope, url, &[]).is_ok());
+        for (field, value) in [
+            ("kind", json!("alpha")),
+            ("operation", json!("fill")),
+            ("classification", json!("ordinary")),
+            ("run_id", json!("run-other")),
+            ("url", json!("http://127.0.0.1:1234/other/")),
+            ("destination_url", json!("https://example.test/calendar/")),
+            ("document_origin", json!("http://127.0.0.1:1235")),
+            ("destination_origin", json!("https://example.test")),
+            ("description", json!(r#"Click "Done""#)),
+            ("proposal_id", json!("unissued")),
+            ("digest", json!("A".repeat(64))),
+            ("input_value", json!("unexpected input")),
+            ("target", Value::Null),
+        ] {
+            let mut altered = scope.clone();
+            altered[field] = value;
+            assert!(check(&altered, url, &[]).is_err(), "{field}");
+        }
+        for other_url in [
+            "https://127.0.0.1:1234/calendar/",
+            "http://localhost:1234/calendar/",
+            "http://[::1]:1234/calendar/",
+            "http://127.0.0.1/calendar/",
+            "http://127.0.0.1:1234/calendar/?query=1",
+            "http://127.0.0.1:1234/calendar/#target",
+            "http://user@127.0.0.1:1234/calendar/",
+            "http://127.0.0.1:1234/consent/",
+        ] {
+            assert!(check(&scope, other_url, &[]).is_err(), "{other_url}");
+        }
+        let previous = [json!({"scope":scope})];
+        let mut next = calendar_proposal();
+        next["description"] = json!(r#"Click "September 20, 2026""#);
+        assert!(check(&next, url, &previous).is_err());
+        next["proposal_id"] = json!("proposal-second");
+        assert!(check(&next, url, &previous).is_ok());
+        let exhausted = vec![Value::Null; synthetic_controls("calendar").unwrap().len()];
+        next["description"] = Value::Null;
+        assert!(check(&next, url, &exhausted).is_err());
+    }
+
+    #[test]
+    fn synthetic_forms_are_bound_to_the_wire_scope_and_unique_ids() {
+        let scope = calendar_proposal();
+        let form = calendar_form(&scope);
+        assert!(validate_step_form(&form, &scope, &[]).is_ok());
+        for (path, value) in [
+            ("/jsonrpc", json!("1.0")),
+            ("/id", json!("unissued")),
+            ("/method", json!("other/request")),
+            ("/params/mode", json!("url")),
+            ("/params/requestedSchema/required", json!([])),
+            ("/params/requestedSchema/additionalProperties", json!(true)),
+            (
+                "/params/requestedSchema/properties/reviewed/type",
+                json!("string"),
+            ),
+            ("/params/message", json!("No bound proposal")),
+        ] {
+            let mut altered = form.clone();
+            *altered.pointer_mut(path).unwrap() = value;
+            assert!(validate_step_form(&altered, &scope, &[]).is_err(), "{path}");
+        }
+        for field in ["run_id", "proposal_id", "digest", "description", "target"] {
+            let mut altered_scope = scope.clone();
+            altered_scope[field] = json!("substituted");
+            let mut altered = calendar_form(&altered_scope);
+            altered["id"] = json!("form-other");
+            assert!(
+                validate_step_form(&altered, &scope, &[]).is_err(),
+                "{field}"
+            );
+        }
+        let previous = [json!({"scope":scope,"form":form})];
+        assert!(validate_step_form(&form, &scope, &previous).is_err());
+        let mut next = form;
+        next["id"] = json!("form-second");
+        assert!(validate_step_form(&next, &scope, &previous).is_ok());
+    }
+
+    #[test]
+    fn completion_groups_follow_actual_synthetic_replies() {
+        let reports = [
+            json!({"confirmed":true,"step_forms":0}),
+            json!({"confirmed":true,"step_forms":3}),
+            json!({"confirmed":false,"step_forms":1}),
+            json!({"confirmed":false,"step_forms":0}),
+        ];
+        assert_eq!(
+            completion_by_forms(&reports, false),
+            json!({"confirmed":1,"attempted":2})
+        );
+        assert_eq!(
+            completion_by_forms(&reports, true),
+            json!({"confirmed":1,"attempted":2})
+        );
+    }
+
+    #[test]
+    fn early_stop_snapshots_wait_for_worker_finalization_without_reclassifying_other_failures() {
+        for terminal in ["blocked", "cancelled"] {
+            let mut snapshot =
+                json!({"result":{"terminal":terminal,"timings":{},"usage":{"calls":0}}});
+            assert!(task_unfinished(&snapshot));
+            snapshot["result"]["timings"]["total"] = json!(0.25);
+            snapshot["result"]["usage"]["calls"] = json!(1);
+            assert!(!task_unfinished(&snapshot));
+        }
+        assert!(!task_unfinished(
+            &json!({"result":{"terminal":"outcome_unknown","reason":"cleanup_unknown","timings":{}}})
+        ));
+    }
+
+    #[test]
+    fn final_usage_requires_a_finalized_snapshot_and_all_counters() {
+        let mut snapshot = json!({"result":{
+            "run_id":"run-original","terminal":"cancelled","timings":{"total":0.25},
+            "usage":{"calls":2,"steps":1,"input_bytes":100,"output_bytes":20,"stored_bytes":0}
+        }});
+        assert!(final_usage_known(&snapshot, "run-original"));
+        assert!(!final_usage_known(&snapshot, "run-other"));
+        snapshot["result"]["terminal"] = json!("running");
+        assert!(!final_usage_known(&snapshot, "run-original"));
+        snapshot["result"]["terminal"] = json!("cancelled");
+        snapshot["result"]["usage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("output_bytes");
+        assert!(!final_usage_known(&snapshot, "run-original"));
+        assert!(!final_usage_known(
+            &json!({"result":{"terminal":"outcome_unknown","timings":{}}}),
+            "run-original"
+        ));
+    }
+
+    #[test]
+    fn verification_preserves_page_checks_but_rejects_extra_sort_effects() {
+        let mut report = json!({
+            "confirmed":true,"oracle_kind":"fixture_server","oracle":false,
+            "snapshot":{"result":{"terminal":"verified","functional":"verified"}},
+            "artifacts":[{"id":"checked-artifact","sha256":"checked-by-reader"}],
+            "fixture_observation":{"success":false,"observed":[
+                {"name":"sort","query":null,"order":"oldest"},
+                {"name":"sort","query":null,"order":"oldest"},
+                {"name":"sort","query":null,"order":"newest"}
+            ]}
+        });
+        let previous = report.clone();
+        record_verification(&mut report);
+        assert_eq!(
+            report["verification"],
+            json!({"page_checks":"verified","external_effect":"failed"})
+        );
+        assert_eq!(report["confirmed"], false);
+        for field in ["snapshot", "oracle", "fixture_observation", "artifacts"] {
+            assert_eq!(report[field], previous[field]);
+        }
+    }
+
+    #[test]
+    fn verification_requires_a_checked_artifact_and_an_independent_local_oracle() {
+        for (functional, artifacts, oracle, page_checks, external_effect, confirmed) in [
+            (
+                "verified",
+                json!([{"id":"checked"}]),
+                json!(true),
+                "verified",
+                "verified",
+                true,
+            ),
+            (
+                "verified",
+                json!([]),
+                json!(true),
+                "not_established",
+                "verified",
+                false,
+            ),
+            (
+                "failed",
+                json!([{"id":"checked"}]),
+                json!(true),
+                "not_established",
+                "verified",
+                false,
+            ),
+            (
+                "verified",
+                json!([{"id":"checked"}]),
+                Value::Null,
+                "verified",
+                "unknown",
+                false,
+            ),
+        ] {
+            let mut report = json!({
+                "confirmed":true,"oracle_kind":"fixture_server","oracle":oracle,
+                "snapshot":{"result":{"functional":functional}},
+                "artifacts":artifacts,"fixture_observation":{"success":oracle}
+            });
+            record_verification(&mut report);
+            assert_eq!(
+                report["verification"],
+                json!({"page_checks":page_checks,"external_effect":external_effect})
+            );
+            assert_eq!(report["confirmed"], confirmed);
+        }
+    }
+
+    #[test]
+    fn public_page_verification_keeps_the_external_effect_unknown() {
+        let mut report = json!({
+            "confirmed":true,"oracle_kind":"public_url_check","oracle":null,
+            "snapshot":{"result":{"functional":"verified","last_url":matrix_fixtures::PUBLIC_DESTINATION_URL}},
+            "artifacts":[{"id":"checked"}],
+            "fixture_observation":{"success":true}
+        });
+        record_verification(&mut report);
+        assert_eq!(
+            report["verification"],
+            json!({"page_checks":"verified","external_effect":"unknown"})
+        );
+        assert_eq!(report["confirmed"], true);
+        assert!(report["oracle"].is_null());
+    }
 
     #[test]
     fn stderr_evidence_is_bounded_and_does_not_publish_unrecognized_lines() {

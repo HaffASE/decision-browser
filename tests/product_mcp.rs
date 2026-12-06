@@ -261,6 +261,60 @@ fn unknown_or_coerced_arguments_are_rejected_before_start() {
 }
 
 #[test]
+fn pipelined_keyed_starts_recover_one_run_and_reject_a_rotated_instance() {
+    let mut client = Client::start();
+    let capabilities = client.tool("capabilities", json!({}));
+    let instance = capabilities["result"]["structuredContent"]["server_instance_id"].clone();
+    let args = json!({
+        "idempotency_key":"lost-start-response","server_instance_id":instance,
+        "request":{"goal":"Read the owned page","start_url":"http://127.0.0.1:9/", "values":{},"checks":[],"limits":{"max_seconds":10.0},"privacy":{},"extract":{"mode":"main"}}
+    });
+    for id in [701, 702] {
+        client.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"start_task","arguments":args}}));
+    }
+    let first = client.receive();
+    let second = client.receive();
+    assert_eq!(first["id"], 701);
+    assert_eq!(second["id"], 702);
+    let run_id = first["result"]["structuredContent"]["result"]["run_id"].clone();
+    assert!(run_id.is_string());
+    assert_eq!(
+        second["result"]["structuredContent"]["result"]["run_id"],
+        run_id
+    );
+    let caps = client.tool("capabilities", json!({}));
+    assert_eq!(
+        caps["result"]["structuredContent"]["idempotency"]["consumed_keys"],
+        1
+    );
+    let mut changed = args.clone();
+    changed["request"]["goal"] = json!("Different goal");
+    let conflict = client.tool("start_task", changed);
+    assert_eq!(
+        conflict["result"]["structuredContent"]["error"],
+        "idempotency_conflict"
+    );
+    let cancelled = client.tool("cancel_task", json!({"run_id":run_id}));
+    assert_eq!(
+        cancelled["result"]["structuredContent"]["result"]["run_id"],
+        run_id
+    );
+    let recovered = client.tool("start_task", args.clone());
+    assert_eq!(
+        recovered["result"]["structuredContent"]["result"]["run_id"],
+        run_id
+    );
+    let mut replacement = Client::start();
+    let stale = replacement.tool("start_task", args);
+    assert_eq!(
+        stale["result"]["structuredContent"]["error"],
+        "server_instance_mismatch"
+    );
+    let untouched = replacement.tool("get_task", json!({}));
+    assert_eq!(untouched["result"]["structuredContent"]["error"], "unknown");
+}
+
+#[test]
 fn retained_task_requires_the_bound_form_and_decline_prevents_execution() {
     let mut client = Client::start();
     let started = client.tool(

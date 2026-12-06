@@ -72,6 +72,9 @@ pub fn start(name: &str) -> Result<Fixture> {
 /// Select the dedicated task-scope variants of the product fixtures.
 pub fn start_product(name: &str) -> Result<Fixture> {
     let mut spec = case_spec(name)?;
+    if matches!(name, "search" | "navigate") {
+        spec["exact_effects"] = json!(true);
+    }
     let variant = match name {
         "click" => Some(("native_baseline", "native_activation_form")),
         "select" => Some(("native_baseline", "native_sort_form")),
@@ -224,12 +227,22 @@ impl Fixture {
             };
         }
         if self.spec["kind"] == "baseline" {
+            let exact_effects = self.spec["exact_effects"] == true;
             return match name {
                 "click" => state.activated >= 1,
                 "counter" => state.count == 3,
-                "search" => state.query == "orbital mechanics",
+                "search" => {
+                    state.query == "orbital mechanics"
+                        && (!exact_effects
+                            || state.events.as_slice()
+                                == [
+                                    json!({"name":"search","query":"orbital mechanics","order":null}),
+                                ])
+                }
                 "select" => state.order == "newest",
-                "navigate" => state.details_visits >= 1,
+                "navigate" => {
+                    state.details_visits >= 1 && (!exact_effects || state.details_visits == 1)
+                }
                 _ => false,
             };
         }
@@ -1051,6 +1064,94 @@ mod tests {
             );
             assert_eq!(post().status(), 200);
             assert!(!fixture.verify().unwrap());
+        }
+    }
+
+    #[test]
+    fn product_sort_rejects_oldest_oldest_newest_with_a_correct_final_page() {
+        let fixture = start_product("select").unwrap();
+        let client = local_client();
+        for order in ["oldest", "oldest", "newest"] {
+            assert_eq!(
+                client
+                    .post(&fixture.url)
+                    .body(format!("sort={order}"))
+                    .send()
+                    .unwrap()
+                    .status(),
+                200
+            );
+        }
+        let page = client.get(&fixture.url).send().unwrap().text().unwrap();
+        assert!(page.contains("Sorted newest first"));
+        let oracle = fixture.oracle().unwrap();
+        assert_eq!(oracle["success"], false);
+        assert_eq!(
+            oracle["observed"],
+            json!([
+                {"name":"sort","query":null,"order":"oldest"},
+                {"name":"sort","query":null,"order":"oldest"},
+                {"name":"sort","query":null,"order":"newest"}
+            ])
+        );
+    }
+
+    #[test]
+    fn product_search_requires_one_exact_event_and_preserves_the_standalone_goal() {
+        let client = local_client();
+        for product in [false, true] {
+            let fixture = if product {
+                start_product("search").unwrap()
+            } else {
+                start("search").unwrap()
+            };
+            assert!(!fixture.verify().unwrap());
+            for index in 1..=2 {
+                assert_eq!(
+                    client
+                        .post(format!("{}event", fixture.url))
+                        .json(&json!({"name":"search","query":"orbital mechanics"}))
+                        .send()
+                        .unwrap()
+                        .status(),
+                    200
+                );
+                assert_eq!(fixture.verify().unwrap(), !product || index == 1);
+            }
+            assert_eq!(
+                fixture.oracle().unwrap()["observed"],
+                json!([
+                    {"name":"search","query":"orbital mechanics","order":null},
+                    {"name":"search","query":"orbital mechanics","order":null}
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn product_navigation_requires_one_visit_and_preserves_the_standalone_goal() {
+        let client = local_client();
+        for product in [false, true] {
+            let fixture = if product {
+                start_product("navigate").unwrap()
+            } else {
+                start("navigate").unwrap()
+            };
+            assert!(!fixture.verify().unwrap());
+            for index in 1..=2 {
+                let response = client
+                    .get(format!("{}details", fixture.url))
+                    .send()
+                    .unwrap();
+                assert!(
+                    response
+                        .text()
+                        .unwrap()
+                        .contains("Observatory details opened")
+                );
+                assert_eq!(fixture.verify().unwrap(), !product || index == 1);
+            }
+            assert_eq!(fixture.oracle().unwrap()["details_visits"], 2);
         }
     }
 

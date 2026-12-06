@@ -1,12 +1,22 @@
 [
   {
     "name": "start_task",
-    "description": "Start one asynchronous browser task that can interact with external pages.\n\nCall once for a new task, after checking capabilities and agreeing the scope\nwith the user. This launches real work; it is not a preview or an approval.\nReturns result (including run_id) and pending_proposal, initially often null\nwith reason preparing_admission. Poll get_task; when awaiting_human_admission\nwith a pending proposal, use present_admission with its exact identifiers.\nIf the start response is lost, call get_task without run_id to recover the\ncurrent run, or most recent completed run. Never retry start_task automatically.\nbusy means a task is active or finalizing. After cleanup, a new task may start\nwhile earlier results remain readable by run_id for 120 seconds.\nretention_limit means 32 runs or the 100 MiB artifact reservation limit would\nbe exceeded; preserve needed evidence and wait for older results to expire.\nExtraction reserves the smaller of max_stored_bytes and extract.max_bytes.\nCoordinate callers during lost-response recovery: a newer task can become the\nID-less result, which alone cannot identify an earlier goal.\nTool errors use isError=true and {\"error\": code}; inspect them before acting.\n\nOptional extract reads one exact HTTP(S) page without a model call or input.\nChoose main, text, links or tables with an optional byte budget. Empty values\nand visual=false are required. Existing admission, privacy and independent\nchecks still apply; read the resulting page_extract artifact through read_artifact.\n",
+    "description": "Start one asynchronous browser task that can interact with external pages.\n\nCall once for a new task, after checking capabilities and agreeing the scope\nwith the user. This launches real work; it is not a preview or an approval.\nReturns result (including run_id) and pending_proposal, initially often null\nwith reason preparing_admission. Poll get_task; when awaiting_human_admission\nwith a pending proposal, use present_admission with its exact identifiers.\nIf an unkeyed start response is lost, call get_task without run_id to recover\nthe current run, or most recent completed run. Never retry an unkeyed start_task\nautomatically.\nbusy means a task is active or finalizing. After cleanup, a new task may start\nwhile earlier results remain readable by run_id for 120 seconds.\nretention_limit means 32 runs or the 100 MiB artifact reservation limit would\nbe exceeded; preserve needed evidence and wait for older results to expire.\nExtraction reserves the smaller of max_stored_bytes and extract.max_bytes.\nCoordinate callers during lost-response recovery: a newer task can become the\nID-less result, which alone cannot identify an earlier goal.\nTool errors use isError=true and {\"error\": code}; inspect them before acting.\n\nOptional extract reads one exact HTTP(S) page without a model call or input.\nChoose main, text, links or tables with an optional byte budget. Empty values\nand visual=false are required. Existing admission, privacy and independent\nchecks still apply; read the resulting page_extract artifact through read_artifact.\n\nIn task_scope, ordinary startup uses no admission form. An eligible unresolved\naction in isolated Chrome pauses this same run for one action confirmation.\nKeep polling the exact run_id and present the pending identifiers.\n\nFor retry-safe startup, copy capabilities.server_instance_id and supply it with\na caller-generated idempotency_key outside request. Retrying the identical pair\nand canonical task returns the original run_id before busy or capacity checks.\nA changed task returns idempotency_conflict. Consumed keys survive result expiry\nand return idempotency_expired. A server restart changes the instance ID and\nrejects an old pair with server_instance_mismatch. Without the pair, preserve\nthe existing single-start recovery workflow above.\n",
     "inputSchema": {
       "properties": {
         "request": {
           "$ref": "#/$defs/TaskRequest",
           "description": "Bounded browser task: goal/start URL, input values, independent checks, budgets and privacy policy. No caller-supplied approval or grant fields."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Optional caller-generated key consumed once by this server instance. Supply together with server_instance_id. Reuse the same pair only for the same task."
+        },
+        "server_instance_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Copy capabilities.server_instance_id exactly for keyed starts. A stale instance is rejected before browser work."
         }
       },
       "required": [
@@ -318,7 +328,15 @@
         }
       },
       "additionalProperties": false,
-      "title": "start_taskArgumentsClosed"
+      "title": "start_taskArgumentsClosed",
+      "dependentRequired": {
+        "idempotency_key": [
+          "server_instance_id"
+        ],
+        "server_instance_id": [
+          "idempotency_key"
+        ]
+      }
     },
     "outputSchema": {
       "properties": {
@@ -516,6 +534,9 @@
             "recovery": {
               "anyOf": [
                 {
+                  "$ref": "#/$defs/ActionRecovery"
+                },
+                {
                   "type": "string"
                 },
                 {
@@ -523,7 +544,8 @@
                 }
               ],
               "default": null,
-              "title": "Recovery"
+              "title": "Recovery",
+              "description": "Version 1 structured recovery evidence or legacy recovery text. Use the exact returned run_id. Unknown effects require reconciliation before retry."
             },
             "admission_class": {
               "default": "unresolved",
@@ -541,10 +563,13 @@
               "type": "string"
             },
             "effect_guarantee": {
-              "const": "none",
               "default": "none",
               "title": "Effect Guarantee",
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "none",
+                "unknown"
+              ]
             },
             "development_only": {
               "default": false,
@@ -570,6 +595,29 @@
               "maxItems": 32,
               "title": "Evidence",
               "type": "array"
+            },
+            "verification": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
+              "properties": {
+                "page_checks": {
+                  "type": "string",
+                  "enum": [
+                    "not_run",
+                    "verified",
+                    "not_established"
+                  ]
+                },
+                "external_effect": {
+                  "type": "string",
+                  "const": "unknown"
+                }
+              },
+              "required": [
+                "page_checks",
+                "external_effect"
+              ]
             }
           },
           "required": [
@@ -620,6 +668,70 @@
           ],
           "title": "UsageCounters",
           "type": "object"
+        },
+        "ActionRecovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Bounded action recovery evidence. A finalized worker cannot continue; inspect the retained exact run and reconcile possible effects before another task.",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "run_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "action_ordinal": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "dispatch": {
+              "type": "string",
+              "enum": [
+                "not_dispatched",
+                "may_have_been_dispatched",
+                "completed"
+              ]
+            },
+            "reconciliation": {
+              "type": "string",
+              "enum": [
+                "not_attempted",
+                "confirmed",
+                "unresolved",
+                "unsupported"
+              ]
+            },
+            "continuation_available": {
+              "type": "boolean"
+            },
+            "next_action": {
+              "type": "string",
+              "enum": [
+                "inspect_result",
+                "continue_same_run",
+                "observe_and_repropose",
+                "stop"
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "run_id",
+            "action_ordinal",
+            "dispatch",
+            "reconciliation",
+            "continuation_available",
+            "next_action"
+          ]
         }
       },
       "description": "Current run snapshot; queued/awaiting_human_admission/running need further polling.",
@@ -852,6 +964,9 @@
             "recovery": {
               "anyOf": [
                 {
+                  "$ref": "#/$defs/ActionRecovery"
+                },
+                {
                   "type": "string"
                 },
                 {
@@ -859,7 +974,8 @@
                 }
               ],
               "default": null,
-              "title": "Recovery"
+              "title": "Recovery",
+              "description": "Version 1 structured recovery evidence or legacy recovery text. Use the exact returned run_id. Unknown effects require reconciliation before retry."
             },
             "admission_class": {
               "default": "unresolved",
@@ -877,10 +993,13 @@
               "type": "string"
             },
             "effect_guarantee": {
-              "const": "none",
               "default": "none",
               "title": "Effect Guarantee",
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "none",
+                "unknown"
+              ]
             },
             "development_only": {
               "default": false,
@@ -906,6 +1025,29 @@
               "maxItems": 32,
               "title": "Evidence",
               "type": "array"
+            },
+            "verification": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
+              "properties": {
+                "page_checks": {
+                  "type": "string",
+                  "enum": [
+                    "not_run",
+                    "verified",
+                    "not_established"
+                  ]
+                },
+                "external_effect": {
+                  "type": "string",
+                  "const": "unknown"
+                }
+              },
+              "required": [
+                "page_checks",
+                "external_effect"
+              ]
             }
           },
           "required": [
@@ -956,6 +1098,70 @@
           ],
           "title": "UsageCounters",
           "type": "object"
+        },
+        "ActionRecovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Bounded action recovery evidence. A finalized worker cannot continue; inspect the retained exact run and reconcile possible effects before another task.",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "run_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "action_ordinal": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "dispatch": {
+              "type": "string",
+              "enum": [
+                "not_dispatched",
+                "may_have_been_dispatched",
+                "completed"
+              ]
+            },
+            "reconciliation": {
+              "type": "string",
+              "enum": [
+                "not_attempted",
+                "confirmed",
+                "unresolved",
+                "unsupported"
+              ]
+            },
+            "continuation_available": {
+              "type": "boolean"
+            },
+            "next_action": {
+              "type": "string",
+              "enum": [
+                "inspect_result",
+                "continue_same_run",
+                "observe_and_repropose",
+                "stop"
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "run_id",
+            "action_ordinal",
+            "dispatch",
+            "reconciliation",
+            "continuation_available",
+            "next_action"
+          ]
         }
       },
       "description": "Current run snapshot; queued/awaiting_human_admission/running need further polling.",
@@ -1181,6 +1387,9 @@
             "recovery": {
               "anyOf": [
                 {
+                  "$ref": "#/$defs/ActionRecovery"
+                },
+                {
                   "type": "string"
                 },
                 {
@@ -1188,7 +1397,8 @@
                 }
               ],
               "default": null,
-              "title": "Recovery"
+              "title": "Recovery",
+              "description": "Version 1 structured recovery evidence or legacy recovery text. Use the exact returned run_id. Unknown effects require reconciliation before retry."
             },
             "admission_class": {
               "default": "unresolved",
@@ -1206,10 +1416,13 @@
               "type": "string"
             },
             "effect_guarantee": {
-              "const": "none",
               "default": "none",
               "title": "Effect Guarantee",
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "none",
+                "unknown"
+              ]
             },
             "development_only": {
               "default": false,
@@ -1235,6 +1448,29 @@
               "maxItems": 32,
               "title": "Evidence",
               "type": "array"
+            },
+            "verification": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
+              "properties": {
+                "page_checks": {
+                  "type": "string",
+                  "enum": [
+                    "not_run",
+                    "verified",
+                    "not_established"
+                  ]
+                },
+                "external_effect": {
+                  "type": "string",
+                  "const": "unknown"
+                }
+              },
+              "required": [
+                "page_checks",
+                "external_effect"
+              ]
             }
           },
           "required": [
@@ -1285,6 +1521,70 @@
           ],
           "title": "UsageCounters",
           "type": "object"
+        },
+        "ActionRecovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Bounded action recovery evidence. A finalized worker cannot continue; inspect the retained exact run and reconcile possible effects before another task.",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "run_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "action_ordinal": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "dispatch": {
+              "type": "string",
+              "enum": [
+                "not_dispatched",
+                "may_have_been_dispatched",
+                "completed"
+              ]
+            },
+            "reconciliation": {
+              "type": "string",
+              "enum": [
+                "not_attempted",
+                "confirmed",
+                "unresolved",
+                "unsupported"
+              ]
+            },
+            "continuation_available": {
+              "type": "boolean"
+            },
+            "next_action": {
+              "type": "string",
+              "enum": [
+                "inspect_result",
+                "continue_same_run",
+                "observe_and_repropose",
+                "stop"
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "run_id",
+            "action_ordinal",
+            "dispatch",
+            "reconciliation",
+            "continuation_available",
+            "next_action"
+          ]
         }
       },
       "description": "Current run snapshot; queued/awaiting_human_admission/running need further polling.",
@@ -1419,7 +1719,7 @@
   },
   {
     "name": "capabilities",
-    "description": "Inspect local prerequisites and supported operations before starting a task.\n\nTakes no arguments. server_version identifies the responding process build.\nReturns browser modes, operations, admission classes/mode,\nartifact chunk limits/channels and selected-provider configuration status.\nprovider_ready and PREREQUISITES_PRESENT describe configuration only: no API,\nbrowser, entitlement or human approval is tested. The legacy live/native\nmarkers stay NOT_RUN for this diagnostic and production_ready stays false.\npublished_form_evidence lists manual checks by release executable SHA-256,\nclient version, platform and mode. Resolve BLOCKED prerequisites before use.\nNo credentials are returned and this call does not grant admission.\n\nextract advertises deterministic single-page extraction independently of\nmodel-provider readiness. It lists the artifact version, modes and byte limits.\n",
+    "description": "Inspect local prerequisites and supported operations before starting a task.\n\nTakes no arguments. server_version identifies the responding process build.\nReturns browser modes, operations, admission classes/mode,\nartifact chunk limits/channels and selected-provider configuration status.\nprovider_ready and PREREQUISITES_PRESENT describe configuration only: no API,\nbrowser, entitlement or human approval is tested. The legacy live/native\nmarkers stay NOT_RUN for this diagnostic and production_ready stays false.\npublished_form_evidence lists manual checks by release executable SHA-256,\nclient version, platform and mode. Resolve BLOCKED prerequisites before use.\nNo credentials are returned and this call does not grant admission.\n\nextract advertises deterministic single-page extraction independently of\nmodel-provider readiness. It lists the artifact version, modes and byte limits.\n\naction_confirmation reports isolated single-action review and the current\nclient form capability. Ordinary task_scope startup proceeds without a form.\nAn eligible unresolved input pauses the same run for present_admission.\n\nserver_instance_id identifies this running instance. idempotency reports its\nfixed key capacity and process-lifetime key retention. Keys are consumed before\nworker startup and cannot be recycled after retained results expire.\n",
     "inputSchema": {
       "properties": {},
       "type": "object",
@@ -1555,6 +1855,82 @@
           "items": {
             "$ref": "#/$defs/PublishedFormEvidence"
           }
+        },
+        "action_confirmation": {
+          "description": "Development single-action confirmation support and the negotiated client form channel.",
+          "type": "object",
+          "properties": {
+            "modes": {
+              "type": "array",
+              "items": {
+                "const": "isolated",
+                "type": "string"
+              }
+            },
+            "scope": {
+              "const": "single_action",
+              "type": "string"
+            },
+            "peer_form_supported": {
+              "type": "boolean"
+            },
+            "human_grant_channel": {
+              "anyOf": [
+                {
+                  "const": "standard_mcp_form",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "modes",
+            "scope",
+            "peer_form_supported",
+            "human_grant_channel"
+          ],
+          "additionalProperties": false
+        },
+        "server_instance_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "description": "Identity of this live MCP server instance. A restart changes it. Copy it with idempotency_key for retry-safe starts."
+        },
+        "idempotency": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "type": "string",
+              "const": "server_instance"
+            },
+            "max_keys": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "consumed_keys": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "key_retention": {
+              "type": "string",
+              "const": "process_lifetime"
+            },
+            "result_retention_seconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "scope",
+            "max_keys",
+            "consumed_keys",
+            "key_retention",
+            "result_retention_seconds"
+          ]
         }
       },
       "required": [
@@ -1729,7 +2105,7 @@
   },
   {
     "name": "present_admission",
-    "description": "Present a pending action scope through the client's Standard MCP form.\n\nCall only when get_task reports awaiting_human_admission and a non-null\npending_proposal. Copy run_id, proposal_id and digest from that same proposal.\nThe tool presents a form; calling it does not itself grant permission. Only\nthe supported form response may record admission, and a host accept is not\nproof of a native human click. Never fabricate reviewed/approval/grant fields.\nReturns the updated result and pending_proposal; continue with get_task.\nUnsupported form clients fail closed. Stale, resolved or concurrent requests\nmay return isError=true with unknown, presentation_resolved or presentation_busy;\nrefresh get_task instead of blindly repeating a prompt.\n",
+    "description": "Present a pending action scope through the client's Standard MCP form.\n\nCall only when get_task reports awaiting_human_admission and a non-null\npending_proposal. Copy run_id, proposal_id and digest from that same proposal.\nThe tool presents a form; calling it does not itself grant permission. Only\nthe supported form response may record admission, and a host accept is not\nproof of a native human click. Never fabricate reviewed/approval/grant fields.\nReturns the updated result and pending_proposal; continue with get_task.\nUnsupported form clients fail closed. Stale, resolved or concurrent requests\nmay return isError=true with unknown, presentation_resolved or presentation_busy;\nrefresh get_task instead of blindly repeating a prompt.\n\nA beta proposal confirms one exact browser input, including its residual risk.\nThe worker revalidates the document and target before dispatch and keeps the\nsame run_id, limits and deadline. Each later unresolved action needs a new form.\n",
     "inputSchema": {
       "properties": {
         "run_id": {
@@ -1956,6 +2332,9 @@
             "recovery": {
               "anyOf": [
                 {
+                  "$ref": "#/$defs/ActionRecovery"
+                },
+                {
                   "type": "string"
                 },
                 {
@@ -1963,7 +2342,8 @@
                 }
               ],
               "default": null,
-              "title": "Recovery"
+              "title": "Recovery",
+              "description": "Version 1 structured recovery evidence or legacy recovery text. Use the exact returned run_id. Unknown effects require reconciliation before retry."
             },
             "admission_class": {
               "default": "unresolved",
@@ -1981,10 +2361,13 @@
               "type": "string"
             },
             "effect_guarantee": {
-              "const": "none",
               "default": "none",
               "title": "Effect Guarantee",
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "none",
+                "unknown"
+              ]
             },
             "development_only": {
               "default": false,
@@ -2010,6 +2393,29 @@
               "maxItems": 32,
               "title": "Evidence",
               "type": "array"
+            },
+            "verification": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
+              "properties": {
+                "page_checks": {
+                  "type": "string",
+                  "enum": [
+                    "not_run",
+                    "verified",
+                    "not_established"
+                  ]
+                },
+                "external_effect": {
+                  "type": "string",
+                  "const": "unknown"
+                }
+              },
+              "required": [
+                "page_checks",
+                "external_effect"
+              ]
             }
           },
           "required": [
@@ -2060,6 +2466,70 @@
           ],
           "title": "UsageCounters",
           "type": "object"
+        },
+        "ActionRecovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Bounded action recovery evidence. A finalized worker cannot continue; inspect the retained exact run and reconcile possible effects before another task.",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "run_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "action_ordinal": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "dispatch": {
+              "type": "string",
+              "enum": [
+                "not_dispatched",
+                "may_have_been_dispatched",
+                "completed"
+              ]
+            },
+            "reconciliation": {
+              "type": "string",
+              "enum": [
+                "not_attempted",
+                "confirmed",
+                "unresolved",
+                "unsupported"
+              ]
+            },
+            "continuation_available": {
+              "type": "boolean"
+            },
+            "next_action": {
+              "type": "string",
+              "enum": [
+                "inspect_result",
+                "continue_same_run",
+                "observe_and_repropose",
+                "stop"
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "run_id",
+            "action_ordinal",
+            "dispatch",
+            "reconciliation",
+            "continuation_available",
+            "next_action"
+          ]
         }
       },
       "description": "Current run snapshot; queued/awaiting_human_admission/running need further polling.",

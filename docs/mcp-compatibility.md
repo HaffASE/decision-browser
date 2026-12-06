@@ -36,6 +36,32 @@ Callers should coordinate lost-response recovery. Another caller can start a
 newer task before recovery, so the ID-less snapshot alone cannot identify the
 original goal.
 
+Development builds accept an optional top-level pair `idempotency_key` and
+`server_instance_id` on `start_task`, alongside `request`. Copy the current
+instance ID from `capabilities` and choose a key of 1–128 ASCII letters,
+digits, underscores or hyphens. The pair is required together. Invalid types,
+an incomplete pair or invalid task arguments receive JSON-RPC `-32602` before
+any worker starts.
+
+The server hashes the validated task after normalizing JSON member order,
+goal whitespace, schema defaults and the numeric time limit. Repeating the
+same pair with that canonical task returns its original run snapshot, including
+during execution, cleanup and result retention. The lookup precedes `busy` and
+capacity checks. A changed task with the same key receives
+`idempotency_conflict`. The key is consumed before worker startup after start
+preconditions pass. Rejected starts leave the key available.
+
+`capabilities.server_instance_id` identifies the live process instance.
+`capabilities.idempotency` reports its 4096-key capacity and consumed count.
+The server keeps consumed-key records until the process ends. Once a run's
+120-second result retention expires, its key returns `idempotency_expired`.
+New keys at capacity return `idempotency_capacity`. Existing-key lookups,
+task reads, cancellation and retained artifacts remain available. A restart
+changes the instance ID, so an old pair returns `server_instance_mismatch`
+before browser work. The caller must reconcile an interrupted task's effects
+before choosing a new key. Calls using the original unkeyed argument shape
+keep their existing startup behavior.
+
 After browser cleanup, the next task can start while prior results and
 artifacts remain readable for 120 seconds after completion. The server admits
 one active task and retains at most 32 runs with a 100 MiB artifact reservation
@@ -48,7 +74,31 @@ again. Cancelling a completed run returns its final snapshot without affecting
 another run. Restarting the server loses the retained state.
 
 Version 0.4.0 defaults to `task_scope`, which starts ordinary tasks
-without an admission form. Standard-form admission is optional and uses
+without an admission form. The development build can pause an eligible
+unresolved action in isolated Chrome for one confirmation in the same `run_id`.
+`capabilities.action_confirmation` reports single-action support and the
+negotiated client form capability. The worker revalidates the original document
+and DOM element before input. Each confirmation covers one operation within the
+original limits and deadline. Its `effect_guarantee` is `unknown` while the
+handler's external effect lacks independent verification.
+
+Structured `result.recovery` uses version 1, the exact `run_id`, a numeric
+`action_ordinal`, dispatch and reconciliation states, `continuation_available`
+and a fixed `next_action`. These fields contain protocol terms and counts.
+Once the worker finalizes, continuation is unavailable and any suggested live
+continuation becomes `inspect_result`. Inspect the saved result and reconcile
+possible effects before another task. Legacy recovery text and null remain
+valid outputs.
+
+Development results can include output-only `verification` evidence.
+`page_checks` is `not_run` before execution, `verified` when functional checks
+passed and their result artifact survived publication limits, privacy and
+cleanup, or `not_established` for other outcomes. `external_effect` remains
+`unknown` in the product result. The qualification harness can independently
+prove exact external events through its fixture oracle. Existing result
+fields and the raw `{"checks_passed": N}` artifact keep their formats.
+
+Standard-form admission is optional and uses
 `elicitation/create`. The client must support form
 elicitation. Each response binds its form ID, pending proposal, digest and
 expiry, with strict `reviewed: true` content. Decline, cancel and expiry retain

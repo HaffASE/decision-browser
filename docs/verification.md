@@ -258,10 +258,8 @@ The fixture verifies exactly one activation in `click`, a single submitted
 sort order of `newest` in `select`, and exactly three increments in
 `counter`. Rows identify these fixtures as `native_activation_form`,
 `native_sort_form`, and `native_counter_form` in `fixture_variant`.
-The standalone corpus retains the original scripted controls. Under
-`task_scope`, those scripted clicks still stop before dispatch with an
-unresolved effect. Treat native and scripted variants as separate
-measurements.
+The standalone corpus retains the original scripted controls. Preserve the
+recorded native and scripted fixture variants when comparing attempts.
 
 The product `loading_overlay` row uses `auto_loading_service_form`. The
 page starts the same 500 ms overlay on load, matching the goal's instruction
@@ -271,7 +269,7 @@ retains the original URL and exact event check. In the standalone fixture,
 the scripted Load services button starts the timer.
 
 Build the harness and supply the SHA-256 of the executable extracted from the
-release archive. Choose a new output file for each route.
+native candidate archive. Choose a new output file for each route.
 
 ```sh
 cargo build --locked --release --example product_matrix
@@ -281,11 +279,40 @@ cargo build --locked --release --example product_matrix
 ./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 gemini /absolute/path/new-product-gemini.jsonl
 ```
 
-Append case names to run a subset. One complete pass permits at most 312
-provider calls per route, 936 for the three routes. Agree on a spending
-allowance for those call ceilings before using paid APIs.
-The harness makes one attempt per requested case and never automatically
-repeats a failed or uncertain browser action.
+The default matrix client uses an empty MCP capability object. The optional
+`--synthetic-step-forms` flag follows the output path and precedes
+any case names. It enables synthetic action confirmations only for the seven
+original local workflows `hotel`, `calendar`, `consent`, `below_fold`, `article`,
+`autocomplete` and `delayed_menu`. The other fourteen cases retain their
+existing client capabilities and fixture variants. With no case names, each
+command attempts all 21 cases once.
+
+```sh
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 jev /absolute/path/new-assisted-jev.jsonl --synthetic-step-forms
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 luna /absolute/path/new-assisted-luna.jsonl --synthetic-step-forms
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 gemini /absolute/path/new-assisted-gemini.jsonl --synthetic-step-forms
+```
+
+The synthetic client starts each task once, retains its exact `run_id` and
+answers only the expected ordered `beta` click proposals on its owned
+loopback fixture. It passes the issued identifiers and digest unchanged and
+validates the document and destination origin, expected action label, and
+corresponding wire form before sending its fixture-only reply. Unexpected
+startup proposals, changed scopes and repeated proposals stop that attempt.
+Each confirmed local attempt still requires the independent fixture oracle
+and a checked artifact.
+
+Run the three routes on both native macOS arm64 and native Linux amd64 with
+the same source revision and each platform's exact executable SHA-256. This
+produces 21 × 3 × 2 first attempts. Record platform, architecture and Chrome
+version with the output. Append case names after the optional flag to run a
+subset, and retain such reruns separately from the first full pass.
+
+One complete pass permits at most 312 provider calls per route, 936 for the
+three routes on one platform. Agree on a spending allowance covering both
+platforms and any additional attempts before using paid APIs. The harness
+makes one `start_task` call per case and keeps polling that run through its
+action confirmations.
 
 The child process receives only the chosen route's named credential variable,
 normal system paths, the selected Chrome executable and an absent provider
@@ -297,11 +324,30 @@ loopback provider. Such a run establishes transport and fixture behavior.
 
 JSONL begins with the executable and harness hashes, cases and call ceiling,
 retains every attempted case's request, run ID, terminal snapshot, oracle and
-verified artifact hashes, and ends with aggregate counts. Product MCP does
-not expose the model returned by each provider response. The report records
-that limit. This harness does
-not exercise the client confirmation UI. Keep the native client evidence with
-the release qualification record.
+verified artifact hashes, and ends with aggregate counts. The manifest's
+`synthetic_step_forms` records the opt-in. Each row records
+`synthetic_step_forms_enabled`, `start_task_calls`, `startup_forms` and
+`step_forms`. An answered synthetic proposal sets `admission_evidence` to
+`synthetic_fixture_only`, with the scopes, forms and replies in
+`synthetic_form_exchanges`.
+
+Each row's `usage_complete` requires final counters for its original run, or
+known zero usage when no task was started. For an unfinished failed run,
+`failure_snapshot` preserves the pre-cleanup snapshot and the original error
+remains recorded. Bounded `get_task` and `cancel_task` calls for that exact
+run recover final accounting. `failure_cleanup` records `finalized` when a
+final snapshot is obtained, otherwise `unavailable`. The summary's `calls`
+sums complete rows. When `calls_complete` is false, that sum is a lower bound
+and `incomplete_usage_cases` lists the cases missing final accounting.
+
+The summary reports `completion_without_forms` and
+`completion_with_synthetic_forms`, each with `confirmed` and `attempted`.
+These groups use the observed `step_forms` count, so an attempt that stops
+before its first form remains in the zero-form group. Retain each failed
+attempt and its original group. `human_admission` remains `not exercised`.
+Native client confirmation UI and actual human responses require their own
+evidence in the release qualification record. Product MCP does not expose
+the model returned by each provider response. Preserve that limit in the report.
 Each case also records the server's stderr byte count, streaming SHA-256 and
 whether capture reached EOF. Only fixed recognized startup lines appear in
 the report. Protocol failures retain the numeric JSON-RPC code while omitting

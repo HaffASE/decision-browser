@@ -42,6 +42,37 @@ impl std::fmt::Display for CdpProtocolError {
 
 impl Error for CdpProtocolError {}
 
+#[derive(Debug)]
+pub(crate) struct NetworkGuardCommandError {
+    pub(crate) command: &'static str,
+    pub(crate) code: &'static str,
+}
+
+impl NetworkGuardCommandError {
+    fn from_response(command: &'static str, error: &Value) -> Self {
+        let code = match (error["code"].as_i64(), error["message"].as_str()) {
+            (Some(-32602), Some("Invalid InterceptionId.")) => "invalid_interception_id",
+            (Some(-32601), _) => "unsupported_command",
+            (Some(-32602), _) => "invalid_params",
+            (Some(-32000), _) => "cdp_server_error",
+            _ => "cdp_protocol_error",
+        };
+        Self { command, code }
+    }
+}
+
+impl std::fmt::Display for NetworkGuardCommandError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(if self.command == "Fetch.getResponseBody" {
+            "document response inspection failed"
+        } else {
+            "network guard command failed"
+        })
+    }
+}
+
+impl Error for NetworkGuardCommandError {}
+
 impl CdpProtocolError {
     fn unsupported_command(&self, method: &str) -> bool {
         self.method == method && matches!(self.code, Some(-32601 | -32602))
@@ -307,6 +338,97 @@ struct Cdp {
     pending_network: std::collections::HashMap<String, PendingNetwork>,
     initial_navigation: Option<InitialNavigation>,
     extraction: Option<ExtractionDocument>,
+    route_navigation: Option<RouteNavigation>,
+}
+
+struct RouteNavigation {
+    frame: String,
+    initial_loader: String,
+    expected: String,
+    anchor_requested: bool,
+    native_default_click: bool,
+    context: i64,
+    binding: String,
+    click_reports: u8,
+    network_id: Option<String>,
+    committed_loader: Option<String>,
+    invalidated: bool,
+}
+
+impl RouteNavigation {
+    fn observe(&mut self, event: &Value) {
+        let params = &event["params"];
+        match event["method"].as_str() {
+            Some("Runtime.bindingCalled") if params["name"] == self.binding => {
+                if params["executionContextId"].as_i64() != Some(self.context)
+                    || self.click_reports != 0
+                    || params["payload"] != "native_default_click"
+                {
+                    self.invalidated = true;
+                } else {
+                    self.native_default_click = true;
+                }
+                self.click_reports = self.click_reports.saturating_add(1);
+            }
+            Some("Page.frameRequestedNavigation") if params["frameId"] == self.frame => {
+                if self.anchor_requested
+                    || params["reason"] != "anchorClick"
+                    || params["disposition"] != "currentTab"
+                    || params["url"] != self.expected
+                {
+                    self.invalidated = true;
+                }
+                self.anchor_requested = true;
+            }
+            Some("Fetch.requestPaused") if params["resourceType"] == "Document" => {
+                let request_stage = params.get("responseStatusCode").is_none()
+                    && params.get("responseErrorReason").is_none();
+                if params["frameId"] != self.frame
+                    || params["request"]["url"] != self.expected
+                    || !matches!(params["request"]["method"].as_str(), Some("GET" | "HEAD"))
+                    || params.get("redirectedRequestId").is_some()
+                {
+                    self.invalidated = true;
+                } else if request_stage {
+                    let network = params["networkId"].as_str().filter(|id| !id.is_empty());
+                    if !self.anchor_requested || self.network_id.is_some() || network.is_none() {
+                        self.invalidated = true;
+                    }
+                    self.network_id = network.map(str::to_owned);
+                } else if params["networkId"].as_str() != self.network_id.as_deref() {
+                    self.invalidated = true;
+                }
+            }
+            Some("Network.requestWillBeSent")
+                if params["requestId"].as_str() == self.network_id.as_deref()
+                    && params.get("redirectResponse").is_some() =>
+            {
+                self.invalidated = true;
+            }
+            Some("Page.frameNavigated") if params["frame"]["id"] == self.frame => {
+                let frame = &params["frame"];
+                let loader = frame["loaderId"]
+                    .as_str()
+                    .filter(|loader| !loader.is_empty());
+                if !self.anchor_requested
+                    || self.committed_loader.is_some()
+                    || frame["parentId"].is_string()
+                    || Cdp::frame_document_url(frame).as_deref() != Some(self.expected.as_str())
+                    || loader.is_none()
+                    || loader == Some(self.initial_loader.as_str())
+                {
+                    self.invalidated = true;
+                }
+                self.committed_loader = loader.map(str::to_owned);
+            }
+            Some("Page.navigatedWithinDocument" | "Page.documentOpened")
+                if params["frameId"] == self.frame || params["frame"]["id"] == self.frame =>
+            {
+                self.invalidated = true;
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -316,9 +438,19 @@ enum InitialNavigation {
 }
 
 enum FilterCommand {
-    Required,
+    Required(&'static str),
     DenyReadOnlySubresource,
     ResumeAbortedInitialDocument,
+}
+
+impl FilterCommand {
+    fn method(&self) -> &'static str {
+        match self {
+            Self::Required(method) => method,
+            Self::DenyReadOnlySubresource => "Fetch.failRequest",
+            Self::ResumeAbortedInitialDocument => "Fetch.continueRequest",
+        }
+    }
 }
 
 enum PendingNetwork {
@@ -468,6 +600,7 @@ impl Cdp {
             pending_network: std::collections::HashMap::new(),
             initial_navigation: None,
             extraction: None,
+            route_navigation: None,
         })
     }
 
@@ -790,7 +923,7 @@ impl Cdp {
         {
             FilterCommand::DenyReadOnlySubresource
         } else {
-            FilterCommand::Required
+            FilterCommand::Required(method)
         };
         self.filter_commands.insert(id, command);
         Ok(())
@@ -801,6 +934,14 @@ impl Cdp {
         event: &Value,
         limits: Option<ProbeLimits<'_>>,
     ) -> BrowserResult<bool> {
+        if self
+            .origin_filter
+            .as_ref()
+            .is_some_and(|(session, _)| event["sessionId"] == *session)
+            && let Some(route) = self.route_navigation.as_mut()
+        {
+            route.observe(event);
+        }
         if let Some(document) = self.extraction.as_mut()
             && event["sessionId"] == document.session
         {
@@ -854,8 +995,12 @@ impl Cdp {
         {
             use base64::Engine;
             self.filter_commands.remove(&event["id"].as_u64().unwrap());
-            if event.get("error").is_some() {
-                return Err(failure("document response inspection failed"));
+            if let Some(error) = event.get("error") {
+                return Err(NetworkGuardCommandError::from_response(
+                    "Fetch.getResponseBody",
+                    error,
+                )
+                .into());
             }
             let body = event["result"]["body"]
                 .as_str()
@@ -883,7 +1028,8 @@ impl Cdp {
             self.next_id += 1;
             let id = self.next_id;
             self.send_message(Message::Text(json!({"id":id,"method":"Fetch.fulfillRequest","params":response,"sessionId":self.origin_filter.as_ref().unwrap().0}).to_string().into()), limits)?;
-            self.filter_commands.insert(id, FilterCommand::Required);
+            self.filter_commands
+                .insert(id, FilterCommand::Required("Fetch.fulfillRequest"));
             return Ok(true);
         }
         if event["method"] == "Fetch.requestPaused" {
@@ -917,7 +1063,9 @@ impl Cdp {
                 ) && error["code"] == -32602
                     && error["message"] == "Invalid InterceptionId.")
             {
-                return Err(failure("network guard command failed"));
+                return Err(
+                    NetworkGuardCommandError::from_response(command.method(), error).into(),
+                );
             }
             return Ok(true);
         }
@@ -934,12 +1082,20 @@ impl Cdp {
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        self.settle_network_until(Instant::now() + NETWORK_SETTLE_TIMEOUT, guard)
+    }
+
+    fn settle_network_until(
+        &mut self,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         guard()?;
         if self.origin_filter.is_none() {
             return Ok(());
         }
         let limits = ProbeLimits {
-            deadline: self.deadline.min(Instant::now() + NETWORK_SETTLE_TIMEOUT),
+            deadline: self.deadline.min(deadline),
             guard,
         };
         self.socket.get_ref().set_nonblocking(true)?;
@@ -1841,6 +1997,86 @@ mod cdp_probe_tests {
     use super::*;
 
     #[test]
+    fn network_guard_errors_identify_commands_without_response_details() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (finished, wait_finished) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            let _socket = tungstenite::accept(stream)?;
+            wait_finished.recv_timeout(Duration::from_secs(2))?;
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        for (index, method) in [
+            "Fetch.continueRequest",
+            "Fetch.continueResponse",
+            "Fetch.failRequest",
+            "Fetch.fulfillRequest",
+            "Fetch.getResponseBody",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = index as u64 + 1;
+            cdp.filter_commands
+                .insert(id, FilterCommand::Required(method));
+            if method == "Fetch.getResponseBody" {
+                cdp.document_responses.insert(id, json!({}));
+            }
+            let error = cdp
+                .process_network_event(
+                    &json!({"id":id,"error":{
+                        "code":-32602,"message":"Invalid InterceptionId.",
+                        "data":"https://private.test/?token=private-value"
+                    }}),
+                    None,
+                )
+                .unwrap_err();
+            let diagnostic = error
+                .downcast_ref::<NetworkGuardCommandError>()
+                .expect("network command lost its typed diagnostic");
+            assert_eq!(diagnostic.command, method);
+            assert_eq!(diagnostic.code, "invalid_interception_id");
+            assert_eq!(
+                error.to_string(),
+                if method == "Fetch.getResponseBody" {
+                    "document response inspection failed"
+                } else {
+                    "network guard command failed"
+                }
+            );
+            assert!(!format!("{error:?}").contains("private"));
+            assert!(cdp.filter_commands.is_empty());
+            assert!(cdp.document_responses.is_empty());
+        }
+        finished.send(())?;
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn network_guard_error_categories_use_fixed_protocol_terms() {
+        for (code, message, expected) in [
+            (-32602, "Invalid InterceptionId.", "invalid_interception_id"),
+            (-32602, "Invalid request ID.", "invalid_params"),
+            (-32601, "unknown private command", "unsupported_command"),
+            (-32000, "private browser state", "cdp_server_error"),
+            (-12345, "unrecognized private failure", "cdp_protocol_error"),
+        ] {
+            let error = NetworkGuardCommandError::from_response(
+                "Fetch.continueRequest",
+                &json!({"code":code,"message":message}),
+            );
+            assert_eq!(error.code, expected);
+            assert!(!format!("{error:?}").contains("private"));
+        }
+        assert_eq!(
+            NetworkGuardCommandError::from_response("Fetch.failRequest", &Value::Null).code,
+            "cdp_protocol_error"
+        );
+    }
+
+    #[test]
     fn missing_interception_is_accepted_only_for_read_only_subresource_denials() -> BrowserResult<()>
     {
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -2003,7 +2239,7 @@ mod cdp_probe_tests {
                 cdp.process_network_event(&replacement, None)?;
                 assert!(matches!(
                     cdp.filter_commands.get(&cdp.next_id),
-                    Some(FilterCommand::Required)
+                    Some(FilterCommand::Required(_))
                 ));
                 cdp.process_network_event(&json!({"id":cdp.next_id,"result":{}}), None)?;
             } else {
@@ -2190,6 +2426,90 @@ mod cdp_probe_tests {
             true
         );
         peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn route_navigation_binding_requires_the_exact_context_and_one_report() {
+        for (context, binding, payload, accepted) in [
+            (7, "action-binding", "native_default_click", true),
+            (8, "action-binding", "native_default_click", false),
+            (7, "other-binding", "native_default_click", false),
+            (7, "action-binding", "invalid_click", false),
+        ] {
+            let mut route = RouteNavigation {
+                frame: "main".to_owned(),
+                initial_loader: "original".to_owned(),
+                expected: "https://example.test/details".to_owned(),
+                anchor_requested: false,
+                native_default_click: false,
+                context: 7,
+                binding: "action-binding".to_owned(),
+                click_reports: 0,
+                network_id: None,
+                committed_loader: None,
+                invalidated: false,
+            };
+            let event = json!({"method":"Runtime.bindingCalled","params":{
+                "executionContextId":context,"name":binding,"payload":payload
+            }});
+            route.observe(&event);
+            assert_eq!(route.native_default_click && !route.invalidated, accepted);
+            if accepted {
+                route.observe(&event);
+                assert!(route.invalidated);
+            }
+        }
+    }
+
+    #[test]
+    fn route_navigation_witness_requires_a_single_native_anchor_and_fresh_loader() {
+        let expected = "https://example.test/details";
+        for (reason, disposition, destination, eligible) in [
+            ("anchorClick", "currentTab", expected, true),
+            ("scriptInitiated", "currentTab", expected, false),
+            ("anchorClick", "newTab", expected, false),
+            (
+                "anchorClick",
+                "currentTab",
+                "https://example.test/other",
+                false,
+            ),
+        ] {
+            let mut route = RouteNavigation {
+                frame: "main".to_owned(),
+                initial_loader: "original".to_owned(),
+                expected: expected.to_owned(),
+                anchor_requested: false,
+                native_default_click: false,
+                context: 1,
+                binding: "binding".to_owned(),
+                click_reports: 0,
+                network_id: None,
+                committed_loader: None,
+                invalidated: false,
+            };
+            let request = json!({"method":"Page.frameRequestedNavigation","params":{
+                "frameId":"main","reason":reason,"disposition":disposition,"url":destination
+            }});
+            route.observe(&request);
+            route.observe(&json!({"method":"Fetch.requestPaused","params":{
+                "frameId":"main","resourceType":"Document","networkId":"route-request",
+                "request":{"url":expected,"method":"GET"}
+            }}));
+            route.observe(&json!({"method":"Page.frameNavigated","params":{"frame":{
+                "id":"main","loaderId":"replacement","url":expected
+            }}}));
+            assert_eq!(
+                !route.invalidated, eligible,
+                "{reason} {disposition} {destination}"
+            );
+            assert_eq!(route.committed_loader.as_deref(), Some("replacement"));
+            route.observe(&request);
+            assert!(
+                route.invalidated,
+                "a second navigation must invalidate the witness"
+            );
+        }
     }
 
     #[test]
@@ -2452,7 +2772,8 @@ mod cdp_probe_tests {
                 "requestId":"document-response", "responseCode":200, "responseHeaders":[]
             }),
         );
-        cdp.filter_commands.insert(7, FilterCommand::Required);
+        cdp.filter_commands
+            .insert(7, FilterCommand::Required("Fetch.getResponseBody"));
         let observation_cutoff = Instant::now();
         cdp.socket.get_mut().deadline = Some(observation_cutoff);
         let cancelled = || Err(failure("cancelled"));

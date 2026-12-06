@@ -30,10 +30,56 @@ pub fn validate(name: &str, arguments: &Value) -> Result<(), &'static str> {
     if !matches_schema(&normalized, schema, schema) {
         return Err("invalid_arguments");
     }
-    if name == "start_task" && !valid_task(&normalized["request"]) {
+    if name == "start_task"
+        && (!valid_task(&normalized["request"])
+            || normalized.get("idempotency_key").is_some()
+                != normalized.get("server_instance_id").is_some())
+    {
         return Err("invalid_arguments");
     }
     Ok(())
+}
+
+pub(crate) fn task_digest(request: &Value) -> String {
+    fn defaults(value: &mut Value, schema: &Value, root: &Value) {
+        if let Some(reference) = schema["$ref"].as_str() {
+            defaults(
+                value,
+                root.pointer(reference.strip_prefix('#').unwrap()).unwrap(),
+                root,
+            );
+            return;
+        }
+        if let Some(fields) = value.as_object_mut() {
+            if let Some(properties) = schema["properties"].as_object() {
+                for (name, property) in properties {
+                    if let Some(default) = property.get("default") {
+                        fields
+                            .entry(name.clone())
+                            .or_insert_with(|| default.clone());
+                    }
+                    if let Some(value) = fields.get_mut(name) {
+                        defaults(value, property, root);
+                    }
+                }
+            }
+        } else if let Some(items) = value.as_array_mut() {
+            for item in items {
+                defaults(item, &schema["items"], root);
+            }
+        }
+    }
+    let definitions = tools();
+    let schema = &definitions[0]["inputSchema"];
+    let mut request = request.clone();
+    defaults(&mut request, &schema["$defs"]["TaskRequest"], schema);
+    if let Some(goal) = request["goal"].as_str() {
+        request["goal"] = Value::String(goal.trim().to_owned());
+    }
+    if let Some(seconds) = request["limits"]["max_seconds"].as_f64() {
+        request["limits"]["max_seconds"] = Value::from(seconds);
+    }
+    crate::sha256_hex(&serde_json::to_vec(&request).expect("validated task JSON"))
 }
 
 fn matches_schema(value: &Value, schema: &Value, root: &Value) -> bool {
@@ -378,6 +424,94 @@ mod tests {
     }
 
     #[test]
+    fn idempotency_requires_a_complete_strict_top_level_pair() {
+        let mut args = request();
+        args["idempotency_key"] = json!("key-1");
+        assert_eq!(validate("start_task", &args), Err("invalid_arguments"));
+        args["server_instance_id"] = json!("server-1");
+        assert_eq!(validate("start_task", &args), Ok(()));
+        for value in [
+            json!(""),
+            json!("space key"),
+            json!("a".repeat(129)),
+            json!(true),
+            Value::Null,
+        ] {
+            args["idempotency_key"] = value;
+            assert_eq!(validate("start_task", &args), Err("invalid_arguments"));
+        }
+        let mut args = request();
+        args["server_instance_id"] = json!("server-1");
+        assert_eq!(validate("start_task", &args), Err("invalid_arguments"));
+    }
+
+    #[test]
+    fn canonical_task_digest_normalizes_goal_member_order_and_schema_defaults() {
+        let original = request()["request"].clone();
+        let mut explicit = original.clone();
+        explicit["goal"] = json!("  Read the page  ");
+        explicit["mode"] = json!("isolated");
+        explicit["visual"] = json!(false);
+        explicit["privacy"]["send_images"] = json!(false);
+        explicit["limits"] = json!({"max_seconds":120,"max_steps":12,"max_provider_calls":12,
+            "max_input_bytes":262144,"max_output_bytes":262144,"max_stored_bytes":10485760});
+        assert_eq!(task_digest(&original), task_digest(&explicit));
+        let reordered: Value = serde_json::from_str(r#"{"privacy":{},"limits":{},"checks":[],"values":{},"start_url":"https://example.test/","goal":"Read the page"}"#).unwrap();
+        assert_eq!(task_digest(&original), task_digest(&reordered));
+        explicit["values"]["query"] = json!("changed");
+        assert_ne!(task_digest(&original), task_digest(&explicit));
+    }
+
+    #[test]
+    fn structured_recovery_schema_has_only_fixed_protocol_fields() {
+        for tool in tools()
+            .into_iter()
+            .filter(|tool| tool["outputSchema"]["$defs"]["TaskResult"].is_object())
+        {
+            let root = &tool["outputSchema"];
+            let schema = &root["$defs"]["TaskResult"]["properties"]["recovery"];
+            let recovery = json!({"version":1,"run_id":"run-test","action_ordinal":1,
+                "dispatch":"may_have_been_dispatched","reconciliation":"unresolved",
+                "continuation_available":false,"next_action":"inspect_result"});
+            assert!(matches_schema(&recovery, schema, root));
+            assert!(matches_schema(&Value::Null, schema, root));
+            assert!(matches_schema(&json!("legacy recovery text"), schema, root));
+            let mut invalid = recovery;
+            invalid["target"] = json!("page-derived text");
+            assert!(!matches_schema(&invalid, schema, root));
+        }
+    }
+
+    #[test]
+    fn verification_is_optional_output_evidence_and_cannot_be_supplied_to_start() {
+        for tool in tools()
+            .into_iter()
+            .filter(|tool| tool["outputSchema"]["$defs"]["TaskResult"].is_object())
+        {
+            let root = &tool["outputSchema"];
+            let schema = &root["$defs"]["TaskResult"];
+            let mut legacy = json!({"run_id":"run-test","terminal":"queued","usage":{
+                "calls":0,"steps":0,"input_bytes":0,"output_bytes":0,"stored_bytes":0
+            },"timings":{},"artifact_ids":[]});
+            assert!(matches_schema(&legacy, schema, root), "{}", tool["name"]);
+            for page_checks in ["not_run", "verified", "not_established"] {
+                legacy["verification"] =
+                    json!({"page_checks":page_checks,"external_effect":"unknown"});
+                assert!(matches_schema(&legacy, schema, root));
+            }
+            legacy["verification"]["external_effect"] = json!("verified");
+            assert!(!matches_schema(&legacy, schema, root));
+        }
+        let mut supplied = request();
+        supplied["verification"] = json!({"page_checks":"verified","external_effect":"unknown"});
+        assert_eq!(validate("start_task", &supplied), Err("invalid_arguments"));
+        supplied.as_object_mut().unwrap().remove("verification");
+        supplied["request"]["verification"] =
+            json!({"page_checks":"verified","external_effect":"unknown"});
+        assert_eq!(validate("start_task", &supplied), Err("invalid_arguments"));
+    }
+
+    #[test]
     fn extraction_is_optional_and_supports_each_bounded_mode() {
         assert_eq!(validate("start_task", &request()), Ok(()));
         for mode in ["main", "text", "links", "tables"] {
@@ -503,6 +637,41 @@ mod tests {
         let mut missing = capability;
         missing.as_object_mut().unwrap().remove("version");
         assert!(!matches_schema(&missing, schema, root));
+    }
+
+    #[test]
+    fn action_confirmation_capability_is_optional_and_reports_the_peer_channel() {
+        let definition = tools()
+            .into_iter()
+            .find(|tool| tool["name"] == "capabilities")
+            .unwrap();
+        let root = &definition["outputSchema"];
+        let schema = &root["properties"]["action_confirmation"];
+        for (form, channel) in [(false, Value::Null), (true, json!("standard_mcp_form"))] {
+            assert!(matches_schema(
+                &json!({"modes":["isolated"],"scope":"single_action","peer_form_supported":form,"human_grant_channel":channel}),
+                schema,
+                root
+            ));
+        }
+        assert!(
+            !root["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("action_confirmation"))
+        );
+        for name in ["start_task", "get_task", "cancel_task", "present_admission"] {
+            let definition = tools()
+                .into_iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap();
+            let root = &definition["outputSchema"];
+            let schema = &root["$defs"]["TaskResult"]["properties"]["effect_guarantee"];
+            for guarantee in ["none", "unknown"] {
+                assert!(matches_schema(&json!(guarantee), schema, root), "{name}");
+            }
+            assert!(!matches_schema(&json!("verified"), schema, root), "{name}");
+        }
     }
 
     #[test]

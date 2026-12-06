@@ -29,10 +29,25 @@ with `--project PATH` or `--global` when managing its admission mode.
 
 `task_scope` admits ordinary actions within the task's exact initial origin,
 operations, budgets and deadline. Its returned `admission_class` identifies the
-operator-selected policy. It grants no standard-form record. Consequential,
-foreign-origin or unsupported actions stop according to their classification.
-Opaque scripted controls with an unresolved effect require a standard form and
-stop under `task_scope`.
+operator-selected policy. Ordinary startup proceeds without a form.
+Consequential, foreign-origin or unsupported actions stop according to their
+classification.
+
+In the development build, an eligible scripted control with an unresolved
+effect in isolated Chrome pauses the same run for one action confirmation.
+Read `pending_proposal` and call `present_admission` with its exact `run_id`,
+`proposal_id` and `digest`. The client presents a form for that action. The
+human response allows one browser input operation and acknowledges the residual
+risk of its page-defined handler. Its external effect remains `unknown` until
+independently verified. The worker checks the original document and DOM target
+again after the response. A replaced document or element invalidates the step.
+The run keeps its original limits and deadline during the pause.
+
+Each later unresolved action needs its own confirmation. A client without a
+form channel stops with `no_supported_human_grant_channel`. Unresolved controls
+outside this bound isolated path stop with `task_scope_expansion_required`.
+`capabilities.action_confirmation` reports the supported scope and the current
+client's form capability.
 
 When the task-scope admission gate rejects a proposal, the completed run's
 `evidence` includes its operation and a coarse cause, for example
@@ -77,3 +92,11 @@ Use `cancel_task` for the retained run and poll while cleanup is pending.
 An already dispatched effect can have happened before cancellation. Inspect
 `terminal`, `reason`, `recovery` and evidence together. Reconcile unknown outcomes
 before deciding whether another run is appropriate.
+
+For retry-safe startup in the development build, supply the optional top-level
+`idempotency_key` and current `capabilities.server_instance_id` together on
+`start_task`. The same pair and canonical request recover the original run.
+Consumed keys remain reserved for the lifetime of that server instance, even
+after the result expires. Restarting the server changes the instance ID and
+rejects the old pair. See the [MCP lifecycle](mcp-compatibility.md) for capacity,
+conflict and expiry behavior.
