@@ -1478,15 +1478,17 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     control.approve(proposal(&snapshot, &selected)?)?;
                     alive(budget.deadline)?;
+                    let mut settlement_route = None;
                     if !matches!(selected.operation.as_str(), "wait" | "scroll") {
                         let scope = proposal(&snapshot, &selected)?;
+                        let choice = snapshot["choices"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|choice| choice["id"] == selected.target);
                         let query_allowed =
                             matches!(selected.operation.as_str(), "submit" | "enter")
-                                && snapshot["choices"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .find(|choice| choice["id"] == selected.target)
+                                && choice
                                     .and_then(|choice| choice["effect"]["destination"][1].as_str())
                                     .is_some_and(|method| method.eq_ignore_ascii_case("get"));
                         approved_destination = (
@@ -1497,14 +1499,30 @@ pub(crate) fn execute_with_existing_tab(
                             )?,
                             query_allowed,
                         );
+                        let destination = approved_destination.0.as_str();
+                        if mode == "isolated"
+                            && can_verify_large_destination
+                            && selected.operation == "click"
+                            && scope["classification"] == "ordinary"
+                            && approved_destination.0 != previous_url
+                            && choice.is_some_and(|choice| {
+                                choice["tag"] == "A" && choice["effect"]["href"] == destination
+                            })
+                            && requested
+                                .iter()
+                                .all(|check| check["expected"] == destination)
+                        {
+                            settlement_route = Some(destination);
+                        }
                     }
                     budget.steps += 1;
                     progress.start_browser_step(&selected)?;
                     unobserved_input = !matches!(selected.operation.as_str(), "wait" | "scroll");
-                    if let Err(error) = page.act_guarded(
+                    if let Err(error) = page.act_guarded_for_route(
                         &selected.operation,
                         &selected.target,
                         selected.value.as_deref(),
+                        settlement_route,
                         &|| alive(budget.deadline),
                     ) {
                         if matches!(selected.operation.as_str(), "scroll" | "wait") {
@@ -3016,6 +3034,12 @@ mod tests {
                     Some("/") => ("200 OK", "", "<a href=/products/>Products</a>"),
                     Some("/redirect") => ("200 OK", "", "<a href=/redirect-me>Products</a>"),
                     Some("/redirect-me") => ("302 Found", "Location: /products/\r\n", ""),
+                    Some("/slow") => ("200 OK", "", "<a href=/slow-products/>Products</a>"),
+                    Some("/slow-products/") => {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(3500));
+                        ("200 OK", "", "<p id=status>Opened</p>")
+                    }
                     Some("/products/") => {
                         requests.fetch_add(1, Ordering::SeqCst);
                         ("200 OK", "", page.as_str())
@@ -3031,7 +3055,9 @@ mod tests {
         });
 
         let destination = format!("{origin}/products/");
+        let slow_destination = format!("{origin}/slow-products/");
         let exact_route = json!({"kind":"route","expected":destination});
+        let exact_slow_route = json!({"kind":"route","expected":slow_destination});
         for (start_path, checks, privacy, expected) in [
             ("/", json!([exact_route]), json!({}), "verified"),
             (
@@ -3058,6 +3084,13 @@ mod tests {
                 json!({}),
                 "outcome_unknown",
             ),
+            ("/slow", json!([exact_slow_route]), json!({}), "verified"),
+            (
+                "/slow",
+                json!([exact_slow_route, { "kind":"text", "target":"#status", "expected":"Opened" }]),
+                json!({}),
+                "outcome_unknown",
+            ),
         ] {
             let control = Admitted {
                 allow_actions: true,
@@ -3081,7 +3114,16 @@ mod tests {
             assert_eq!(destination_requests.load(Ordering::SeqCst), before + 1);
             assert_eq!(result.artifacts.len(), usize::from(expected == "verified"));
             if expected == "verified" {
-                assert_eq!(result.last_url.as_deref(), Some(destination.as_str()));
+                let expected_url = if start_path == "/slow" {
+                    &slow_destination
+                } else {
+                    &destination
+                };
+                assert_eq!(result.last_url.as_deref(), Some(expected_url.as_str()));
+            } else if start_path == "/slow" {
+                assert!(result.evidence.iter().any(|entry| {
+                    entry == "browser:stage=action_settlement code=network_settlement_timeout"
+                }));
             }
             if start_path == "/redirect" {
                 assert!(result.evidence.iter().any(|entry| {

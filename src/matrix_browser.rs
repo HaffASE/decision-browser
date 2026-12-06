@@ -1,6 +1,7 @@
 use super::{
-    BrowserResult, COMMAND_TIMEOUT, Cdp, CdpProbeTimeout, CdpProtocolError, OwnedChrome,
-    OwnedChromeCleanupFailure, combine_owned_cleanup, failure, number_field, string_field,
+    BrowserResult, COMMAND_TIMEOUT, Cdp, CdpProbeTimeout, CdpProtocolError,
+    NetworkSettlementTimeout, OwnedChrome, OwnedChromeCleanupFailure, combine_owned_cleanup,
+    failure, number_field, string_field,
 };
 use serde_json::{Value, json};
 use std::error::Error;
@@ -82,6 +83,8 @@ fn at_browser_stage(
     }
     let code = if cause.downcast_ref::<CdpProbeTimeout>().is_some() {
         "cdp_command_timeout"
+    } else if cause.is::<NetworkSettlementTimeout>() {
+        "network_settlement_timeout"
     } else if cause.downcast_ref::<CdpProtocolError>().is_some() {
         "cdp_protocol_error"
     } else if cause.downcast_ref::<tungstenite::Error>().is_some() {
@@ -95,7 +98,6 @@ fn at_browser_stage(
             "Chrome did not publish its CDP endpoint within 10 seconds" => "endpoint_timeout",
             "CDP WebSocket handshake timed out" => "handshake_timeout",
             "network guard command failed" => "network_guard_failed",
-            "network settlement deadline exceeded" => "network_settlement_timeout",
             "navigation escaped matrix origin" | "public navigation escaped Products scope" => {
                 "origin_changed"
             }
@@ -1146,7 +1148,7 @@ impl MatrixPage {
     pub fn snapshot(&mut self) -> BrowserResult<Value> {
         let stage = self.observation_stage();
         (|| {
-            self.settle_network(None)?;
+            self.settle_network(None, None)?;
             let started = Instant::now();
             let result = self.observe();
             self.timings.observe += started.elapsed();
@@ -1173,10 +1175,11 @@ impl MatrixPage {
     fn settle_network(
         &mut self,
         guard: Option<&dyn Fn() -> BrowserResult<()>>,
+        expected_route: Option<&str>,
     ) -> BrowserResult<()> {
         let started = Instant::now();
         let result = match guard {
-            Some(guard) => self.cdp.settle_network_guarded(guard),
+            Some(guard) => self.cdp.settle_network_for_route(expected_route, guard),
             None => self.cdp.settle_network(),
         };
         self.timings.settle += started.elapsed();
@@ -1336,6 +1339,17 @@ impl MatrixPage {
         value: Option<&str>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        self.act_guarded_for_route(operation, target, value, None, guard)
+    }
+
+    pub(crate) fn act_guarded_for_route(
+        &mut self,
+        operation: &str,
+        target: &str,
+        value: Option<&str>,
+        expected_route: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         self.input_started = false;
         let started = Instant::now();
         let result = (|| -> BrowserResult<_> {
@@ -1364,7 +1378,9 @@ impl MatrixPage {
         }
         (|| {
             guard()?;
-            self.settle_network(Some(guard))?;
+            let expected_route =
+                expected_route.filter(|route| operation == "click" && *route != self.observed_url);
+            self.settle_network(Some(guard), expected_route)?;
             guard()
         })()
         .map_err(|error| at_browser_stage("action_settlement", "network_settlement_failed", error))
@@ -1632,7 +1648,7 @@ impl MatrixPage {
     /// Evaluate the entire public check list in one synchronous document observation.
     pub fn read_public_checks(&mut self, checks: &[Value]) -> BrowserResult<bool> {
         let stage = self.observation_stage();
-        self.settle_network(None)
+        self.settle_network(None, None)
             .map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
         let started = Instant::now();
         let result = self.verify_public_checks(checks);

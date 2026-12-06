@@ -310,7 +310,12 @@ the server's error message and data.
 Browser failures can add `browser:stage=<stage> code=<code>` entries to the
 terminal result's `evidence` array. Use these entries with the task's `reason`
 and the browser input evidence to distinguish where the run stopped. The
-stage and code are fixed values and contain no browser error messages.
+entries contain only fixed stage and code values.
+For an approved same-origin link in a nonvisual isolated task with exact
+route-only checks, settlement can wait one more bounded interval for the sole
+pending read-only document request to that address. Both intervals share the
+same single click and task deadline. Verification requires the live document
+at the exact destination.
 
 ## Hosted checks and releases
 

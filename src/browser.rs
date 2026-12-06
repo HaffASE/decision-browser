@@ -60,6 +60,17 @@ impl std::fmt::Display for CdpProbeTimeout {
 impl Error for CdpProbeTimeout {}
 
 #[derive(Debug)]
+struct NetworkSettlementTimeout;
+
+impl std::fmt::Display for NetworkSettlementTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("network settlement deadline exceeded")
+    }
+}
+
+impl Error for NetworkSettlementTimeout {}
+
+#[derive(Debug)]
 struct CdpWriteNotStarted;
 
 impl std::fmt::Display for CdpWriteNotStarted {
@@ -304,6 +315,7 @@ enum FilterCommand {
 
 enum PendingNetwork {
     Loading,
+    ReadOnlyDocument(String),
     FetchHeaders(String),
     BodyBytes(u64),
 }
@@ -313,6 +325,13 @@ impl PendingNetwork {
         match method {
             "Network.loadingFinished" | "Network.loadingFailed" => return true,
             "Network.requestWillBeSent" if params["redirectResponse"].is_object() => {
+                *self = Self::Loading;
+            }
+            "Network.requestWillBeSent"
+                if matches!(self, Self::ReadOnlyDocument(url)
+                    if params["request"]["url"].as_str() != Some(url.as_str())
+                        || !matches!(params["request"]["method"].as_str(), Some("GET" | "HEAD"))) =>
+            {
                 *self = Self::Loading;
             }
             "Network.responseReceived" => {
@@ -635,11 +654,9 @@ impl Cdp {
                 document.invalidated = true;
             }
         }
-        let read_only_allowed = self.extraction.is_none()
-            || matches!(
-                event["params"]["request"]["method"].as_str(),
-                Some("GET" | "HEAD")
-            );
+        let http_method = event["params"]["request"]["method"].as_str();
+        let read_only_allowed =
+            self.extraction.is_none() || matches!(http_method, Some("GET" | "HEAD"));
         let allow = extraction_request_allowed
             && read_only_allowed
             && reqwest::Url::parse(url).ok().is_some_and(|url| {
@@ -651,29 +668,40 @@ impl Cdp {
         if self.filter_commands.len() >= 4096 {
             return Err(failure("network guard queue limit"));
         }
-        let wait_for_completion = event["params"]["resourceType"] == "Document"
-            || !matches!(
-                event["params"]["request"]["method"].as_str(),
-                Some("GET" | "HEAD" | "OPTIONS")
-            );
-        if allow
-            && wait_for_completion
-            && let Some(id) = event["params"]["networkId"].as_str()
-        {
-            self.pending_network
-                .entry(id.to_owned())
-                .or_insert_with(|| {
-                    if !document_response
-                        && matches!(
-                            event["params"]["resourceType"].as_str(),
-                            Some("Fetch" | "XHR")
-                        )
-                    {
-                        PendingNetwork::FetchHeaders(url.to_owned())
-                    } else {
-                        PendingNetwork::Loading
-                    }
-                });
+        let wait_for_completion =
+            document_request || !matches!(http_method, Some("GET" | "HEAD" | "OPTIONS"));
+        if let Some(id) = event["params"]["networkId"].as_str() {
+            // A second interception for this network ID may be a redirect,
+            // a response, or a request with changed semantics. Only the
+            // original request stage may qualify for supplemental settlement.
+            if let Some(pending @ PendingNetwork::ReadOnlyDocument(_)) =
+                self.pending_network.get_mut(id)
+            {
+                *pending = PendingNetwork::Loading;
+            }
+            if allow && wait_for_completion {
+                self.pending_network
+                    .entry(id.to_owned())
+                    .or_insert_with(|| {
+                        if document_request
+                            && !document_response
+                            && !id.is_empty()
+                            && event["params"].get("redirectedRequestId").is_none()
+                            && matches!(http_method, Some("GET" | "HEAD"))
+                        {
+                            PendingNetwork::ReadOnlyDocument(url.to_owned())
+                        } else if !document_response
+                            && matches!(
+                                event["params"]["resourceType"].as_str(),
+                                Some("Fetch" | "XHR")
+                            )
+                        {
+                            PendingNetwork::FetchHeaders(url.to_owned())
+                        } else {
+                            PendingNetwork::Loading
+                        }
+                    });
+            }
         }
         self.next_id += 1;
         let id = self.next_id;
@@ -725,10 +753,8 @@ impl Cdp {
         let command = if !allow
             && resource_type.is_some_and(|kind| !kind.is_empty() && kind != "Document")
             && !document_response
-            && matches!(
-                event["params"]["request"]["method"].as_str(),
-                Some("GET" | "HEAD")
-            ) {
+            && matches!(http_method, Some("GET" | "HEAD"))
+        {
             FilterCommand::DenyReadOnlySubresource
         } else {
             FilterCommand::Required
@@ -888,6 +914,31 @@ impl Cdp {
         result
     }
 
+    fn settle_network_for_route(
+        &mut self,
+        expected_route: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let result = self.settle_network_guarded(guard);
+        if let (Err(error), Some(expected)) = (&result, expected_route)
+            && error.is::<NetworkSettlementTimeout>()
+            && Instant::now() < self.deadline
+            && self.has_only_pending_route(expected)
+        {
+            return self.settle_network_guarded(guard);
+        }
+        result
+    }
+
+    fn has_only_pending_route(&self, expected: &str) -> bool {
+        self.filter_commands.is_empty()
+            && self.document_responses.is_empty()
+            && self.pending_network.len() == 1
+            && self.pending_network.values().any(
+                |pending| matches!(pending, PendingNetwork::ReadOnlyDocument(url) if url == expected),
+            )
+    }
+
     fn settle_network_with_limits(&mut self, limits: Option<ProbeLimits<'_>>) -> BrowserResult<()> {
         if self.origin_filter.is_none() {
             return Ok(());
@@ -902,7 +953,7 @@ impl Cdp {
                 (limits.guard)()?;
             }
             if Instant::now() >= deadline {
-                return Err(failure("network settlement deadline exceeded"));
+                return Err(NetworkSettlementTimeout.into());
             }
             let message = match self.socket.read() {
                 Ok(message) => message,
@@ -2009,6 +2060,65 @@ mod cdp_probe_tests {
             )?["value"],
             true
         );
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn route_settlement_requires_one_exact_direct_read_only_document() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let cases = [
+            ("GET", "Document", "example.test", false, true),
+            ("HEAD", "Document", "example.test", false, true),
+            ("POST", "Document", "example.test", false, false),
+            ("GET", "Document", "example.test", true, false),
+            ("GET", "Document", "foreign.test", false, false),
+            ("GET", "Image", "example.test", false, false),
+        ];
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for _ in cases {
+                socket.read()?;
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        let expected = "https://example.test/products/";
+        for (method, kind, host, redirected, eligible) in cases {
+            let mut params = json!({
+                "requestId":"paused","networkId":"navigation","resourceType":kind,
+                "request":{"url":format!("https://{host}/products/"),"method":method}
+            });
+            if redirected {
+                params["redirectedRequestId"] = json!("redirect");
+            }
+            cdp.handle_paused_request(&json!({"sessionId":"owned","params":params}), None)?;
+            assert!(
+                !cdp.has_only_pending_route(expected),
+                "waiting for the filter reply"
+            );
+            cdp.process_network_event(&json!({"id":cdp.next_id,"result":{}}), None)?;
+            assert_eq!(
+                cdp.has_only_pending_route(expected),
+                eligible,
+                "{method} {kind} {host} redirect={redirected}"
+            );
+            assert!(!cdp.has_only_pending_route("https://example.test/other/"));
+            if eligible {
+                cdp.pending_network
+                    .insert("write".to_owned(), PendingNetwork::Loading);
+                assert!(!cdp.has_only_pending_route(expected));
+                cdp.pending_network.remove("write");
+                cdp.process_network_event(&json!({"sessionId":"owned","method":"Network.requestWillBeSent","params":{
+                    "requestId":"navigation","request":{"url":expected,"method":method},"redirectResponse":{}
+                }}), None)?;
+                assert!(!cdp.has_only_pending_route(expected));
+            }
+            cdp.pending_network.clear();
+        }
         peer.join().expect("test WebSocket peer panicked")
     }
 
