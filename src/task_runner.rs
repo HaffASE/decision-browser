@@ -579,6 +579,20 @@ fn decision_labels(
     } else {
         None
     };
+    let click_is_only_control = if repeated_wait && repair.is_none() {
+        let mut controls = offered.iter().filter(|action| {
+            !matches!(
+                action.operation.as_str(),
+                "wait" | "scroll" | "done" | "unable"
+            )
+        });
+        controls
+            .next()
+            .is_some_and(|action| action.operation == "click")
+            && controls.next().is_none()
+    } else {
+        false
+    };
     offered
         .iter()
         .map(|action| {
@@ -590,6 +604,9 @@ fn decision_labels(
             }
             if action.operation == "wait" && let Some((operation, field)) = repair {
                 return format!("Wait again — two waits left the page unchanged. Field {field:?} is invalid; an offered {operation} action can change its value.");
+            }
+            if action.operation == "wait" && click_is_only_control {
+                return "Wait again. Two waits left the observed page unchanged. If an offered control can advance the goal, choose it to initiate the next change.".to_owned();
             }
             if action.operation == "fill"
                 && action.value.as_deref().is_some_and(|value| !value.is_empty())
@@ -2059,6 +2076,50 @@ mod tests {
             .collect();
         let paged_labels = decision_labels(&paged, choices, &Default::default(), false, true);
         assert!(paged_labels.iter().any(|s| s == "Wait for a changing page"));
+    }
+
+    #[test]
+    fn unchanged_waits_explain_how_to_activate_the_only_offered_control() {
+        let page = json!({"choices":[{
+            "id":"sections", "operation":"click", "label":"Sections", "tag":"BUTTON",
+            "effect":{}
+        }], "scroll":{"down":true}});
+        let values = json!({});
+        let menu = actions(&page, &values, false).unwrap();
+        let choices = page["choices"].as_array().unwrap();
+        let labels = |offered: &[Action], repeated_wait| {
+            decision_labels(
+                offered,
+                choices,
+                values.as_object().unwrap(),
+                false,
+                repeated_wait,
+            )
+        };
+        let wait = menu.iter().position(|a| a.operation == "wait").unwrap();
+        let base = base_labels(&menu, false);
+        assert_eq!(labels(&menu, false), base);
+
+        let mut expected = base;
+        expected[wait] = "Wait again. Two waits left the observed page unchanged. If an offered control can advance the goal, choose it to initiate the next change.".to_owned();
+        assert_eq!(labels(&menu, true), expected);
+
+        let click = menu.iter().position(|a| a.operation == "click").unwrap();
+        let mut without_click = menu.clone();
+        without_click.remove(click);
+        assert_eq!(
+            labels(&without_click, true),
+            base_labels(&without_click, false)
+        );
+
+        for operation in ["click", "more_controls"] {
+            let mut other_controls = menu.clone();
+            other_controls.push(progress_action(operation, "other", None));
+            assert_eq!(
+                labels(&other_controls, true),
+                base_labels(&other_controls, false)
+            );
+        }
     }
 
     #[test]
