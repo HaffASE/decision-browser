@@ -15,6 +15,7 @@ const VIEWPORT: &str = "({width:innerWidth,height:innerHeight})";
 const STATE_POLL: Duration = Duration::from_millis(10);
 const ORDINARY_SETTLE: Duration = Duration::from_millis(50);
 const COMBOBOX_SETTLE: Duration = Duration::from_millis(200);
+const OWNED_PAGE_ENABLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserDiagnostic {
@@ -639,6 +640,18 @@ fn run_page<T>(
     )
 }
 
+fn enable_owned_page_events(
+    cdp: &mut Cdp,
+    session: &str,
+    guard: &dyn Fn() -> BrowserResult<()>,
+) -> BrowserResult<()> {
+    // The newly attached renderer may still be starting. Wait for this one
+    // acknowledgement under the existing task deadline without resending it.
+    let deadline = cdp.deadline.min(Instant::now() + OWNED_PAGE_ENABLE_TIMEOUT);
+    cdp.call_until("Page.enable", json!({}), Some(session), deadline, guard)?;
+    Ok(())
+}
+
 fn run_page_with_access<T>(
     url: &str,
     timeout: Duration,
@@ -688,7 +701,17 @@ fn run_page_with_access<T>(
                 None,
             )?;
             let session = string_field(&attached, "sessionId")?;
-            cdp.call("Page.enable", json!({}), Some(&session))?;
+            if matches!(access, PageAccess::Interactive) {
+                enable_owned_page_events(&mut cdp, &session, guard).map_err(|error| {
+                    if error.is::<CdpProbeTimeout>() {
+                        diagnosed_error("cdp_ready", "page_enable_timeout", error)
+                    } else {
+                        error
+                    }
+                })?;
+            } else {
+                cdp.call("Page.enable", json!({}), Some(&session))?;
+            }
             cdp.call("Runtime.enable", json!({}), Some(&session))?;
             match access {
                 PageAccess::Extraction => cdp.restrict_extraction(&session, &parsed, guard)?,
@@ -1819,6 +1842,67 @@ mod tests {
                     .iter()
                     .all(|request| request["method"] != "Runtime.evaluate")
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn owned_page_enable_accepts_late_ack_and_honors_cancel_and_deadline() -> BrowserResult<()> {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tungstenite::Message;
+
+        #[derive(Clone, Copy)]
+        enum Exchange {
+            LateAck,
+            Cancel,
+            Deadline,
+        }
+
+        for exchange in [Exchange::LateAck, Exchange::Cancel, Exchange::Deadline] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let trigger = Arc::clone(&cancelled);
+            let peer = thread::spawn(move || -> BrowserResult<()> {
+                let (stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut socket = tungstenite::accept(stream)?;
+                let request: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(request["method"], "Page.enable");
+                assert_eq!(request["sessionId"], "owned");
+                match exchange {
+                    Exchange::LateAck => {
+                        thread::sleep(COMMAND_TIMEOUT + Duration::from_millis(500));
+                        socket.send(Message::Text(
+                            json!({"id":request["id"],"result":{}}).to_string().into(),
+                        ))?;
+                    }
+                    Exchange::Cancel => trigger.store(true, Ordering::Release),
+                    Exchange::Deadline => {}
+                }
+                assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
+                Ok(())
+            });
+            let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(9))?;
+            if matches!(exchange, Exchange::Deadline) {
+                cdp.deadline = Instant::now() + Duration::from_millis(200);
+            }
+            let result = enable_owned_page_events(&mut cdp, "owned", &|| {
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(failure("cancelled"));
+                }
+                Ok(())
+            });
+            drop(cdp);
+            let peer_result = peer.join().expect("test WebSocket peer panicked");
+            match exchange {
+                Exchange::LateAck => result?,
+                Exchange::Cancel => assert_eq!(result.unwrap_err().to_string(), "cancelled"),
+                Exchange::Deadline => assert!(result.unwrap_err().is::<CdpProbeTimeout>()),
+            }
+            peer_result?;
         }
         Ok(())
     }
