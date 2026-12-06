@@ -1,5 +1,5 @@
 use super::{
-    BrowserResult, COMMAND_TIMEOUT, Cdp, CdpProbeTimeout, CdpProtocolError,
+    BrowserResult, COMMAND_TIMEOUT, Cdp, CdpProbeTimeout, CdpProtocolError, InitialNavigation,
     NetworkSettlementTimeout, OwnedChrome, OwnedChromeCleanupFailure, combine_owned_cleanup,
     failure, number_field, string_field,
 };
@@ -16,6 +16,7 @@ const STATE_POLL: Duration = Duration::from_millis(10);
 const ORDINARY_SETTLE: Duration = Duration::from_millis(50);
 const COMBOBOX_SETTLE: Duration = Duration::from_millis(200);
 const OWNED_PAGE_ENABLE_TIMEOUT: Duration = Duration::from_secs(10);
+const SOCKET_NOT_CONNECTED: &str = "net::ERR_SOCKET_NOT_CONNECTED";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserDiagnostic {
@@ -117,7 +118,7 @@ fn at_browser_stage(
 
 fn initial_navigation_error(error: &Value) -> Box<dyn Error + Send + Sync> {
     let code = match error.as_str() {
-        Some("net::ERR_SOCKET_NOT_CONNECTED") => "socket_not_connected",
+        Some(SOCKET_NOT_CONNECTED) => "socket_not_connected",
         Some("net::ERR_CONNECTION_REFUSED") => "connection_refused",
         Some("net::ERR_CONNECTION_RESET") => "connection_reset",
         Some("net::ERR_TIMED_OUT") => "network_timeout",
@@ -764,24 +765,44 @@ impl MatrixPage {
     ) -> BrowserResult<()> {
         guard()?;
         let extracting = matches!(access, PageAccess::Extraction);
+        if owned && !extracting && self.task_scope {
+            self.cdp.initial_navigation = Some(InitialNavigation::BeforeDocumentHeaders);
+        }
         let navigation = if owned || extracting {
             let deadline = if extracting {
                 self.cdp.deadline
             } else {
                 self.cdp.deadline.min(Instant::now() + COMMAND_TIMEOUT)
             };
-            self.cdp.call_until(
-                "Page.navigate",
-                json!({"url":url}),
-                Some(&self.session),
-                deadline,
-                guard,
-            )
+            let navigate = |cdp: &mut Cdp| {
+                cdp.call_until(
+                    "Page.navigate",
+                    json!({"url":url}),
+                    Some(&self.session),
+                    deadline,
+                    guard,
+                )
+            };
+            navigate(&mut self.cdp).and_then(|first| {
+                // Retry a failed initial HTTPS load only before any document
+                // response or pending network effect. The guard stays attached.
+                if self.origin.starts_with("https://")
+                    && first["errorText"] == SOCKET_NOT_CONNECTED
+                    && first["isDownload"] != true
+                    && self.cdp.can_repeat_initial_navigation()
+                    && Instant::now() < deadline
+                {
+                    return navigate(&mut self.cdp);
+                }
+                Ok(first)
+            })
         } else {
             self.cdp
                 .call("Page.navigate", json!({"url":url}), Some(&self.session))
-        }
-        .map_err(|error| at_browser_stage("initial_navigation", "navigation_failed", error))?;
+        };
+        self.cdp.initial_navigation = None;
+        let navigation = navigation
+            .map_err(|error| at_browser_stage("initial_navigation", "navigation_failed", error))?;
         if let Some(error) = navigation.get("errorText") {
             return Err(if extracting {
                 failure("document_changed")
@@ -1842,6 +1863,142 @@ mod tests {
                     .iter()
                     .all(|request| request["method"] != "Runtime.evaluate")
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn owned_initial_navigation_retries_only_a_socket_failure_before_headers() -> BrowserResult<()>
+    {
+        use std::net::TcpListener;
+        use tungstenite::Message;
+
+        const URL: &str = "https://example.test/";
+        for (error_text, redirect, network_done, second_result, expected_code) in [
+            (SOCKET_NOT_CONNECTED, false, true, Some(json!({})), None),
+            (
+                SOCKET_NOT_CONNECTED,
+                false,
+                true,
+                Some(json!({"errorText":SOCKET_NOT_CONNECTED})),
+                Some("socket_not_connected"),
+            ),
+            (
+                SOCKET_NOT_CONNECTED,
+                true,
+                true,
+                None,
+                Some("socket_not_connected"),
+            ),
+            (
+                SOCKET_NOT_CONNECTED,
+                false,
+                false,
+                None,
+                Some("socket_not_connected"),
+            ),
+            ("net::ERR_ABORTED", false, true, None, Some("aborted")),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+            let peer = thread::spawn(move || -> BrowserResult<()> {
+                let (stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut socket = tungstenite::accept(stream)?;
+                let receive =
+                    |socket: &mut tungstenite::WebSocket<_>, method| -> BrowserResult<Value> {
+                        let request: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                        assert_eq!(request["method"], method);
+                        Ok(request)
+                    };
+                let send = |socket: &mut tungstenite::WebSocket<_>, value: Value| {
+                    socket.send(Message::Text(value.to_string().into()))
+                };
+                let first = receive(&mut socket, "Page.navigate")?;
+                assert_eq!(first["params"]["url"], URL);
+                let mut paused = json!({
+                    "method":"Fetch.requestPaused", "sessionId":"owned",
+                    "params":{
+                        "requestId":"doc", "networkId":"navigation", "resourceType":"Document",
+                        "request":{"url":URL,"method":"GET"}
+                    }
+                });
+                send(&mut socket, paused.clone())?;
+                let command = receive(&mut socket, "Fetch.continueRequest")?;
+                assert_eq!(command["params"]["interceptResponse"], true);
+                send(&mut socket, json!({"id":command["id"],"result":{}}))?;
+                let response_method = if redirect {
+                    paused["params"]["responseStatusCode"] = json!(302);
+                    "Fetch.continueResponse"
+                } else {
+                    paused["params"]["responseErrorReason"] = json!("Failed");
+                    "Fetch.continueRequest"
+                };
+                send(&mut socket, paused)?;
+                let command = receive(&mut socket, response_method)?;
+                send(&mut socket, json!({"id":command["id"],"result":{}}))?;
+                if network_done {
+                    send(
+                        &mut socket,
+                        json!({
+                            "method":"Network.loadingFailed", "sessionId":"owned",
+                            "params":{"requestId":"navigation","type":"Document","errorText":error_text}
+                        }),
+                    )?;
+                }
+                send(
+                    &mut socket,
+                    json!({"id":first["id"],"result":{"errorText":error_text}}),
+                )?;
+                if let Some(result) = second_result {
+                    let second = receive(&mut socket, "Page.navigate")?;
+                    assert_eq!(second["sessionId"], first["sessionId"]);
+                    assert_eq!(second["params"], first["params"]);
+                    let succeeded = result.get("errorText").is_none();
+                    send(&mut socket, json!({"id":second["id"],"result":result}))?;
+                    if succeeded {
+                        let observation = receive(&mut socket, "Runtime.evaluate")?;
+                        send(
+                            &mut socket,
+                            json!({
+                                "id":observation["id"],"result":{"result":{"value":true}}
+                            }),
+                        )?;
+                    }
+                }
+                assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
+                Ok(())
+            });
+            let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(4))?;
+            cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+            let mut page = MatrixPage {
+                cdp,
+                session: "owned".to_owned(),
+                origin: "https://example.test".to_owned(),
+                world: None,
+                world_loader: None,
+                observed_url: String::new(),
+                observed_choices: Vec::new(),
+                task_scope: true,
+                background_focus_emulation_unavailable: false,
+                timings: MatrixPhaseTimings::default(),
+                input_started: false,
+                extraction_capture: None,
+            };
+            let result = page.navigate_initial(URL, PageAccess::Interactive, &|| Ok(()), true);
+            drop(page);
+            let peer_result = peer.join().expect("test browser peer panicked");
+            match expected_code {
+                Some(code) => assert_eq!(
+                    browser_diagnostics(result.unwrap_err().as_ref()),
+                    [BrowserDiagnostic {
+                        stage: "initial_navigation",
+                        code
+                    }],
+                ),
+                None => result?,
+            }
+            peer_result?;
         }
         Ok(())
     }

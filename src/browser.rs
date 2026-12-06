@@ -305,12 +305,20 @@ struct Cdp {
     filter_commands: std::collections::HashMap<u64, FilterCommand>,
     document_responses: std::collections::HashMap<u64, Value>,
     pending_network: std::collections::HashMap<String, PendingNetwork>,
+    initial_navigation: Option<InitialNavigation>,
     extraction: Option<ExtractionDocument>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InitialNavigation {
+    BeforeDocumentHeaders,
+    AfterDocumentHeaders,
 }
 
 enum FilterCommand {
     Required,
     DenyReadOnlySubresource,
+    ResumeAbortedInitialDocument,
 }
 
 enum PendingNetwork {
@@ -458,6 +466,7 @@ impl Cdp {
             filter_commands: std::collections::HashMap::new(),
             document_responses: std::collections::HashMap::new(),
             pending_network: std::collections::HashMap::new(),
+            initial_navigation: None,
             extraction: None,
         })
     }
@@ -633,8 +642,16 @@ impl Cdp {
             .ok_or_else(|| failure("paused request URL missing"))?;
         let resource_type = event["params"]["resourceType"].as_str();
         let document_request = resource_type == Some("Document");
-        let document_response = event["params"].get("responseStatusCode").is_some()
-            || event["params"].get("responseErrorReason").is_some();
+        let response_status = event["params"].get("responseStatusCode");
+        let response_headers = event["params"].get("responseHeaders");
+        let response_error = event["params"].get("responseErrorReason");
+        if document_request
+            && (response_status.is_some() || response_headers.is_some())
+            && self.initial_navigation.is_some()
+        {
+            self.initial_navigation = Some(InitialNavigation::AfterDocumentHeaders);
+        }
+        let document_response = response_status.is_some() || response_error.is_some();
         let mut extraction_request_allowed = true;
         if let Some(document) = self.extraction.as_mut()
             && document_request
@@ -670,7 +687,19 @@ impl Cdp {
         }
         let wait_for_completion =
             document_request || !matches!(http_method, Some("GET" | "HEAD" | "OPTIONS"));
-        if let Some(id) = event["params"]["networkId"].as_str() {
+        let network_id = event["params"]["networkId"].as_str();
+        let aborted_initial_document = self.initial_navigation
+            == Some(InitialNavigation::BeforeDocumentHeaders)
+            && allow
+            && document_request
+            && http_method == Some("GET")
+            && response_status.is_none()
+            && response_headers.is_none()
+            && response_error.and_then(Value::as_str) == Some("Aborted")
+            && network_id.and_then(|id| self.pending_network.get(id)).is_some_and(
+                |pending| matches!(pending, PendingNetwork::ReadOnlyDocument(initial) if initial == url),
+            );
+        if let Some(id) = network_id {
             // A second interception for this network ID may be a redirect,
             // a response, or a request with changed semantics. Only the
             // original request stage may qualify for supplemental settlement.
@@ -705,7 +734,7 @@ impl Cdp {
         }
         self.next_id += 1;
         let id = self.next_id;
-        let response_code = event["params"]["responseStatusCode"].as_u64();
+        let response_code = response_status.and_then(Value::as_u64);
         let (method, params) = if allow
             && response_code.is_some_and(|code| (300..400).contains(&code) || code == 204)
         {
@@ -731,10 +760,12 @@ impl Cdp {
             // phrase from the status code when reconstructing the response.
             self.document_responses.insert(id,json!({"requestId":request_id,"responseCode":event["params"]["responseStatusCode"],"responseHeaders":headers}));
             ("Fetch.getResponseBody", json!({"requestId":request_id}))
+        } else if allow && document_response {
+            ("Fetch.continueRequest", json!({"requestId":request_id}))
         } else if allow {
             (
                 "Fetch.continueRequest",
-                json!({"requestId":request_id,"interceptResponse":event["params"]["resourceType"]=="Document"}),
+                json!({"requestId":request_id,"interceptResponse":document_request}),
             )
         } else {
             (
@@ -750,7 +781,9 @@ impl Cdp {
             ),
             limits,
         )?;
-        let command = if !allow
+        let command = if aborted_initial_document {
+            FilterCommand::ResumeAbortedInitialDocument
+        } else if !allow
             && resource_type.is_some_and(|kind| !kind.is_empty() && kind != "Document")
             && !document_response
             && matches!(http_method, Some("GET" | "HEAD"))
@@ -874,11 +907,14 @@ impl Cdp {
             .as_u64()
             .and_then(|id| self.filter_commands.remove(&id))
         {
-            // Chrome can discard a read-only subresource before the denial
-            // arrives. This exact reply means its interception job is gone.
+            // These requests can lose their interception before Chrome handles
+            // the reply. A missing aborted job leaves navigation pending.
             if let Some(error) = event.get("error")
-                && !(matches!(command, FilterCommand::DenyReadOnlySubresource)
-                    && error["code"] == -32602
+                && !(matches!(
+                    command,
+                    FilterCommand::DenyReadOnlySubresource
+                        | FilterCommand::ResumeAbortedInitialDocument
+                ) && error["code"] == -32602
                     && error["message"] == "Invalid InterceptionId.")
             {
                 return Err(failure("network guard command failed"));
@@ -937,6 +973,12 @@ impl Cdp {
             && self.pending_network.values().any(
                 |pending| matches!(pending, PendingNetwork::ReadOnlyDocument(url) if url == expected),
             )
+    }
+
+    fn can_repeat_initial_navigation(&self) -> bool {
+        self.initial_navigation == Some(InitialNavigation::BeforeDocumentHeaders)
+            && self.filter_commands.is_empty()
+            && self.pending_network.is_empty()
     }
 
     fn settle_network_with_limits(&mut self, limits: Option<ProbeLimits<'_>>) -> BrowserResult<()> {
@@ -1884,6 +1926,93 @@ mod cdp_probe_tests {
                     "network guard command failed"
                 );
             }
+            assert!(cdp.filter_commands.is_empty());
+        }
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn aborted_initial_document_leaves_the_replacement_under_the_guard() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let before_headers = Some(InitialNavigation::BeforeDocumentHeaders);
+        let cases = [
+            (before_headers, "GET", "Aborted", "navigation", true),
+            (None, "GET", "Aborted", "navigation", false),
+            (
+                Some(InitialNavigation::AfterDocumentHeaders),
+                "GET",
+                "Aborted",
+                "navigation",
+                false,
+            ),
+            (before_headers, "POST", "Aborted", "navigation", false),
+            (before_headers, "GET", "Failed", "navigation", false),
+            (before_headers, "GET", "Aborted", "other", false),
+        ];
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for (_, _, _, _, accepted) in cases {
+                let first: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(first["method"], "Fetch.continueRequest");
+                assert_eq!(first["params"]["interceptResponse"], true);
+                let abort: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(abort["method"], "Fetch.continueRequest");
+                assert_eq!(abort["params"], json!({"requestId":"first"}));
+                if accepted {
+                    let replacement: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                    assert_eq!(replacement["method"], "Fetch.continueRequest");
+                    assert_eq!(
+                        replacement["params"],
+                        json!({
+                            "requestId":"replacement", "interceptResponse":true
+                        })
+                    );
+                }
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(4))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        for (phase, method, error, abort_network_id, accepted) in cases {
+            cdp.initial_navigation = phase;
+            let first = json!({
+                "method":"Fetch.requestPaused", "sessionId":"owned",
+                "params":{
+                    "requestId":"first", "networkId":"navigation", "resourceType":"Document",
+                    "request":{"url":"https://example.test/","method":method}
+                }
+            });
+            cdp.process_network_event(&first, None)?;
+            cdp.process_network_event(&json!({"id":cdp.next_id,"result":{}}), None)?;
+            let mut abort = first.clone();
+            abort["params"]["networkId"] = json!(abort_network_id);
+            abort["params"]["responseErrorReason"] = json!(error);
+            cdp.process_network_event(&abort, None)?;
+            let result = cdp.process_network_event(
+                &json!({"id":cdp.next_id,"error":{"code":-32602,"message":"Invalid InterceptionId."}}),
+                None,
+            );
+            if accepted {
+                assert!(result?);
+                assert!(cdp.pending_network.contains_key("navigation"));
+                let mut replacement = first;
+                replacement["params"]["requestId"] = json!("replacement");
+                cdp.process_network_event(&replacement, None)?;
+                assert!(matches!(
+                    cdp.filter_commands.get(&cdp.next_id),
+                    Some(FilterCommand::Required)
+                ));
+                cdp.process_network_event(&json!({"id":cdp.next_id,"result":{}}), None)?;
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "network guard command failed"
+                );
+            }
+            cdp.pending_network.clear();
             assert!(cdp.filter_commands.is_empty());
         }
         peer.join().expect("test WebSocket peer panicked")
