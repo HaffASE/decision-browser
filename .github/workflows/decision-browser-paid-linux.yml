@@ -1,123 +1,126 @@
-name: Decision Browser paid Linux T15 and T18
-
+---
+name: Decision Browser paid macOS T15 and T18 follow-up
 'on':
   push:
     branches:
-      - codex/t15-t18-linux-8ff5f14-20261207
-
+    - codex/t15-t18-linux-8ff5f14-20261207
 permissions:
   contents: read
-
 concurrency:
-  group: decision-browser-paid-t15-t18-linux-${{ github.ref }}
+  group: decision-browser-paid-t15-t18-macos-${{ github.ref }}
   cancel-in-progress: false
-
 jobs:
-  paid-linux-amd64:
-    runs-on: ubuntu-22.04
+  paid-macos-arm64:
+    runs-on: macos-15
     timeout-minutes: 150
     environment: decision-browser-paid-t15-t18
     steps:
-      - name: Require the first workflow attempt and prepare a short private workspace
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$GITHUB_RUN_ATTEMPT" = 1
-          umask 077
-          paid_parent=$(mktemp -d /tmp/dbp15.XXXXXX)
-          chmod 700 "$paid_parent"
-          printf 'PAID_ROOT=%s/r\n' "$paid_parent" >> "$GITHUB_ENV"
-          shopt -s nullglob
-          candidates=("$RUNNER_TOOL_CACHE"/Python/3.12.*/x64/bin/python3)
-          test "${#candidates[@]}" -gt 0
-          paid_python=$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)
-          "$paid_python" -c 'import sys; assert sys.version_info[:2] == (3, 12)'
-          printf 'PAID_PYTHON=%s\n' "$paid_python" >> "$GITHUB_ENV"
-
-      - name: Check out the exact temporary acceptance branch
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-
-      - name: Verify the native host and frozen archives without paid requests
-        shell: bash
-        run: |
-          set -euo pipefail
-          (cd paid && sha256sum --check SHA256SUMS)
-          "$PAID_PYTHON" -B paid/run.py prepare
-
-      - name: Require all three route secrets without displaying their values
-        shell: bash
-        env:
-          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-        run: |
-          set -euo pipefail
-          "$PAID_PYTHON" -B - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          names = ('TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY')
-          missing = [name for name in names if not os.environ.get(name)]
-          receipt = {'status': 'ready' if not missing else 'missing_route_secret', 'required_names': names, 'missing_names': missing}
-          (Path(os.environ['PAID_ROOT']) / 'results/secret-readiness.json').write_text(json.dumps(receipt, indent=2) + '\n')
-          if missing:
-              raise SystemExit('Missing required route secret names: ' + ', '.join(missing))
-          PY
-
-      - name: Record the Jev T15 first pass once, at most 312 provider calls
-        shell: bash
-        env:
-          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-        run: |
-          set -euo pipefail
-          "$PAID_PYTHON" -B paid/run.py route --provider jev
-
-      - name: Record the Luna T15 first pass once, at most 312 provider calls
-        shell: bash
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          set -euo pipefail
-          "$PAID_PYTHON" -B paid/run.py route --provider luna
-
-      - name: Record the Gemini T15 first pass once, at most 312 provider calls
-        shell: bash
-        env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-        run: |
-          set -euo pipefail
-          "$PAID_PYTHON" -B paid/run.py route --provider gemini
-
-      - name: Record three extra Luna Products attempts within its 348-call cap
-        shell: bash
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          set -euo pipefail
-          "$PAID_PYTHON" -B paid/run.py t18
-
-      - name: Validate complete first outcomes and report the semantic qualification result
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$PAID_PYTHON" -B paid/run.py final
-
-      - name: Collect only sanitized top-level results and receipts
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          if test -n "${PAID_ROOT:-}"; then
-            "${PAID_PYTHON:-python3}" -B paid/run.py collect
-          fi
-
-      - name: Upload the sanitized Linux first-outcome evidence
-        if: always() && env.PAID_ROOT != ''
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: decision-browser-t15-t18-linux-amd64-8ff5f14-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.PAID_ROOT }}/upload/
-          if-no-files-found: error
-          retention-days: 7
+    - name: Require the first macOS attempt and select preinstalled native Python
+        3.12
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$GITHUB_RUN_ATTEMPT" = 1
+        test "$PUSH_BEFORE" = "$EXPECTED_LINUX_CI_PARENT"
+        umask 077
+        paid_parent=$(mktemp -d /private/tmp/dbp15.XXXXXX)
+        chmod 700 "$paid_parent"
+        printf 'PAID_ROOT=%s/r\n' "$paid_parent" >> "$GITHUB_ENV"
+        shopt -s nullglob
+        candidates=("$RUNNER_TOOL_CACHE"/Python/3.12.*/arm64/bin/python3)
+        test "${#candidates[@]}" -gt 0
+        paid_python=${candidates[0]}
+        "$paid_python" -c 'import platform,sys; assert sys.version_info[:2] == (3, 12); assert platform.machine() == "arm64"'
+        printf 'PAID_PYTHON=%s\n' "$paid_python" >> "$GITHUB_ENV"
+      env:
+        EXPECTED_LINUX_CI_PARENT: 3fd37b5bbcfcdbf81bbb841db68e45dd7a02aa48
+        PUSH_BEFORE: "${{ github.event.before }}"
+    - name: Check out the exact temporary acceptance branch
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      with:
+        persist-credentials: false
+    - name: Verify the native macOS host and frozen archives without paid requests
+      shell: bash
+      run: |
+        set -euo pipefail
+        (cd paid && sha256sum --check SHA256SUMS)
+        "$PAID_PYTHON" -B paid/run.py prepare
+    - name: Require all three route secrets without displaying their values
+      shell: bash
+      env:
+        TYPESAFE_API_KEY: "${{ secrets.TYPESAFE_API_KEY }}"
+        OPENAI_API_KEY: "${{ secrets.OPENAI_API_KEY }}"
+        OPENCODE_API_KEY: "${{ secrets.OPENCODE_API_KEY }}"
+      run: |
+        set -euo pipefail
+        "$PAID_PYTHON" -B - <<'PY'
+        import json
+        import os
+        from pathlib import Path
+        names = ('TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY')
+        missing = [name for name in names if not os.environ.get(name)]
+        receipt = {'status': 'ready' if not missing else 'missing_route_secret', 'required_names': names, 'missing_names': missing}
+        (Path(os.environ['PAID_ROOT']) / 'results/secret-readiness.json').write_text(json.dumps(receipt, indent=2) + '\n')
+        if missing:
+            raise SystemExit('Missing required route secret names: ' + ', '.join(missing))
+        PY
+    - name: Record the Jev T15 first pass once, at most 312 provider calls
+      shell: bash
+      env:
+        TYPESAFE_API_KEY: "${{ secrets.TYPESAFE_API_KEY }}"
+      run: |
+        set -euo pipefail
+        "$PAID_PYTHON" -B paid/run.py route --provider jev
+    - name: Record the Luna T15 first pass once, at most 312 provider calls
+      shell: bash
+      env:
+        OPENAI_API_KEY: "${{ secrets.OPENAI_API_KEY }}"
+      run: |
+        set -euo pipefail
+        "$PAID_PYTHON" -B paid/run.py route --provider luna
+    - name: Record the Gemini T15 first pass once, at most 312 provider calls
+      shell: bash
+      env:
+        OPENCODE_API_KEY: "${{ secrets.OPENCODE_API_KEY }}"
+      run: |
+        set -euo pipefail
+        "$PAID_PYTHON" -B paid/run.py route --provider gemini
+    - name: Record three extra Luna Products attempts within its 348-call cap
+      shell: bash
+      env:
+        OPENAI_API_KEY: "${{ secrets.OPENAI_API_KEY }}"
+      run: |
+        set -euo pipefail
+        "$PAID_PYTHON" -B paid/run.py t18
+    - name: Record ten extra Gemini Products attempts within its macOS 432-call cap
+      shell: bash
+      env:
+        OPENCODE_API_KEY: "${{ secrets.OPENCODE_API_KEY }}"
+      run: |
+        set -euo pipefail
+        "$PAID_PYTHON" -B paid/run.py t18 --provider gemini
+    - name: Validate complete first outcomes and report the semantic qualification
+        result
+      shell: bash
+      run: |
+        set -euo pipefail
+        "$PAID_PYTHON" -B paid/run.py final
+    - name: Collect only sanitized top-level results and receipts
+      if: always()
+      shell: bash
+      run: |
+        set -euo pipefail
+        if test -n "${PAID_ROOT:-}"; then
+          "${PAID_PYTHON:-python3}" -B paid/run.py collect
+        fi
+    - name: Upload the sanitized macOS first-outcome evidence
+      if: always() && env.PAID_ROOT != ''
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: decision-browser-t15-t18-macos-arm64-8ff5f14-${{ github.run_id }}-${{
+          github.run_attempt }}
+        path: "${{ env.PAID_ROOT }}/upload/"
+        if-no-files-found: error
+        retention-days: 7
+    env:
+      PAID_PHASE: macos

@@ -20,16 +20,31 @@ import time
 
 HERE = Path(__file__).resolve().parent
 SOURCE = "8ff5f145524254e7a8f8ab316be0a06889489349"
-PRODUCT_SHA = "d4e596b02e3ff1b27aa9c2b021094699da977772426bf07336a64c55a0b9188f"
-MATRIX_SHA = "7cf6b1fa19b9616280a1e50032e9baea60f1a4c51ac4d851c06773e0431998fd"
+PHASE = os.environ.get("PAID_PHASE", "linux")
+if PHASE not in ("linux", "macos"):
+    raise RuntimeError("unknown native phase")
+PRODUCT_SHA = {"linux": "d4e596b02e3ff1b27aa9c2b021094699da977772426bf07336a64c55a0b9188f",
+               "macos": "669e8736b7a5f5bbbb1ece08975624593f79b38e84136154eef28eaa4a55c19c"}[PHASE]
+MATRIX_SHA = {"linux": "7cf6b1fa19b9616280a1e50032e9baea60f1a4c51ac4d851c06773e0431998fd",
+              "macos": "34479efe45087334d97d017520854add6471030ac55273a9d836f45f71381c8f"}[PHASE]
+TARGET = "x86_64-unknown-linux-gnu" if PHASE == "linux" else "aarch64-apple-darwin"
+PLATFORM = {"linux": ("Linux", "x86_64", "X64", "linux", "x86_64"),
+            "macos": ("Darwin", "arm64", "ARM64", "macos", "aarch64")}[PHASE]
 ARTIFACTS = {
     "product": ("candidate.tar.gz", "921918bac462440a6ae5970277dee9abe57c3217879d82f29fb936b8d2457134",
                 "decision-browser-0.4.0-x86_64-unknown-linux-gnu", "bin/decision-browser", PRODUCT_SHA),
     "matrix": ("product-matrix.tar.gz", "99267145f735ee10d4294e9012181293307a6a5ae0df2f2d4ef649368081f9a2",
                "decision-browser-product-matrix-8ff5f14-x86_64-unknown-linux-gnu", "bin/product_matrix", MATRIX_SHA),
 }
+if PHASE == "macos":
+    ARTIFACTS = {
+        "product": ("candidate-macos.tar.gz", "d3dfaaf6ab7a5edcb8f8a54858388eb1a434840b6df4f6568c8a8a9391cbe03e",
+                    "decision-browser-0.4.0-aarch64-apple-darwin", "bin/decision-browser", PRODUCT_SHA),
+        "matrix": ("product-matrix-macos", MATRIX_SHA, None, None, MATRIX_SHA),
+    }
 KEYS = {"jev": "TYPESAFE_API_KEY", "luna": "OPENAI_API_KEY", "gemini": "OPENCODE_API_KEY"}
-CAPS = {"jev": 312, "luna": 348, "gemini": 312}
+EXTRA_ATTEMPTS = {"luna": 3} if PHASE == "linux" else {"luna": 3, "gemini": 10}
+CAPS = {route: 312 + 12 * EXTRA_ATTEMPTS.get(route, 0) for route in KEYS}
 SYNTHETIC = {"hotel", "calendar", "consent", "below_fold", "article", "autocomplete", "delayed_menu"}
 PRODUCTS = "public_google_products"
 
@@ -65,12 +80,23 @@ def corpus():
     return cases
 
 
+def native_binary(payload):
+    if PHASE == "linux":
+        return payload[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H", payload, 18)[0] == 62
+    return payload[:4] == b"\xcf\xfa\xed\xfe" and struct.unpack_from("<I", payload, 4)[0] == 0x0100000C
+
+
 def audit():
     result = {}
     corpus()
     for label, (filename, expected, bundle, executable, binary_sha) in ARTIFACTS.items():
         path = HERE / "inputs" / filename
         require(sha(path) == expected, "frozen archive digest mismatch")
+        if bundle is None:
+            require(native_binary(path.read_bytes()), "native macOS arm64 harness required")
+            require(path.stat().st_mode & 0o111 != 0, "harness executable bit missing")
+            result[label] = {"binary_sha256": binary_sha, "target": TARGET}
+            continue
         with tarfile.open(path, "r:gz") as archive:
             members = archive.getmembers()
             names = [entry.name.rstrip("/") for entry in members]
@@ -89,11 +115,10 @@ def audit():
                 return archive.extractfile(entry).read()
             manifest = json.loads(contents("manifest.json"))
             payload = contents(executable)
-            require(manifest["target"] == "x86_64-unknown-linux-gnu" and manifest["sha256"] == binary_sha,
+            require(manifest["target"] == TARGET and manifest["sha256"] == binary_sha,
                     "manifest target or digest mismatch")
             require(hashlib.sha256(payload).hexdigest() == binary_sha, "executable digest mismatch")
-            require(payload[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H", payload, 18)[0] == 62,
-                    "native ELF64 x86-64 payload required")
+            require(native_binary(payload), "native executable target mismatch")
             require(archive.getmember(bundle + "/" + executable).mode & 0o111 != 0, "executable bit missing")
             if label == "matrix":
                 require(manifest["source_commit"] == SOURCE and manifest["matching_product_sha256"] == PRODUCT_SHA,
@@ -104,22 +129,23 @@ def audit():
                 require(not relative.is_absolute() and ".." not in relative.parts, "unsafe inner checksum")
                 require(hashlib.sha256(contents(leaf)).hexdigest() == checksum, "inner checksum mismatch")
         result[label] = {"archive_sha256": expected, "binary_sha256": binary_sha, "target": manifest["target"]}
-    return {"status": "PASS", "product_source_commit": SOURCE, "archives": result,
+    return {"status": "PASS", "native_phase": PHASE, "product_source_commit": SOURCE, "archives": result,
             "runner_sha256": sha(__file__), "case_inventory_sha256": sha(HERE / "cases.json")}
 
 
 def require_host():
-    require(platform.system() == "Linux" and platform.machine() == "x86_64", "native Linux x86_64 required")
+    require((platform.system(), platform.machine()) == PLATFORM[:2], "selected native host required")
     require(os.geteuid() != 0, "normal runner user required")
-    require(os.environ.get("RUNNER_ARCH") == "X64" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
-            "GitHub-hosted X64 provenance required")
+    require(os.environ.get("RUNNER_ARCH") == PLATFORM[2] and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+            "GitHub-hosted native provenance required")
     require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "paid workflow reruns are prohibited")
 
 
 def root_path():
     require_host()
     root = Path(os.environ["PAID_ROOT"])
-    require(root.is_absolute() and root.parent.parent == Path("/tmp") and root.parent.resolve() == root.parent,
+    parent = Path("/tmp") if PHASE == "linux" else Path("/private/tmp")
+    require(root.is_absolute() and root.parent.parent == parent and root.parent.resolve() == root.parent,
             "short real /tmp workspace required")
     require(root.parent.stat().st_uid == os.geteuid() and root.parent.stat().st_mode & 0o777 == 0o700,
             "private runner workspace required")
@@ -133,22 +159,36 @@ def prepare():
     for directory in ("results", "private", "state", "tmp", "bin"):
         (root / directory).mkdir(mode=0o700)
     proof = audit()
-    release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
-    require(release["ID"].strip('"') == "ubuntu" and release["VERSION_ID"].strip('"') == "22.04", "Ubuntu 22.04 required")
+    if PHASE == "linux":
+        release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
+        require(release["ID"].strip('"') == "ubuntu" and release["VERSION_ID"].strip('"') == "22.04", "Ubuntu 22.04 required")
+        os_version = release["PRETTY_NAME"].strip('"')
+    else:
+        os_version = platform.mac_ver()[0]
+        require(os_version.split(".")[0] == "15", "macOS 15 required")
     require(sys.version_info[:2] == (3, 12), "preinstalled native Python 3.12 required")
-    chrome = shutil.which("google-chrome") or shutil.which("google-chrome-stable")
+    chrome = (shutil.which("google-chrome") or shutil.which("google-chrome-stable")) if PHASE == "linux" else "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     require(chrome and Path(chrome).is_absolute(), "native Chrome not available")
-    socket_path = root / "tmp/t18-luna-products-3/com.google.Chrome.XXXXXX/SingletonSocket"
-    require(len(os.fsencode(socket_path)) <= 90, "Chrome socket path exceeds reserved bound")
+    longest = "t18-luna-products-3" if PHASE == "linux" else "t18-gemini-products-10"
+    socket_path = root / "tmp" / longest / "com.google.Chrome.XXXXXX/SingletonSocket"
+    require(len(os.fsencode(socket_path)) <= (90 if PHASE == "linux" else 100), "Chrome socket path exceeds reserved bound")
     for label, (filename, _, bundle, executable, _) in ARTIFACTS.items():
         destination = root / "bin" / label
         destination.mkdir()
+        if bundle is None:
+            target = destination / "product_matrix"
+            shutil.copyfile(HERE / "inputs" / filename, target)
+            target.chmod(0o700)
+            proof[label + "_path"] = str(target)
+            continue
         with tarfile.open(HERE / "inputs" / filename, "r:gz") as archive:
             archive.extractall(destination, members=[entry for entry in archive.getmembers() if entry.name != "._" + bundle])
         proof[label + "_path"] = str(destination / bundle / executable)
     proof.update({"status": "prepared", "paid_calls_started": False, "chrome_path": chrome,
+        "prepared_at": now(),
         "chrome_version": subprocess.check_output([chrome, "--version"], text=True).strip(),
-        "ubuntu": release["PRETTY_NAME"].strip('"'), "glibc": os.confstr("CS_GNU_LIBC_VERSION"),
+        "os_version": os_version, "native_phase": PHASE,
+        "libc": os.confstr("CS_GNU_LIBC_VERSION") if PHASE == "linux" else "macOS system libc",
         "architecture": platform.machine(), "runner_arch": os.environ["RUNNER_ARCH"],
         "runner_environment": os.environ["RUNNER_ENVIRONMENT"], "effective_uid": os.geteuid(),
         "python_version": platform.python_version(), "python_executable": sys.executable,
@@ -180,7 +220,7 @@ def validate_jsonl(path, route, case_names, exit_code, product, matrix):
             "matrix attempt or synthetic form policy mismatch")
     require(manifest.get("admission_mode") == "task_scope" and manifest.get("browser_mode") == "isolated",
             "matrix admission or browser scope mismatch")
-    require(manifest.get("platform") == "linux" and manifest.get("architecture") == "x86_64", "matrix target mismatch")
+    require(manifest.get("platform") == PLATFORM[3] and manifest.get("architecture") == PLATFORM[4], "matrix target mismatch")
     require([row.get("case") for row in rows] == case_names, "first-attempt case sequence mismatch")
     run_ids, calls, confirmed = [], 0, 0
     outcomes = []
@@ -237,9 +277,11 @@ def validate_jsonl(path, route, case_names, exit_code, product, matrix):
 
 
 def redact(data, secret):
-    needle = secret.encode()
-    require(needle, "route secret is absent")
-    return data.replace(needle, b"[REDACTED_ROUTE_CREDENTIAL]")
+    require(secret, "route secret is absent")
+    variants = {secret.encode(), json.dumps(secret, ensure_ascii=False)[1:-1].encode()}
+    for needle in sorted(variants, key=len, reverse=True):
+        data = data.replace(needle, b"[REDACTED_ROUTE_CREDENTIAL]")
+    return data
 
 
 def execute(route, label, case_names):
@@ -254,9 +296,9 @@ def execute(route, label, case_names):
     product, matrix = Path(prepared["product_path"]), Path(prepared["matrix_path"])
     require(sha(product) == PRODUCT_SHA and sha(matrix) == MATRIX_SHA, "frozen executable changed")
     if label.startswith("t18-"):
-        prior = read(root / "results/t15-luna-validation.json")
-        require(prior["status"] == "recorded_complete", "T18 requires the original Luna T15 counters")
-        receipts = [read(path) for path in (root / "results").glob("t18-luna-products-*-validation.json")]
+        prior = read(root / "results" / ("t15-" + route + "-validation.json"))
+        require(prior["status"] == "recorded_complete", "T18 requires the original route T15 counters")
+        receipts = [read(path) for path in (root / "results").glob("t18-" + route + "-products-*-validation.json")]
         require(prior["provider_calls"] + sum(row["provider_calls"] for row in receipts) + 12 <= CAPS[route],
                 "route call budget would be exceeded")
     started = now()
@@ -319,19 +361,26 @@ def execute(route, label, case_names):
 
 def final():
     root = root_path()
-    labels = ["t15-jev", "t15-luna", "t15-gemini", "t18-luna-products-1", "t18-luna-products-2", "t18-luna-products-3"]
+    labels = ["t15-" + route for route in KEYS]
+    labels += ["t18-" + route + "-products-" + str(attempt)
+               for route, count in EXTRA_ATTEMPTS.items() for attempt in range(1, count + 1)]
     receipts = [read(root / "results" / (label + "-validation.json")) for label in labels]
     require(all(row["status"] == "recorded_complete" for row in receipts), "first outcomes incomplete")
     ids = [run_id for row in receipts for run_id in row["run_ids"]]
-    require(len(ids) == len(set(ids)) == 66, "duplicate paid task identity")
+    expected_attempts = 63 + sum(EXTRA_ATTEMPTS.values())
+    require(len(ids) == len(set(ids)) == expected_attempts, "duplicate paid task identity")
     totals = {route: sum(row["provider_calls"] for row in receipts if row["provider"] == route) for route in KEYS}
     require(all(totals[route] <= CAPS[route] for route in KEYS), "approved route call cap exceeded")
     complete = all(row["semantic_qualification_passed"] for row in receipts)
+    windows = [read(root / "results" / (label + "-charge-window.json")) for label in labels]
+    phase_window = {"start": min((row["start"] for row in windows), key=lambda row: row["epoch_ns"]),
+                    "end": max((row["end"] for row in windows), key=lambda row: row["epoch_ns"])}
     proof = {"status": "PASS" if complete else "INCOMPLETE", "execution_records_complete": True,
-             "scope": "Linux T15 63 first attempts and T18 three additional Luna Products attempts",
-             "platform": "linux", "architecture": "x86_64",
+             "native_phase": PHASE, "phase_charge_attribution_window": phase_window,
+             "scope": "native T15 63 first attempts and separately recorded T18 Products attempts",
+             "platform": PLATFORM[3], "architecture": PLATFORM[4],
              "product_source_commit": SOURCE, "product_sha256": PRODUCT_SHA, "matrix_sha256": MATRIX_SHA,
-             "first_attempts": 66, "provider_calls": totals, "provider_call_caps": CAPS,
+             "first_attempts": expected_attempts, "provider_calls": totals, "provider_call_caps": CAPS,
              "confirmed": sum(row["confirmed"] for row in receipts), "billing_verified": False,
              "human_admission": "synthetic_fixture_only", "native_human_acceptance": False,
              "unconfirmed_cases": [{"series": row["label"], **outcome}
@@ -365,8 +414,10 @@ def main():
         require(args.provider, "route must be selected")
         execute(args.provider, "t15-" + args.provider, [row["name"] for row in corpus()])
     elif args.mode == "t18":
-        for attempt in range(1, 4):
-            execute("luna", "t18-luna-products-" + str(attempt), [PRODUCTS])
+        route = args.provider or "luna"
+        require(route in EXTRA_ATTEMPTS, "T18 route is outside the selected phase")
+        for attempt in range(1, EXTRA_ATTEMPTS[route] + 1):
+            execute(route, "t18-" + route + "-products-" + str(attempt), [PRODUCTS])
     elif args.mode == "final":
         final()
     else:
