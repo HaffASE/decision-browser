@@ -1,4 +1,4 @@
-name: Decision Browser candidate Linux first attempts
+name: Decision Browser candidate macOS first attempts
 
 "on":
   push:
@@ -6,15 +6,16 @@ name: Decision Browser candidate Linux first attempts
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: decision-browser-0f15098-linux-first-attempts
+  group: decision-browser-0f15098-macos-first-attempts
   cancel-in-progress: false
 
 jobs:
-  linux:
-    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'f4188a3447f6d5a00cbc84a89435862e9508db5b' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
-    runs-on: ubuntu-22.04
+  macos:
+    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'c87a3b829726b914415983b754b1699b258d32ac' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
+    runs-on: macos-15
     timeout-minutes: 180
     environment: decision-browser-paid-t15-t18
     defaults:
@@ -30,26 +31,30 @@ jobs:
         uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
         with:
           node-version: '24'
-      - name: Select native Chrome and require Ubuntu amd64
+      - name: Download the independently accepted Linux evidence artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47918831435'
+          artifact-ids: '16103269636'
+          path: ${{ runner.temp }}/linux-evidence-download
+          merge-multiple: true
+      - name: Select native Chrome and require macOS arm64
         run: |
           set -euo pipefail
-          test "$RUNNER_OS" = Linux
-          test "$RUNNER_ARCH" = X64
-          test "$(uname -m)" = x86_64
-          test "$(dpkg --print-architecture)" = amd64
-          . /etc/os-release
-          test "$ID" = ubuntu
-          test "$VERSION_ID" = 22.04
-          chrome=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = arm64
+          chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
           test -x "$chrome"
           printf 'DECISION_BROWSER_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
-          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-0f15098-linux" >> "$GITHUB_ENV"
-      - name: Validate source, archives, native executable and browser before key use
+          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-0f15098-macos" >> "$GITHUB_ENV"
+      - name: Validate source, native assets and complete Linux receipts before key use
         run: |
           set -euo pipefail
           umask 077
-          python3 -B ci/qualification-0f15098/paid/prepare.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-0f15098/stage.json
-      - name: Run the 63 T15 first attempts and three T18 Products attempts
+          python3 -B ci/qualification-0f15098/paid/prepare.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-0f15098/stage.json --linux-archive "$RUNNER_TEMP/linux-evidence-download/qualification-0f15098-linux.tar.gz"
+      - name: Run the 63 T15 first attempts and thirteen T18 Products attempts
         env:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -57,12 +62,12 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          python3 -B ci/qualification-0f15098/paid/run_campaign.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-0f15098/stage.json --archive "$RUNNER_TEMP/qualification-0f15098-linux.tar.gz"
+          python3 -B ci/qualification-0f15098/paid/run_campaign.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-0f15098/stage.json --archive "$RUNNER_TEMP/qualification-0f15098-macos.tar.gz"
       - name: Retain the scanned first-attempt evidence archive
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: paid-linux-0f15098-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/qualification-0f15098-linux.tar.gz
+          name: paid-macos-0f15098-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qualification-0f15098-macos.tar.gz
           if-no-files-found: warn
           retention-days: 30
