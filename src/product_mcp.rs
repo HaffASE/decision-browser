@@ -70,6 +70,7 @@ struct Gate {
     cancelled: AtomicBool,
     answer: Mutex<Option<Result<(), &'static str>>>,
     action_expires: Mutex<Option<Instant>>,
+    proposal_correlation: Mutex<Option<String>>,
     ready: Condvar,
     events: mpsc::Sender<Event>,
     deadline: Instant,
@@ -89,6 +90,9 @@ impl RunControl for Gate {
         self.cancelled.load(Ordering::Acquire)
     }
     fn approve(&self, proposal: Value) -> Result<(), &'static str> {
+        if let Ok(mut correlation) = self.proposal_correlation.lock() {
+            *correlation = None;
+        }
         if self.cancelled() {
             return Err("cancelled");
         }
@@ -110,6 +114,10 @@ impl RunControl for Gate {
             return Err("cancelled");
         }
         answer.take().unwrap_or(Err("admission_expired"))
+    }
+
+    fn proposal_correlation(&self) -> Option<String> {
+        self.proposal_correlation.lock().ok()?.clone()
     }
 
     fn approve_step(&self, proposal: Value) -> Result<Option<Instant>, &'static str> {
@@ -459,6 +467,7 @@ impl Server {
             cancelled: AtomicBool::new(false),
             answer: Mutex::new(None),
             action_expires: Mutex::new(None),
+            proposal_correlation: Mutex::new(None),
             ready: Condvar::new(),
             events: self.events.clone(),
             deadline: Instant::now()
@@ -634,6 +643,9 @@ impl Server {
         };
         scope["run_id"] = json!(run.id);
         scope["proposal_id"] = json!(new_id("proposal"));
+        if let Ok(mut correlation) = run.gate.proposal_correlation.lock() {
+            *correlation = scope["proposal_id"].as_str().map(|id| sha(id.as_bytes()));
+        }
         scope["expires_at"] = json!(
             seconds()
                 + FORM_TTL
@@ -1067,6 +1079,7 @@ mod tests {
                 cancelled: AtomicBool::new(false),
                 answer: Mutex::new(None),
                 action_expires: Mutex::new(None),
+                proposal_correlation: Mutex::new(None),
                 ready: Condvar::new(),
                 events: tx,
                 deadline: Instant::now() + FORM_TTL,
@@ -1457,6 +1470,7 @@ mod tests {
             cancelled: AtomicBool::new(false),
             answer: Mutex::new(None),
             action_expires: Mutex::new(None),
+            proposal_correlation: Mutex::new(None),
             ready: Condvar::new(),
             events: events.clone(),
             deadline: Instant::now() + Duration::from_secs(20),
@@ -1883,6 +1897,7 @@ mod tests {
                         cancelled: AtomicBool::new(false),
                         answer: Mutex::new(None),
                         action_expires: Mutex::new(None),
+                        proposal_correlation: Mutex::new(None),
                         ready: Condvar::new(),
                         events: server.events.clone(),
                         deadline: Instant::now() - Duration::from_millis(1),
@@ -1918,6 +1933,24 @@ mod tests {
             assert_eq!(result["terminal"], "outcome_unknown");
             assert_eq!(result["reason"], reason);
         }
+    }
+
+    #[test]
+    fn t15_proposal_correlation_is_hashed_and_reset() {
+        let mut server = server();
+        retained(&mut server);
+        server.form = true;
+        server.proposal(json!({"operation":"click","destination_url":"http://127.0.0.1/"}));
+        let run = server.run.as_ref().unwrap();
+        let scope = &run.pending.as_ref().unwrap().scope;
+        let proposal_id = scope["proposal_id"].as_str().unwrap();
+        assert_eq!(
+            run.gate.proposal_correlation(),
+            Some(sha(proposal_id.as_bytes()))
+        );
+        assert!(scope.get("proposal_correlation").is_none());
+        assert_eq!(run.gate.approve(json!({})), Err("cancelled"));
+        assert_eq!(run.gate.proposal_correlation(), None);
     }
 
     #[test]
@@ -2562,6 +2595,7 @@ mod admission_finalization_tests {
                 cancelled: AtomicBool::new(false),
                 answer: Mutex::new(None),
                 action_expires: Mutex::new(None),
+                proposal_correlation: Mutex::new(None),
                 ready: Condvar::new(),
                 events,
                 deadline: Instant::now() + FORM_TTL,

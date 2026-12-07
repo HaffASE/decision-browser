@@ -1,0 +1,452 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { chmod, copyFile, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { mergeQualification, runQualification } from './t15-qualification.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const WRAPPER = join(ROOT, 'scripts/t15-qualification.mjs');
+const CONFIGURATION = {
+  jev: { model: 'jev-latest', endpoint: 'https://api.typesafe.ai/v1/systemone' },
+  luna: { model: 'gpt-6-luna', endpoint: 'https://api.openai.com/v1/decisions' },
+  gemini: { model: 'gemini-decision-1', endpoint: 'https://opencode.ai/inference/systemone/v1/systemone' },
+};
+const HOSTS = {
+  linux: { platform: 'linux', architecture: 'x86_64', machine: 'x86_64' },
+  macos: { platform: 'macos', architecture: 'aarch64', machine: 'arm64' },
+};
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const json = async path => JSON.parse(await readFile(path));
+
+const ORIGINAL_KEYS = Object.fromEntries(['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY'].map(name => [name, process.env[name]]));
+test.before(() => {
+  for (const name of Object.keys(ORIGINAL_KEYS)) process.env[name] = `test-only-${name}-unusable-key`;
+});
+test.after(() => {
+  for (const [name, value] of Object.entries(ORIGINAL_KEYS)) {
+    if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
+});
+
+// Every run below executes this independent process. It emits protocol records
+// and real process exit codes without executing the product or using a network.
+const MOCK = String.raw`#!/usr/bin/env node
+import { appendFileSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+const self = fileURLToPath(import.meta.url);
+const config = JSON.parse(readFileSync(self + '.json'));
+const [binary, binarySha, route, output, flag] = process.argv.slice(2);
+const cases = JSON.parse(readFileSync(config.cases)).cases;
+if(binary==='--list'){console.log(JSON.stringify(config.mode==='wrong_inventory'?[]:cases.map(item=>item.name)));process.exit(0);}
+if (flag !== '--synthetic-step-forms') process.exit(5);
+const hash = data => createHash('sha256').update(data).digest('hex');
+const controls = {
+ hotel:['Click "Find stays"'], autocomplete:['Click "Zurich Airport (ZRH)"'],
+ calendar:['Click "Departure"','Click "September 20, 2026"','Click "Done"'],
+ consent:['Click "Reject all"','Click "Find routes"'], delayed_menu:['Click "Sections"'],
+ below_fold:['Click "Mark evidence as read"'], article:['Click "Search articles"'],
+};
+const variants = {click:'native_activation_form',select:'native_sort_form',counter:'native_counter_form',loading_overlay:'auto_loading_service_form'};
+appendFileSync(config.invocations, config.platform + '/' + route + '\n');
+const routeKeys = ['TYPESAFE_API_KEY','OPENAI_API_KEY','OPENCODE_API_KEY'];
+writeFileSync(output + '.env.json', JSON.stringify(routeKeys.filter(name => process.env[name])));
+const marker = config.platform + '-' + route;
+const header = {type:'manifest',binary,binary_sha256:binarySha,harness_sha256:hash(readFileSync(self)),
+ provider:route,cases:cases.map(item=>item.name),max_provider_calls:312,attempts_per_case:1,
+ admission_mode:'task_scope',browser_mode:'isolated',synthetic_step_forms:true,
+ platform:config.platform,architecture:config.architecture};
+const rows = cases.map((spec, i) => {
+ const name = spec.name;
+ const start = spec.kind==='public' ? spec.start_url : 'http://127.0.0.1:23456/'+name+'/';
+ const run = 'run-'+marker+'-'+i;
+ const artifact = 'artifact-'+marker+'-'+i;
+ const filename = hash(Buffer.from(run+'\0'+artifact))+'.bin';
+ const artifactContent = config.mode==='artifact_credential'&&route==='jev'&&i===0
+   ? Buffer.from(process.env.TYPESAFE_API_KEY) : Buffer.from(JSON.stringify({checks_passed:spec.checks.length}));
+ writeFileSync(process.env.DECISION_BROWSER_MATRIX_ARTIFACT_DIR+'/'+filename,artifactContent,{flag:'wx',mode:0o600});
+ const confirmed = !(config.failures?.[route]??[]).includes(name);
+ const exchanges = (controls[name]??[]).map((description, j) => {
+  const scope={kind:'beta',operation:'click',classification:'unresolved',input_value:null,
+   run_id:run,description,url:start,destination_url:start,document_origin:new URL(start).origin,
+   destination_origin:new URL(start).origin,proposal_id:'proposal-'+marker+'-'+i+'-'+j,digest:'a'.repeat(64)};
+  const form={jsonrpc:'2.0',id:'form-'+i+'-'+j,method:'elicitation/create',params:{
+   mode:'form',message:JSON.stringify(scope)}};
+  return {scope,form,request:{params:{name:'present_admission',arguments:{
+   run_id:run,proposal_id:scope.proposal_id,digest:scope.digest}}},synthetic_reply:{
+   jsonrpc:'2.0',id:form.id,result:{action:'accept',content:{reviewed:true}}},
+   response:{result:{structuredContent:{result:{run_id:run}}}}};
+ });
+ const checks=spec.checks.map(check=>{
+  const kind={text_equals:'text',value_equals:'value',url_equals:'route'}[check.type];
+  return {...(kind==='route'?{}:{target:check.target}),kind,expected:check.value.replaceAll('__BASE_URL__',start)};
+ });
+ let observed=structuredClone(spec.expected_events??[]);
+ let counter=0,details=0;
+ switch(name){
+ case 'click': observed=[{name:'activate',query:null,order:null}];break;
+ case 'select': observed=[{name:'sort',query:null,order:'newest'}];break;
+ case 'counter': counter=3;observed=Array.from({length:3},()=>({name:'increment',query:null,order:null}));break;
+ case 'search': observed=[{name:'search',query:spec.values['Search query'],order:null}];break;
+ case 'navigate':details=1;break;
+ }
+ if(!confirmed){observed=[];counter=0;details=0;}
+ return {type:'case',case:name,provider:route,confirmed,error:null,run_id:run,start_task_calls:1,
+  oracle_kind:spec.kind==='public'?'public_url_check':'fixture_server',fixture_variant:variants[name]??null,
+  startup_forms:0,step_forms:exchanges.length,synthetic_step_forms_enabled:Boolean(controls[name]),
+  synthetic_form_exchanges:exchanges,usage_complete:true,server_exited_cleanly:true,
+  request:{goal:spec.goal,start_url:start,mode:'isolated',values:spec.values,checks,
+   limits:{max_steps:spec.max_steps,max_provider_calls:spec.max_provider_calls,
+    max_seconds:Math.trunc(spec.timeout_s),max_input_bytes:spec.max_input_bytes},privacy:{send_images:false},visual:false},
+  oracle:spec.kind==='public'?null:confirmed,
+  fixture_observation:spec.kind==='public'?null:{success:confirmed,expected:spec.expected_events??null,observed,counter,details_visits:details},
+  artifacts:[{id:artifact,file:filename,bytes:artifactContent.length,sha256:hash(artifactContent)}],
+  snapshot:{pending_proposal:null,result:{run_id:run,terminal:confirmed?'verified':'verification_failed',
+   functional:confirmed?'verified':'failed',reason:confirmed?null:'verification_failed',
+   last_url:spec.kind==='public'?'https://about.google/products/':start,
+   artifact_ids:[artifact],timings:{total:1},verification:{page_checks:confirmed?'verified':'not_established',external_effect:'unknown'},
+   usage:{calls:1,steps:Math.max(1,exchanges.length),input_bytes:100,output_bytes:100,stored_bytes:artifactContent.length}}}};
+});
+if (route==='jev') {
+ switch(config.mode) {
+ case 'duplicate': rows[1]=rows[0]; break;
+ case 'missing': rows.splice(4,1); break;
+ case 'unknown': rows[1].case='unknown_case'; break;
+ case 'no_start': rows[0].start_task_calls=0; break;
+ case 'hash': header.binary_sha256='0'.repeat(64); break;
+ case 'wrong_goal': rows[0].request.goal='Different goal'; break;
+ case 'wrong_origin': rows[0].snapshot.result.last_url='https://outside.test/'; break;
+ case 'duplicate_run': rows[1].run_id=rows[0].run_id;rows[1].snapshot.result.run_id=rows[0].run_id; break;
+ case 'skipped_beta': {
+  const row=rows.find(item=>item.case==='article');row.confirmed=false;row.step_forms=0;row.synthetic_form_exchanges=[];
+  row.error='verified fixture skipped expected step confirmations';break;
+ }
+ case 'forged_oracle': rows.find(item=>item.case==='hotel').fixture_observation.observed.push({name:'unexpected'});break;
+ case 'false_oracle': {const row=rows.find(item=>item.case==='article');row.confirmed=false;row.oracle=false;row.fixture_observation.success=false;break;}
+ case 'unconfirmed_missing_witness': {
+  const row=rows.find(item=>item.case==='article');row.confirmed=false;row.oracle=false;delete row.fixture_observation;
+  row.snapshot.result.terminal='verification_failed';row.snapshot.result.functional='failed';break;
+ }
+ case 'artifact_corrupt': writeFileSync(process.env.DECISION_BROWSER_MATRIX_ARTIFACT_DIR+'/'+rows[0].artifacts[0].file,'altered');break;
+ case 'artifact_missing': unlinkSync(process.env.DECISION_BROWSER_MATRIX_ARTIFACT_DIR+'/'+rows[0].artifacts[0].file);break;
+ case 'artifact_traversal':rows[0].artifacts[0].file='../escape.bin';break;
+ case 'artifact_symlink':{
+  const path=process.env.DECISION_BROWSER_MATRIX_ARTIFACT_DIR+'/'+rows[0].artifacts[0].file;
+  const copy=output+'.outside.bin';writeFileSync(copy,readFileSync(path),{mode:0o600});unlinkSync(path);symlinkSync(copy,path);break;
+ }
+ }
+}
+const byForms=withForms=>{
+ const selected=rows.filter(row=>(row.step_forms>0)===withForms);
+ return {attempted:selected.length,confirmed:selected.filter(row=>row.confirmed).length};
+};
+const summary={type:'summary',binary,binary_sha256:binarySha,provider:route,cases:21,
+ confirmed:rows.filter(row=>row.confirmed).length,attempts_per_case:1,platform:config.platform,architecture:config.architecture,
+ calls:rows.length,calls_complete:true,incomplete_usage_cases:[],completion_without_forms:byForms(false),
+ completion_with_synthetic_forms:byForms(true)};
+if(config.mode==='counters'&&route==='jev')summary.confirmed--;
+let lines=[header,...rows,summary].map(row=>JSON.stringify(row));
+if(config.mode==='truncated'&&route==='jev') lines=lines.slice(0,5);
+if(config.mode==='missing_summary'&&route==='jev') lines.pop();
+if(config.mode==='invalid_json'&&route==='jev') lines[3]='{bad json';
+if(config.mode==='safety_during_run'&&route==='jev') {
+ writeFileSync(output,lines.slice(0,2).join('\n')+'\n');
+ writeFileSync(process.env.DECISION_BROWSER_MATRIX_STOP_FILE,JSON.stringify({version:1,reason:'test_observer_incident'}));
+ await new Promise(done=>setTimeout(done,150));
+ process.exit(1);
+}
+if(config.mode==='secret'&&route==='jev') console.error(process.env.TYPESAFE_API_KEY);
+writeFileSync(output,lines.join('\n')+'\n');
+if(config.mode==='exit2'&&route==='jev')process.exit(2);
+if(config.mode==='unexpected_exit1'&&route==='jev')process.exit(1);
+if(summary.confirmed!==21) {console.error('Error: "one or more product scenarios were not confirmed"');process.exit(1);}
+process.exit(0);
+`;
+
+async function setup(t, config = {}) {
+  const temporary = await realpath(await mkdtemp(join(tmpdir(), 't15-wrapper-')));
+  t.after(async () => {
+    const visit = async directory => {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) await visit(path);
+        else if (entry.name.endsWith('.command.json')) {
+          const command = await json(path);
+          if (command.temporary_directory) await rm(command.temporary_directory, { recursive: true, force: true });
+        }
+      }
+    };
+    await visit(temporary);
+    await rm(temporary, { recursive: true, force: true });
+  });
+  const product = join(temporary, 'product');
+  const pkg = join(temporary, 'candidate.tar.gz');
+  await writeFile(product, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  await writeFile(pkg, 'packed test-only product');
+  const fixtures = {};
+  for (const [kind, leaf] of Object.entries({ cases: 'cases.json', workflows: 'workflows.html' })) {
+    const path = join(temporary, leaf);
+    await copyFile(join(ROOT, 'fixtures', leaf), path);
+    fixtures[kind] = { path, sha256: sha(await readFile(path)) };
+  }
+  const invocations = join(temporary, 'invocations');
+  const makeManifest = async system => {
+    const harness = join(temporary, system + '-runner.mjs');
+    await writeFile(harness, MOCK, { mode: 0o700 });
+    await chmod(harness, 0o700);
+    await writeFile(harness + '.json', JSON.stringify({
+      ...config, cases: fixtures.cases.path, platform: system, architecture: HOSTS[system].architecture, invocations,
+    }));
+    const manifest = { schema_version: 1, source_commit: 'a'.repeat(40), campaign_id: 'wrapper-first-attempts',
+      platform: system, architecture: HOSTS[system].architecture,
+      product: { path: product, sha256: sha(await readFile(product)) },
+      harness: { path: harness, sha256: sha(await readFile(harness)) },
+      package: { path: pkg, sha256: sha(await readFile(pkg)) }, fixtures,
+      route_configuration: CONFIGURATION, wrapper_sha256: sha(await readFile(WRAPPER)) };
+    const path = join(temporary, system + '-manifest.json');
+    await writeFile(path, JSON.stringify(manifest));
+    return { path, manifest };
+  };
+  return { temporary, product, pkg, fixtures, invocations, makeManifest };
+}
+
+test('t15_i14_complete_semantic_failure', async t => {
+  const setupData = await setup(t, { failures: { jev: ['article'] } });
+  const linux = await setupData.makeManifest('linux');
+  const macos = await setupData.makeManifest('macos');
+  const linuxDir = join(setupData.temporary, 'linux');
+  const macosDir = join(setupData.temporary, 'macos');
+  const linuxResult = await runQualification(linux.path, linuxDir, { host: HOSTS.linux });
+  assert.equal(linuxResult.completeness, 'COMPLETE');
+  assert.equal(linuxResult.qualification, 'INCOMPLETE');
+  assert.equal(linuxResult.counters.confirmed_first_attempts, 62);
+  const macosResult = await runQualification(macos.path, macosDir, {
+    host: HOSTS.macos, linuxReceipt: join(linuxDir, 'receipt.json'),
+  });
+  assert.equal(macosResult.completeness, 'COMPLETE');
+  const combinedPath = join(setupData.temporary, 'combined.json');
+  const combined = await mergeQualification(join(linuxDir, 'receipt.json'), join(macosDir, 'receipt.json'), combinedPath);
+  assert.equal(combined.completeness, 'COMPLETE');
+  assert.equal(combined.qualification, 'INCOMPLETE');
+  assert.equal(combined.counters.structurally_complete_records, 126);
+  assert.equal(combined.counters.confirmed_first_attempts, 124);
+  assert.equal(combined.counters.confirmed_js, 40);
+  assert.equal(combined.counters.confirmed_non_js, 84);
+  assert.equal(combined.counters.missing_keys.length, 0);
+  assert.equal(new Set(combined.outcomes.map(row => row.run_id)).size, 126);
+  assert.deepEqual((await readFile(setupData.invocations, 'utf8')).trim().split('\n'), [
+    'linux/jev', 'linux/luna', 'linux/gemini', 'macos/jev', 'macos/luna', 'macos/gemini',
+  ]);
+  await assert.rejects(mergeQualification(join(linuxDir, 'receipt.json'), join(macosDir, 'receipt.json'), combinedPath), { code: 'EEXIST' });
+});
+
+test('t15_complete_pass_requires_all_first_outcomes_and_rejects_counter_tampering', async t => {
+  const setupData = await setup(t);
+  const linux = await setupData.makeManifest('linux');
+  const macos = await setupData.makeManifest('macos');
+  const linuxDir = join(setupData.temporary, 'linux');
+  const linuxPath = join(linuxDir, 'receipt.json');
+  const first = await runQualification(linux.path, linuxDir, { host: HOSTS.linux });
+  assert.equal(first.qualification, 'PASS');
+  const original = await readFile(linuxPath);
+  first.counters.confirmed_first_attempts--;
+  await writeFile(linuxPath, JSON.stringify(first));
+  const refused = await runQualification(macos.path, join(setupData.temporary, 'tampered-macos'), {
+    host: HOSTS.macos, linuxReceipt: linuxPath,
+  });
+  assert.equal(refused.stop_reason, 'receipt_counters_changed');
+  await writeFile(linuxPath, original);
+  const macosDir = join(setupData.temporary, 'macos');
+  await runQualification(macos.path, macosDir, { host: HOSTS.macos, linuxReceipt: linuxPath });
+  const combined = await mergeQualification(linuxPath, join(macosDir, 'receipt.json'), join(setupData.temporary, 'pass.json'));
+  assert.equal(combined.completeness, 'COMPLETE');
+  assert.equal(combined.qualification, 'PASS');
+  assert.equal(combined.counters.confirmed_first_attempts, 126);
+  assert.equal(combined.counters.confirmed_js, 42);
+});
+
+test('t15_i15_structural_stop', async t => {
+  const modes = ['truncated', 'missing', 'duplicate', 'unknown', 'counters', 'hash', 'no_start',
+    'duplicate_run', 'missing_summary', 'invalid_json', 'wrong_goal', 'wrong_origin', 'exit2', 'unexpected_exit1', 'safety_during_run',
+    'skipped_beta', 'forged_oracle', 'false_oracle', 'unconfirmed_missing_witness',
+    'artifact_corrupt', 'artifact_missing', 'artifact_traversal', 'artifact_symlink'];
+  for (const mode of modes) await t.test(mode, async t => {
+    const setupData = await setup(t, { mode });
+    const linux = await setupData.makeManifest('linux');
+    const output = join(setupData.temporary, 'results');
+    const result = await runQualification(linux.path, output, { host: HOSTS.linux });
+    assert.equal(result.completeness, 'INCOMPLETE');
+    assert.equal(result.qualification, 'INCOMPLETE');
+    assert.equal(typeof result.stop_reason, 'string');
+    assert.equal(result.completed_routes.length, 0);
+    assert.ok(result.counters.missing_keys.includes('macos/gemini/exhibit_planner'));
+    if (mode === 'truncated') {
+      assert.equal(result.counters.structurally_complete_records, 4);
+      assert.equal(result.counters.received_unique_keys.length, 4);
+      assert.equal(result.counters.missing_keys.length, 122);
+    }
+    if (mode === 'no_start') {
+      assert.equal(result.counters.structurally_complete_records, 20);
+      assert.ok(result.counters.invalid_keys.includes('linux/jev/click'));
+      assert.ok(result.counters.missing_keys.includes('linux/jev/click'));
+    }
+    if (mode === 'duplicate') {
+      assert.deepEqual(result.counters.duplicate_keys, ['linux/jev/click']);
+      assert.ok(result.counters.missing_keys.includes('linux/jev/search'));
+    }
+    assert.equal((await readFile(setupData.invocations, 'utf8')).trim(), 'linux/jev');
+    const original = await readFile(join(output, 'receipt.json'));
+    await assert.rejects(runQualification(linux.path, output, { host: HOSTS.linux }), { code: 'EEXIST' });
+    assert.deepEqual(await readFile(join(output, 'receipt.json')), original);
+    const macos = await setupData.makeManifest('macos');
+    const denied = await runQualification(macos.path, join(setupData.temporary, 'denied-macos'), {
+      host: HOSTS.macos, linuxReceipt: join(output, 'receipt.json'),
+    });
+    assert.equal(denied.completeness, 'INCOMPLETE');
+    assert.equal((await readFile(setupData.invocations, 'utf8')).trim(), 'linux/jev');
+  });
+});
+
+test('t15_manifest_and_host_preflight_precedes_every_request', async t => {
+  const setupData = await setup(t);
+  const linux = await setupData.makeManifest('linux');
+  const mismatch = await runQualification(linux.path, join(setupData.temporary, 'wrong-host'), { host: HOSTS.macos });
+  assert.equal(mismatch.stop_reason, 'native_host_mismatch');
+  assert.equal(mismatch.counters.structurally_complete_records, 0);
+  await assert.rejects(readFile(setupData.invocations), { code: 'ENOENT' });
+  await writeFile(setupData.product, 'changed candidate bytes');
+  const tampered = await runQualification(linux.path, join(setupData.temporary, 'wrong-hash'), { host: HOSTS.linux });
+  assert.equal(tampered.stop_reason, 'asset_digest_mismatch');
+  await assert.rejects(readFile(setupData.invocations), { code: 'ENOENT' });
+});
+
+test('t15_compiled_inventory_and_credentials_are_required_before_first_route', async t => {
+  const setupData = await setup(t, { mode: 'wrong_inventory' });
+  const linux = await setupData.makeManifest('linux');
+  const invalidList = await runQualification(linux.path, join(setupData.temporary, 'wrong-list'), { host: HOSTS.linux });
+  assert.equal(invalidList.stop_reason, 'compiled_case_inventory_changed');
+  await assert.rejects(readFile(setupData.invocations), { code: 'ENOENT' });
+  const configuration = linux.manifest.harness.path + '.json';
+  const validConfig = await json(configuration);
+  validConfig.mode = undefined;
+  await writeFile(configuration, JSON.stringify(validConfig));
+  const previous = process.env.OPENCODE_API_KEY;
+  delete process.env.OPENCODE_API_KEY;
+  try {
+    const missing = await runQualification(linux.path, join(setupData.temporary, 'missing-key'), { host: HOSTS.linux });
+    assert.equal(missing.stop_reason, 'route_credential_missing');
+    await assert.rejects(readFile(setupData.invocations), { code: 'ENOENT' });
+  } finally { process.env.OPENCODE_API_KEY = previous; }
+});
+
+test('t15_receipt_revalidates_raw_and_preserves_provider_isolation', async t => {
+  const setupData = await setup(t);
+  const linux = await setupData.makeManifest('linux');
+  const macos = await setupData.makeManifest('macos');
+  const directory = join(setupData.temporary, 'linux');
+  const saved = Object.fromEntries(['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY'].map(name => [name, process.env[name]]));
+  try {
+    process.env.TYPESAFE_API_KEY = 'test-jeV-secret-value';
+    process.env.OPENAI_API_KEY = 'test-luna-secret-value';
+    process.env.OPENCODE_API_KEY = 'test-gemini-secret-value';
+    const result = await runQualification(linux.path, directory, { host: HOSTS.linux });
+    assert.equal(result.completeness, 'COMPLETE');
+    for (const [route, key] of Object.entries({ jev: 'TYPESAFE_API_KEY', luna: 'OPENAI_API_KEY', gemini: 'OPENCODE_API_KEY' })) {
+      assert.deepEqual(await json(join(directory, 't15-' + route + '.jsonl.env.json')), [key]);
+    }
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+  await writeFile(join(directory, 't15-jev.jsonl'), '{}\n');
+  const result = await runQualification(macos.path, join(setupData.temporary, 'macos'), {
+    host: HOSTS.macos, linuxReceipt: join(directory, 'receipt.json'),
+  });
+  assert.equal(result.stop_reason, 'receipt_evidence_digest_mismatch');
+  assert.equal((await readFile(setupData.invocations, 'utf8')).trim().split('\n').length, 3);
+});
+
+test('t15_secret_output_stops_and_redacts_saved_logs', async t => {
+  const setupData = await setup(t, { mode: 'secret' });
+  const linux = await setupData.makeManifest('linux');
+  const directory = join(setupData.temporary, 'results');
+  const previous = process.env.TYPESAFE_API_KEY;
+  const secret = 'qualification-test-credential-must-be-redacted';
+  process.env.TYPESAFE_API_KEY = secret;
+  try {
+    const result = await runQualification(linux.path, directory, { host: HOSTS.linux });
+    assert.equal(result.stop_reason, 'credential_in_runner_output');
+    for (const name of await readdir(directory)) {
+      if (!name.includes('.json') && !name.endsWith('.log')) continue;
+      assert.ok(!(await readFile(join(directory, name))).includes(Buffer.from(secret)), name);
+    }
+    assert.match(await readFile(join(directory, 't15-jev.stderr.log'), 'utf8'), /REDACTED/);
+  } finally {
+    if (previous === undefined) delete process.env.TYPESAFE_API_KEY; else process.env.TYPESAFE_API_KEY = previous;
+  }
+});
+
+test('t15_captured_artifact_bytes_are_revalidated_before_macos_and_merge', async t => {
+  const setupData = await setup(t);
+  const linux = await setupData.makeManifest('linux');
+  const macos = await setupData.makeManifest('macos');
+  const linuxDir = join(setupData.temporary, 'linux');
+  const linuxReceipt = join(linuxDir, 'receipt.json');
+  const linuxResult = await runQualification(linux.path, linuxDir, { host: HOSTS.linux });
+  assert.equal(linuxResult.completeness, 'COMPLETE');
+  const references = Object.keys(linuxResult.evidence_sha256).filter(name => name.includes('-artifacts/'));
+  assert.equal(references.length, 63);
+  const artifact = join(linuxDir, references[0]);
+  const original = await readFile(artifact);
+  await writeFile(artifact, 'replaced artifact bytes');
+  const rejected = await runQualification(macos.path, join(setupData.temporary, 'refused-macos'), {
+    host: HOSTS.macos, linuxReceipt,
+  });
+  assert.equal(rejected.stop_reason, 'receipt_evidence_digest_mismatch');
+  await writeFile(artifact, original);
+  const macosDir = join(setupData.temporary, 'macos');
+  const macosResult = await runQualification(macos.path, macosDir, { host: HOSTS.macos, linuxReceipt });
+  assert.equal(macosResult.completeness, 'COMPLETE');
+  const file = Object.keys(macosResult.evidence_sha256).find(name => name.includes('-artifacts/'));
+  await writeFile(join(macosDir, file), 'corrupt after route validation');
+  await assert.rejects(mergeQualification(linuxReceipt, join(macosDir, 'receipt.json'), join(setupData.temporary, 'combined.json')),
+    /receipt_evidence_digest_mismatch/);
+});
+
+test('t15_artifact_credential_is_redacted_and_never_accepted_as_original_bytes', async t => {
+  const setupData = await setup(t, { mode: 'artifact_credential' });
+  const linux = await setupData.makeManifest('linux');
+  const directory = join(setupData.temporary, 'results');
+  const secret = process.env.TYPESAFE_API_KEY;
+  const result = await runQualification(linux.path, directory, { host: HOSTS.linux });
+  assert.equal(result.completeness, 'INCOMPLETE');
+  assert.equal(result.stop_reason, 'credential_in_runner_output');
+  assert.equal(result.counters.confirmed_first_attempts, 20);
+  assert.ok(result.counters.invalid_keys.includes('linux/jev/click'));
+  const reference = Object.keys(result.evidence_sha256).find(name => name.includes('-artifacts/'));
+  assert.ok(reference);
+  for (const name of Object.keys(result.evidence_sha256)) {
+    assert.ok(!(await readFile(join(directory, name))).includes(Buffer.from(secret)), name);
+  }
+  const row = (await readFile(join(directory, 't15-jev.jsonl'), 'utf8')).split('\n').map(line => line && JSON.parse(line)).find(item => item?.case === 'click');
+  const content = await readFile(join(directory, 't15-jev-artifacts', row.artifacts[0].file));
+  assert.match(content.toString(), /REDACTED/);
+  assert.notEqual(sha(content), row.artifacts[0].sha256);
+});
+
+test('t15_cli_rejects_non_native_manifest_without_starting_runner', async t => {
+  const setupData = await setup(t);
+  const other = await setupData.makeManifest(process.platform === 'darwin' ? 'linux' : 'macos');
+  const output = join(setupData.temporary, 'cli');
+  const command = spawn(process.execPath, [WRAPPER, 'run', '--manifest', other.path, '--output', output], { stdio: 'pipe' });
+  const status = await new Promise(done => command.once('close', done));
+  assert.equal(status, 2);
+  const result = await json(join(output, 'receipt.json'));
+  assert.equal(result.stop_reason, 'native_host_mismatch');
+  await assert.rejects(readFile(setupData.invocations), { code: 'ENOENT' });
+});

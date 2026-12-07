@@ -14,6 +14,9 @@ use tungstenite::{Message, WebSocket};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
+#[path = "t15_ui_settle/mod.rs"]
+mod t15_ui_settle;
+
 struct Chrome {
     child: Child,
     profile: PathBuf,
@@ -142,6 +145,9 @@ struct RelayState {
     commands: Mutex<Vec<String>>,
     interruption: Option<Interruption>,
     interruption_started: AtomicBool,
+    t15_fault: Option<t15_ui_settle::Fault>,
+    t15_receipt: Option<PathBuf>,
+    t15_injected: AtomicBool,
 }
 
 struct Interruption {
@@ -183,6 +189,25 @@ impl Relay {
         port_file: &Path,
         interruption: Option<Interruption>,
     ) -> Result<Self> {
+        Self::configured(endpoint, port_file, interruption, None, None)
+    }
+
+    fn with_t15_fault(
+        endpoint: String,
+        port_file: &Path,
+        fault: t15_ui_settle::Fault,
+        receipt: PathBuf,
+    ) -> Result<Self> {
+        Self::configured(endpoint, port_file, None, Some(fault), Some(receipt))
+    }
+
+    fn configured(
+        endpoint: String,
+        port_file: &Path,
+        interruption: Option<Interruption>,
+        t15_fault: Option<t15_ui_settle::Fault>,
+        t15_receipt: Option<PathBuf>,
+    ) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let mut options = fs::OpenOptions::new();
@@ -200,6 +225,8 @@ impl Relay {
         )?;
         let state = Arc::new(RelayState {
             interruption,
+            t15_fault,
+            t15_receipt,
             ..RelayState::default()
         });
         let shared = state.clone();
@@ -306,9 +333,25 @@ fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result
     while !state.stop.load(Ordering::Acquire) {
         match client.read() {
             Ok(Message::Text(text)) => {
-                let command: Value = serde_json::from_str(&text)?;
+                let mut command: Value = serde_json::from_str(&text)?;
                 if let Some(input) = input_command(&command) {
                     state.commands.lock().unwrap().push(input.to_owned());
+                }
+                if t15_ui_settle::select_command(&command) {
+                    state.commands.lock().unwrap().push("select".to_owned());
+                }
+                if let Some(fault) = state.t15_fault {
+                    if fault.matches(&command) && !state.t15_injected.swap(true, Ordering::SeqCst) {
+                        if let Some(mutation) = fault.mutation() {
+                            let expression = command["params"]["expression"].as_str().unwrap();
+                            command["params"]["expression"] = json!(format!(
+                                "(() => {{ {mutation}; document.dispatchEvent(new Event('t15-mutated')); return ({expression}); }})()"
+                            ));
+                        } else if fault.loses_ack() {
+                            lost_id = command["id"].as_u64();
+                        }
+                    }
+                    t15_ui_settle::persist(state)?;
                 }
                 if let Some(interruption) = &state.interruption {
                     let matches = input_command(&command) == Some(interruption.boundary)
@@ -325,12 +368,12 @@ fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result
                         state.pressed.fetch_add(1, Ordering::SeqCst);
                     } else if command["params"]["type"] == "mouseReleased" {
                         state.released.fetch_add(1, Ordering::SeqCst);
-                        if state.interruption.is_none() {
+                        if state.interruption.is_none() && state.t15_fault.is_none() {
                             lost_id = command["id"].as_u64();
                         }
                     }
                 }
-                send(&mut upstream, Message::Text(text))?;
+                send(&mut upstream, Message::Text(command.to_string().into()))?;
             }
             Ok(Message::Close(_)) => break,
             Ok(_) => {}
@@ -355,6 +398,7 @@ fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result
                     }
                     state.dropped.fetch_add(1, Ordering::SeqCst);
                     lost_id = None;
+                    t15_ui_settle::persist(state)?;
                 } else {
                     send(&mut client, Message::Text(text))?;
                 }

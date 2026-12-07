@@ -252,7 +252,12 @@
     return {x, y, label: label(element), value: editable(element) ? current(element) : element.value, current: current(element),
       tag: element.tagName, type: element.type || '', effect: effect(element), editable: editable(element), role: role(element)};
   };
+  const selectOptions = element => element instanceof HTMLSelectElement && element.options.length <= 255
+    ? Array.from(element.options, option => ({value: option.value,
+      label: readableText(option, MAX_NAME + 1, false, false), disabled: option.matches(':disabled')}))
+    : null;
   globalThis.__matrixControlGeometry = geometry;
+  globalThis.__matrixSelectOptions = selectOptions;
   globalThis.__matrixTarget = target;
   globalThis.__matrixHasFocus = hasFocus;
   delete globalThis.__matrixNodes;
@@ -304,7 +309,7 @@
       if (element.tagName === 'SELECT') {
         if (element.options.length > 255) { oversized = true; break; }
         if (element.multiple) choice.multiple = true;
-        choice.options = Array.from(element.options, option => ({value: option.value, label: readableText(option, MAX_NAME + 1, false, false), disabled: option.matches(':disabled')}));
+        choice.options = selectOptions(element);
       }
       if (element.tagName === 'A') choice.href = element.href;
       choice.effect = state.effect;

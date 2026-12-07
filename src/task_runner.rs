@@ -11,12 +11,52 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+mod preparation;
+
 pub trait RunControl {
     fn cancelled(&self) -> bool;
     fn approve(&self, proposal: Value) -> Result<(), &'static str>;
     fn approve_step(&self, proposal: Value) -> Result<Option<Instant>, &'static str> {
         self.approve(proposal)?;
         Ok(None)
+    }
+    fn proposal_correlation(&self) -> Option<String> {
+        None
+    }
+}
+
+#[derive(Clone)]
+struct ActionTrace {
+    ordinal: u64,
+    snapshot: u64,
+    proposal: String,
+}
+
+impl ActionTrace {
+    fn new(ordinal: u64, snapshot: u64) -> Self {
+        Self {
+            ordinal,
+            snapshot,
+            proposal: format!("local-{ordinal}"),
+        }
+    }
+
+    fn admitted(&mut self, control: &dyn RunControl) {
+        if let Some(correlation) = control.proposal_correlation().filter(|value| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }) {
+            self.proposal = correlation;
+        }
+    }
+
+    fn record(&self, evidence: &mut Vec<String>, stage: &'static str, status: &'static str) {
+        evidence.push(format!(
+            "action_trace:decision={} snapshot={} ordinal={} proposal={} stage={stage} status={status}",
+            self.ordinal, self.snapshot, self.ordinal, self.proposal,
+        ));
     }
 }
 
@@ -1300,9 +1340,13 @@ pub(crate) fn execute_with_existing_tab(
                 let mut control_state = String::new();
                 let mut reobserve_available = true;
                 let mut action_attempt = 0u64;
+                let mut snapshot_sequence = 0u64;
+                let mut pending_trace: Option<ActionTrace> = None;
+                let mut preparation = preparation::Preparation::new(goal, values);
                 loop {
                     alive(budget.deadline)?;
                     let snapshot = page.snapshot()?;
+                    snapshot_sequence += 1;
                     let oversized = snapshot["oversized"] == true;
                     if oversized && !(can_verify_large_destination && unobserved_input) {
                         if unobserved_input {
@@ -1315,6 +1359,11 @@ pub(crate) fn execute_with_existing_tab(
                         return reject("observation_limit");
                     }
                     private_text(&snapshot, &blocked)?;
+                    if let Some(mut trace) = pending_trace.take() {
+                        trace.snapshot = snapshot_sequence;
+                        trace.record(&mut outcome.evidence, "observation", "received");
+                    }
+                    preparation.observe(&snapshot, page.observation_context());
                     let observed =
                         validate_url(snapshot["url"].as_str().ok_or("observation_failed")?)?;
                     let (destination, query_allowed) = &approved_destination;
@@ -1424,6 +1473,7 @@ pub(crate) fn execute_with_existing_tab(
                             .is_some_and(|session| session.text_helper_available()),
                     )?;
                     progress.omit_repeated_invalid_submits(&snapshot, &mut available)?;
+                    let prepared_selection = preparation.select(&snapshot, values, &mut available);
                     let state_key = crate::sha256_hex(&serde_json::to_vec(&json!([
                         snapshot["text"],
                         available
@@ -1448,7 +1498,9 @@ pub(crate) fn execute_with_existing_tab(
                     let reconsidering_done = done_recovery == DoneRecovery::Pending;
                     let base_labels = base_labels(&offered, reconsidering_done);
                     private_text(&json!(base_labels), &blocked)?;
-                    let mut selected = if let Some(session) = &session {
+                    let mut selected = if let Some(action) = prepared_selection {
+                        action
+                    } else if let Some(session) = &session {
                         let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
                         let calls_left = (budget.max_calls - budget.calls) as usize;
                         let mut labels = decision_labels(
@@ -1605,6 +1657,14 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     action_attempt += 1;
                     let action_ordinal = action_attempt;
+                    let action_precondition = preparation.precondition(&snapshot, &selected);
+                    let mut action_trace = None;
+                    if let Some(evidence) =
+                        preparation.evidence(action_ordinal, snapshot_sequence, &selected)
+                    {
+                        outcome.evidence.push(evidence);
+                        action_trace = Some(ActionTrace::new(action_ordinal, snapshot_sequence));
+                    }
                     active_action_ordinal.set(Some(action_ordinal));
                     last_dispatch.set(RecoveryDispatch::NotDispatched);
                     let mut scope = proposal(&snapshot, &selected)?;
@@ -1633,18 +1693,59 @@ pub(crate) fn execute_with_existing_tab(
                             scope["action_confirmation_eligible"] = json!(true);
                         }
                         alive(budget.deadline)?;
-                        let expires = control.approve_step(scope.clone())?;
+                        let admission = control.approve_step(scope.clone());
+                        if let Some(trace) = &mut action_trace {
+                            trace.admitted(control);
+                            trace.record(
+                                &mut outcome.evidence,
+                                "proposal",
+                                if admission.is_ok() {
+                                    "admitted"
+                                } else {
+                                    "rejected"
+                                },
+                            );
+                        }
+                        let expires = admission?;
                         prepared_expires = expires;
                         let guard = || check_action_permit(expires);
                         guard()?;
                         if let Some(approval) = &approval {
-                            page.revalidate_action_approval(approval, &guard)?;
+                            if let Some(trace) = &action_trace {
+                                trace.record(&mut outcome.evidence, "revalidation", "started");
+                            }
+                            let revalidated = page.revalidate_action_approval(approval, &guard);
+                            if let Some(trace) = &action_trace {
+                                trace.record(
+                                    &mut outcome.evidence,
+                                    "revalidation",
+                                    if revalidated.is_ok() {
+                                        "passed"
+                                    } else {
+                                        "rejected"
+                                    },
+                                );
+                            }
+                            revalidated?;
+                        } else if let Some(trace) = &action_trace {
+                            trace.record(
+                                &mut outcome.evidence,
+                                "revalidation",
+                                "live_guard_required",
+                            );
                         }
                         Ok(expires)
                     })();
                     let action_expires = match prepared {
                         Ok(expires) => expires,
                         Err(error) => {
+                            if let Some(trace) = &action_trace {
+                                trace.record(
+                                    &mut outcome.evidence,
+                                    "preparation",
+                                    "not_dispatched",
+                                );
+                            }
                             outcome.recovery = Some(ActionRecovery {
                                 action_ordinal: Some(action_ordinal),
                                 dispatch: RecoveryDispatch::NotDispatched,
@@ -1708,11 +1809,15 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     budget.steps += 1;
                     unobserved_input = !matches!(selected.operation.as_str(), "wait" | "scroll");
-                    if let Err(error) = page.act_guarded_for_route(
+                    if let Some(trace) = &action_trace {
+                        trace.record(&mut outcome.evidence, "dispatch", "started");
+                    }
+                    if let Err(error) = page.act_guarded_with_precondition(
                         &selected.operation,
                         &selected.target,
                         selected.value.as_deref(),
                         settlement_route,
+                        action_precondition.as_ref(),
                         &action_guard,
                     ) {
                         if matches!(selected.operation.as_str(), "scroll" | "wait") {
@@ -1726,7 +1831,28 @@ pub(crate) fn execute_with_existing_tab(
                             RecoveryDispatch::NotDispatched
                         };
                         last_dispatch.set(dispatch);
+                        if let Some(trace) = &action_trace {
+                            if dispatch == RecoveryDispatch::NotDispatched
+                                && recoverable_undispatched_target(error.as_ref())
+                            {
+                                trace.record(&mut outcome.evidence, "revalidation", "stale");
+                            }
+                            trace.record(
+                                &mut outcome.evidence,
+                                "dispatch",
+                                match dispatch {
+                                    RecoveryDispatch::NotDispatched => "not_dispatched",
+                                    RecoveryDispatch::MayHaveBeenDispatched => "outcome_unknown",
+                                    RecoveryDispatch::Completed => "completed_with_error",
+                                },
+                            );
+                        }
                         if page.input_started() {
+                            preparation.dispatched(
+                                &snapshot,
+                                &selected,
+                                dispatch == RecoveryDispatch::Completed,
+                            );
                             progress.start_browser_step(&selected)?;
                         } else {
                             budget.steps -= 1;
@@ -1807,6 +1933,11 @@ pub(crate) fn execute_with_existing_tab(
                         return reject("action_outcome_unknown");
                     }
                     last_dispatch.set(RecoveryDispatch::Completed);
+                    if let Some(trace) = action_trace {
+                        trace.record(&mut outcome.evidence, "dispatch", "completed");
+                        pending_trace = Some(trace);
+                    }
+                    preparation.dispatched(&snapshot, &selected, true);
                     progress.start_browser_step(&selected)?;
                     history.push(selected.description.clone());
                 }
@@ -1968,6 +2099,45 @@ pub(crate) fn execute_with_existing_tab(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t15_trace_accepts_only_safe_correlation() {
+        struct TraceControl(&'static str);
+        impl RunControl for TraceControl {
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn approve(&self, _: Value) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn proposal_correlation(&self) -> Option<String> {
+                Some(self.0.to_owned())
+            }
+        }
+        let mut trace = ActionTrace::new(4, 2);
+        trace.admitted(&TraceControl("private field text"));
+        assert_eq!(trace.proposal, "local-4");
+        let safe = "a".repeat(64);
+        let mut evidence = Vec::new();
+        trace.proposal = safe.clone();
+        trace.record(&mut evidence, "proposal", "admitted");
+        trace.record(&mut evidence, "revalidation", "passed");
+        trace.record(&mut evidence, "dispatch", "completed");
+        trace.snapshot = 3;
+        trace.record(&mut evidence, "observation", "received");
+        assert!(
+            evidence
+                .iter()
+                .all(|line| line.contains("decision=4") && line.contains(&safe))
+        );
+        assert!(evidence[0].contains("snapshot=2"));
+        assert!(evidence[3].contains("snapshot=3"));
+        assert!(
+            !evidence
+                .iter()
+                .any(|line| line.contains("private field text"))
+        );
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Control {
         cancelled: bool,
@@ -3654,12 +3824,12 @@ mod tests {
                     Some("/spa-exact") => (
                         "200 OK",
                         "",
-                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'});history.pushState({},'','/products/')">Products</a>"#,
+                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'}).then(response => {if (response.ok) history.pushState({},'','/products/');})">Products</a>"#,
                     ),
                     Some("/spa-other") => (
                         "200 OK",
                         "",
-                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'});history.pushState({},'','/other/')">Products</a>"#,
+                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'}).then(response => {if (response.ok) history.pushState({},'','/other/');})">Products</a>"#,
                     ),
                     Some("/spa-click") => {
                         activations.fetch_add(1, Ordering::SeqCst);
@@ -3788,7 +3958,8 @@ mod tests {
             }
             assert_eq!(
                 spa_activations.load(Ordering::SeqCst),
-                activations_before + usize::from(spa)
+                activations_before + usize::from(spa),
+                "{diagnostic}"
             );
             assert_eq!(result.artifacts.len(), usize::from(expected == "verified"));
             if expected == "verified" {

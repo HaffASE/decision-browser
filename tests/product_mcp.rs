@@ -11,6 +11,9 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "t15_mcp/mod.rs"]
+mod t15_mcp;
+
 struct Client {
     child: Child,
     input: ChildStdin,

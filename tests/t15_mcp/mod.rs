@@ -1,0 +1,985 @@
+use super::{Client, chrome_executable};
+use decision_browser_rust_cdp::matrix_fixtures;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+struct Loopback {
+    url: String,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Loopback {
+    fn serve(mut respond: impl FnMut(&str, &[u8]) -> (String, String) + Send + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            while !stopped.load(Ordering::Acquire) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(error) => panic!("test server accept failed: {error}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(250)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut first = String::new();
+                if reader.read_line(&mut first).unwrap_or_default() == 0 {
+                    continue;
+                }
+                let path = first.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or_default() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse::<usize>().unwrap();
+                            assert!(length <= 1024 * 1024);
+                        }
+                        assert_ne!(name.to_ascii_lowercase(), "authorization");
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let (content_type, body) = respond(&path, &body);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        Self {
+            url,
+            stop,
+            worker: Some(worker),
+        }
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let result = worker.join();
+            if !thread::panicking() {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+struct Adapter {
+    server: Loopback,
+    decisions: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Adapter {
+    fn new(mut choose: impl FnMut(&[(String, String)]) -> usize + Send + 'static) -> Self {
+        let decisions = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&decisions);
+        let server = Loopback::serve(move |path, body| {
+            assert_eq!(path, "/v1/systemone");
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let choices = request["questions"]["action"]["criteria"]
+                .as_object()
+                .unwrap();
+            let options = choices
+                .iter()
+                .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
+                .collect::<Vec<_>>();
+            let index = choose(&options);
+            assert!(index < options.len(), "{options:?}");
+            let key = &options[index].0;
+            recorded.lock().unwrap().push(json!({
+                "request": request,
+                "selected": options[index].1,
+            }));
+            let probabilities = choices
+                .keys()
+                .map(|item| (item.clone(), json!(if item == key { 1.0 } else { 0.0 })))
+                .collect::<serde_json::Map<_, _>>();
+            (
+                "application/json".to_owned(),
+                json!({
+                    "model":"nimble-latest", "usage":{"input_tokens":1,"output_tokens":1},
+                    "answers":{"action":{"type":"choice","choice":key,"confidence":1,
+                        "probabilities":probabilities}}
+                })
+                .to_string(),
+            )
+        });
+        Self { server, decisions }
+    }
+
+    fn priorities(priorities: Vec<&'static str>) -> Self {
+        let mut used = HashSet::new();
+        Self::new(move |options| {
+            for prefix in &priorities {
+                if !used.contains(prefix)
+                    && let Some(index) = options
+                        .iter()
+                        .position(|(_, label)| label.starts_with(prefix))
+                {
+                    used.insert(*prefix);
+                    return index;
+                }
+            }
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with("DONE"))
+                .unwrap()
+        })
+    }
+
+    fn client(&self) -> Client {
+        self.client_with_tmpdir(None)
+    }
+
+    fn client_with_tmpdir(&self, temp: Option<&std::path::Path>) -> Client {
+        let binary = std::env::var_os("T15_TEST_DECISION_BROWSER")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_decision-browser")));
+        assert!(binary.is_absolute() && binary.is_file(), "{binary:?}");
+        let mut command = Command::new(binary);
+        command
+            .args(["serve", "--admission", "task_scope"])
+            .env_clear()
+            .env("DECISION_BROWSER_PROVIDER", "local")
+            .env(
+                "DECISION_BROWSER_ENDPOINT",
+                format!("{}/v1/systemone", self.server.url),
+            )
+            .env("DECISION_BROWSER_MODEL", "nimble-latest")
+            .env("DECISION_BROWSER_CHROME", chrome_executable());
+        if let Some(temp) = temp {
+            command.env("TMPDIR", temp);
+        }
+        Client::spawn(command, json!({"elicitation":{"form":{}}}))
+    }
+}
+
+struct Run {
+    result: Value,
+    scopes: Vec<Value>,
+}
+
+fn run(client: &mut Client, request: Value, expected: &[&str]) -> Run {
+    run_answering(client, request, |scope, index| {
+        assert!(index < expected.len(), "unexpected proposal: {scope}");
+        assert!(
+            scope["description"]
+                .as_str()
+                .unwrap()
+                .starts_with(expected[index]),
+            "{scope}"
+        );
+        json!({"action":"accept","content":{"reviewed":true}})
+    })
+}
+
+fn run_answering(
+    client: &mut Client,
+    request: Value,
+    mut answer: impl FnMut(&Value, usize) -> Value,
+) -> Run {
+    let response = client.tool("start_task", json!({"request":request}));
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let mut snapshot = response["result"]["structuredContent"].clone();
+    let run_id = snapshot["result"]["run_id"].clone();
+    let mut scopes = Vec::new();
+    let mut proposals = HashSet::new();
+    let deadline = Instant::now() + Duration::from_secs(35);
+    loop {
+        assert_eq!(snapshot["result"]["run_id"], run_id);
+        if snapshot["pending_proposal"].is_object() {
+            let scope = snapshot["pending_proposal"].clone();
+            assert_eq!(scope["kind"], "beta", "{scope}");
+            assert_eq!(scope["classification"], "unresolved", "{scope}");
+            assert_eq!(scope["run_id"], run_id);
+            assert!(proposals.insert(scope["proposal_id"].as_str().unwrap().to_owned()));
+            let proposal_index = scopes.len();
+            client.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{"name":"present_admission","arguments":{
+                    "run_id":run_id,"proposal_id":scope["proposal_id"],"digest":scope["digest"]}}}));
+            let form = client.receive();
+            assert_eq!(form["method"], "elicitation/create", "{form}");
+            assert!(
+                form["params"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(scope["digest"].as_str().unwrap())
+            );
+            let decision = answer(&scope, proposal_index);
+            scopes.push(scope.clone());
+            client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":decision}));
+            let presented = client.receive();
+            assert_eq!(presented["id"], 3, "{presented}");
+            snapshot = presented["result"]["structuredContent"].clone();
+        } else {
+            let terminal = snapshot["result"]["terminal"]
+                .as_str()
+                .unwrap_or_else(|| panic!("missing task result: {snapshot}"));
+            if !matches!(terminal, "queued" | "running" | "awaiting_human_admission")
+                && snapshot["result"]["timings"]["total"].is_number()
+            {
+                return Run {
+                    result: snapshot["result"].clone(),
+                    scopes,
+                };
+            }
+        }
+        assert!(Instant::now() < deadline, "task did not settle: {snapshot}");
+        thread::sleep(Duration::from_millis(10));
+        let current = client.tool("get_task", json!({"run_id":run_id}));
+        assert_ne!(current["result"]["isError"], true, "{current}");
+        snapshot = current["result"]["structuredContent"].clone();
+    }
+}
+
+fn request(fixture: &matrix_fixtures::Fixture) -> Value {
+    let checks = fixture
+        .checks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| {
+            let kind = match check["type"].as_str().unwrap() {
+                "text_equals" => "text",
+                "url_equals" => "route",
+                "value_equals" => "value",
+                other => panic!("unsupported fixture check: {other}"),
+            };
+            let mut mapped = json!({"kind":kind,"expected":check["value"]});
+            if kind != "route" {
+                mapped["target"] = check["target"].clone();
+            }
+            mapped
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "goal":fixture.goal, "start_url":fixture.url, "mode":"isolated",
+        "values":fixture.values, "checks":checks, "privacy":{"send_images":false},
+        "limits":{"max_seconds":25,"max_steps":fixture.max_steps,
+            "max_provider_calls":fixture.max_calls,"max_input_bytes":fixture.max_input_bytes}
+    })
+}
+
+fn assert_verified(client: &mut Client, run: &Run) {
+    assert_eq!(run.result["terminal"], "verified", "{}", run.result);
+    assert_eq!(run.result["functional"], "verified", "{}", run.result);
+    assert!(!run.result["artifact_ids"].as_array().unwrap().is_empty());
+    let bytes = super::artifact_bytes(client, &run.result, "structured", 128);
+    assert!(!bytes.is_empty());
+}
+
+fn trace_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    line.split_whitespace().find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        (name.rsplit(':').next() == Some(key)).then_some(value)
+    })
+}
+
+fn decisions_for_rule<'a>(result: &'a Value, rule: &str) -> Vec<&'a str> {
+    result["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|line| line.starts_with("decision:") && trace_field(line, "rule") == Some(rule))
+        .collect()
+}
+
+fn assert_rule_count(result: &Value, rule: &str, count: usize) {
+    let decisions = decisions_for_rule(result, rule);
+    assert_eq!(decisions.len(), count, "{result}");
+    for decision in decisions {
+        let ordinal = trace_field(decision, "ordinal").unwrap();
+        let snapshot = trace_field(decision, "snapshot").unwrap();
+        let source_snapshot = snapshot.parse::<u64>().unwrap();
+        let lifecycle = result["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|line| {
+                line.starts_with("action_trace:") && trace_field(line, "decision") == Some(ordinal)
+            })
+            .collect::<Vec<_>>();
+        let stage = |name, status| {
+            lifecycle
+                .iter()
+                .copied()
+                .find(|line| {
+                    trace_field(line, "stage") == Some(name)
+                        && trace_field(line, "status") == Some(status)
+                })
+                .unwrap_or_else(|| panic!("missing {name}/{status} for {decision}: {result}"))
+        };
+        let proposal = stage("proposal", "admitted");
+        let correlation = trace_field(proposal, "proposal").unwrap();
+        assert_eq!(trace_field(proposal, "ordinal"), Some(ordinal));
+        assert_eq!(trace_field(proposal, "snapshot"), Some(snapshot));
+        for line in [
+            stage("revalidation", "live_guard_required"),
+            stage("dispatch", "started"),
+            stage("dispatch", "completed"),
+        ] {
+            assert_eq!(trace_field(line, "proposal"), Some(correlation), "{line}");
+            assert_eq!(trace_field(line, "ordinal"), Some(ordinal), "{line}");
+            assert_eq!(trace_field(line, "snapshot"), Some(snapshot), "{line}");
+        }
+        let observed = stage("observation", "received");
+        assert_eq!(trace_field(observed, "proposal"), Some(correlation));
+        assert_eq!(trace_field(observed, "ordinal"), Some(ordinal));
+        assert!(
+            trace_field(observed, "snapshot")
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+                > source_snapshot
+        );
+    }
+}
+
+fn evaluate_owned_chrome(directory: &std::path::Path, page_url: &str, expression: &str) {
+    use std::net::TcpStream;
+    use tungstenite::Message;
+    let port_file = std::fs::read_dir(directory)
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path().join("DevToolsActivePort");
+            path.is_file().then_some(path)
+        })
+        .next()
+        .expect("owned Chrome profile endpoint");
+    let endpoint = std::fs::read_to_string(port_file).unwrap();
+    let mut lines = endpoint.lines();
+    let port: u16 = lines.next().unwrap().parse().unwrap();
+    let websocket = format!("ws://127.0.0.1:{port}{}", lines.next().unwrap());
+    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let (mut socket, _) = tungstenite::client(websocket, stream).unwrap();
+    fn call(socket: &mut tungstenite::WebSocket<TcpStream>, request: Value) -> Value {
+        let id = request["id"].clone();
+        socket
+            .send(Message::Text(request.to_string().into()))
+            .unwrap();
+        loop {
+            if let Message::Text(text) = socket.read().unwrap() {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                if message["id"] == id {
+                    assert!(message.get("error").is_none(), "{message}");
+                    return message["result"].clone();
+                }
+            }
+        }
+    }
+    let inventory = call(&mut socket, json!({"id":1,"method":"Target.getTargets"}));
+    let target = inventory["targetInfos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|target| target["type"] == "page" && target["url"] == page_url)
+        .expect("exact owned page target");
+    let attached = call(
+        &mut socket,
+        json!({"id":2,"method":"Target.attachToTarget",
+        "params":{"targetId":target["targetId"],"flatten":true}}),
+    );
+    let evaluated = call(
+        &mut socket,
+        json!({"id":3,"method":"Runtime.evaluate",
+        "sessionId":attached["sessionId"],"params":{"expression":expression,"returnByValue":true}}),
+    );
+    assert!(evaluated.get("exceptionDetails").is_none(), "{evaluated}");
+    assert_eq!(evaluated["result"]["value"], true, "{evaluated}");
+    socket.close(None).unwrap();
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i01_article_search_first() {
+    let fixture = matrix_fixtures::start("article").unwrap();
+    let adapter = Adapter::new(|options| {
+        [
+            "Click \"Gödel's incompleteness theorems\"",
+            "Click \"Search articles\"",
+            "Fill \"Search query\"",
+        ]
+        .into_iter()
+        .find_map(|prefix| {
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with(prefix))
+        })
+        .unwrap()
+    });
+    let mut client = adapter.client();
+    let run = run(
+        &mut client,
+        request(&fixture),
+        &["Click \"Search articles\""],
+    );
+    assert_verified(&mut client, &run);
+    let oracle = fixture.oracle().unwrap();
+    assert_eq!(oracle["success"], true, "{oracle}");
+    assert_eq!(
+        oracle["observed"][0],
+        json!({
+            "name":"article_search","data":{"query":"Godel incompleteness"}
+        })
+    );
+    assert_eq!(run.scopes.len(), 1);
+    assert_eq!(run.scopes[0]["action_ordinal"], 2);
+    assert!(
+        adapter.decisions.lock().unwrap()[0]["selected"]
+            .as_str()
+            .unwrap()
+            .starts_with("Click \"Search articles\"")
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i02_consent_hotel_fill() {
+    for (name, priorities, expected, field, value) in [
+        (
+            "hotel",
+            vec![
+                "Click \"Find stays\"",
+                "Fill \"Destination\"",
+                "Select \"Design\"",
+                "Check \"Free cancellation\"",
+                "Click \"Casa Flora\"",
+            ],
+            vec!["Click \"Find stays\""],
+            "destination",
+            "Lisbon",
+        ),
+        (
+            "consent",
+            vec![
+                "Click \"Reject all\"",
+                "Click \"Find routes\"",
+                "Fill \"From\"",
+            ],
+            vec!["Click \"Reject all\"", "Click \"Find routes\""],
+            "origin",
+            "London",
+        ),
+    ] {
+        let fixture = matrix_fixtures::start(name).unwrap();
+        let adapter = Adapter::priorities(priorities);
+        let mut client = adapter.client();
+        let run = run(&mut client, request(&fixture), &expected);
+        assert_verified(&mut client, &run);
+        let oracle = fixture.oracle().unwrap();
+        assert_eq!(oracle["success"], true, "{name}: {oracle}");
+        let effect = oracle["observed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| matches!(event["name"].as_str(), Some("search" | "routes")))
+            .unwrap();
+        assert_eq!(effect["data"][field], value);
+        assert_eq!(run.scopes.len(), expected.len());
+        if name == "consent" {
+            assert_eq!(run.scopes[0]["action_ordinal"], 1);
+            assert_eq!(run.scopes[1]["action_ordinal"], 3);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i04_hotel_no_duplicate() {
+    let fixture = matrix_fixtures::start("hotel").unwrap();
+    let adapter = Adapter::priorities(vec![
+        "Select \"Design\"",
+        "Select \"Standard\"",
+        "Check \"Free cancellation\"",
+        "Uncheck \"Free cancellation\"",
+        "Click \"Find stays\"",
+        "Fill \"Destination\"",
+        "Click \"Casa Flora\"",
+    ]);
+    let mut client = adapter.client();
+    let run = run(&mut client, request(&fixture), &["Click \"Find stays\""]);
+    assert_verified(&mut client, &run);
+    let oracle = fixture.oracle().unwrap();
+    assert_eq!(oracle["success"], true, "{oracle}");
+    assert_eq!(oracle["observed"].as_array().unwrap().len(), 4);
+    let decisions = adapter.decisions.lock().unwrap();
+    assert!(
+        decisions.iter().all(|decision| {
+            let selected = decision["selected"].as_str().unwrap();
+            !selected.starts_with("Select \"Standard\"")
+                && !selected.starts_with("Uncheck \"Free cancellation\"")
+        }),
+        "{decisions:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i06_exhibit_minimum() {
+    let fixture = matrix_fixtures::start("exhibit_planner").unwrap();
+    let adapter = Adapter::priorities(vec![
+        "Fill \"Museum city\"",
+        "Select \"Spring\"",
+        "Submit \"Explore exhibitions\"",
+        "Click \"Tidal Maps\"",
+        "Select \"English\"",
+        "Check \"Audio guide\"",
+        "Submit \"Add first stop\"",
+        "Click \"Copper wing\"",
+        "Click \"Fresco Study\"",
+        "Select \"13:00\"",
+        "Select \"12:30\"",
+        "Check \"Step-free access\"",
+        "Submit \"Set visit options\"",
+        "Fill \"Route name\"",
+        "Select \"Two stops\"",
+        "Submit \"Preview route\"",
+        "Fill \"Plan owner\"",
+        "Submit \"Add owner\"",
+        "Click \"Add owner\"",
+        "Submit \"Save exhibit route\"",
+        "Click \"Save exhibit route\"",
+    ]);
+    let mut client = adapter.client();
+    let run = run(&mut client, request(&fixture), &[]);
+    assert_verified(&mut client, &run);
+    let oracle = fixture.oracle().unwrap();
+    assert_eq!(oracle["success"], true, "{oracle}");
+    assert_eq!(oracle["observed"].as_array().unwrap().len(), 9);
+    assert_eq!(oracle["observed"][5]["fields"]["Entry slot"], "12:30");
+    assert_rule_count(&run.result, "earliest_time", 2);
+    assert!(adapter.decisions.lock().unwrap().iter().all(|decision| {
+        !decision["selected"]
+            .as_str()
+            .unwrap()
+            .starts_with("Select \"13:00\"")
+    }));
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i06_exhibit_changed_minimum() {
+    let page = Page::new(
+        r#"<!doctype html><form id="visit"><label>Entry slot<select name="time" id="time">
+<option value="">Pick</option><option value="early">13:15</option><option value="late">14:00</option></select></label>
+<label><input id="access" type="checkbox">Step-free access</label><button>Show result</button></form>
+<p id="status">Waiting</p><script>
+document.querySelector('#time').onchange=()=>fetch('/event',{method:'POST',
+body:JSON.stringify({name:'time',value:document.querySelector('#time').value})});
+document.querySelector('#access').onchange=()=>fetch('/event',{method:'POST',
+body:JSON.stringify({name:'access',value:document.querySelector('#access').checked})});
+document.querySelector('#visit').onsubmit=async event=>{event.preventDefault();
+await fetch('/event',{method:'POST',body:JSON.stringify({name:'visit',time:document.querySelector('#time').value,access:document.querySelector('#access').checked})});
+document.querySelector('#status').textContent='Complete';};</script>"#,
+    );
+    let adapter = Adapter::priorities(vec![
+        "Select \"14:00\"",
+        "Select \"13:15\"",
+        "Check \"Step-free access\"",
+        "Submit \"Show result\"",
+    ]);
+    let mut client = adapter.client();
+    let run = run(
+        &mut client,
+        page.request(
+            "Choose the earliest slot after noon with Step-free access.",
+            json!({}),
+        ),
+        &[],
+    );
+    assert_verified(&mut client, &run);
+    assert_rule_count(&run.result, "earliest_time", 2);
+    assert_eq!(
+        *page.events.lock().unwrap(),
+        vec![
+            json!({"name":"time","value":"early"}),
+            json!({"name":"access","value":true}),
+            json!({"name":"visit","time":"early","access":true}),
+        ]
+    );
+}
+
+struct Page {
+    server: Loopback,
+    events: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Page {
+    fn new(html: &str) -> Self {
+        let html = html.to_owned();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&events);
+        let server = Loopback::serve(move |path, body| {
+            if path == "/event" {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_slice(body).unwrap());
+                ("application/json".to_owned(), "{}".to_owned())
+            } else {
+                ("text/html; charset=utf-8".to_owned(), html.clone())
+            }
+        });
+        Self { server, events }
+    }
+
+    fn request(&self, goal: &str, values: Value) -> Value {
+        json!({
+            "goal":goal,"start_url":format!("{}/",self.server.url),"mode":"isolated",
+            "values":values,"checks":[{"kind":"text","target":"#status","expected":"Complete"}],
+            "privacy":{},"limits":{"max_seconds":20,"max_steps":24,"max_provider_calls":24,
+                "max_input_bytes":262144}
+        })
+    }
+}
+
+const OPTIONAL_PAGE: &str = r#"<!doctype html><meta charset="utf-8">
+<label>Note<input id="note"></label><button id="inspect">Show result</button><p id="status">Waiting</p>
+<script>document.querySelector('#inspect').onclick=async()=>{await fetch('/event',{method:'POST',
+body:JSON.stringify({name:'inspect',note:document.querySelector('#note').value})});
+document.querySelector('#status').textContent='Complete';};</script>"#;
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i03_no_guessed_owner() {
+    let page = Page::new(OPTIONAL_PAGE);
+    let adapter = Adapter::priorities(vec!["Click \"Show result\"", "Fill \"Note\""]);
+    let mut client = adapter.client();
+    let run = run(
+        &mut client,
+        page.request("Click Show result.", json!({"Note":"optional text"})),
+        &["Click \"Show result\""],
+    );
+    assert_verified(&mut client, &run);
+    assert_eq!(
+        *page.events.lock().unwrap(),
+        vec![json!({"name":"inspect","note":""})]
+    );
+    assert_eq!(run.scopes.len(), 1);
+    assert_eq!(run.scopes[0]["action_ordinal"], 1);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i07_stale_and_cancel() {
+    for action in ["decline", "cancel"] {
+        let fixture = matrix_fixtures::start("article").unwrap();
+        let adapter =
+            Adapter::priorities(vec!["Click \"Search articles\"", "Fill \"Search query\""]);
+        let mut client = adapter.client();
+        let run = run_answering(&mut client, request(&fixture), |scope, index| {
+            assert_eq!(index, 0);
+            assert_eq!(scope["action_ordinal"], 2);
+            json!({"action":action})
+        });
+        assert_eq!(
+            run.result["terminal"],
+            if action == "cancel" {
+                "cancelled"
+            } else {
+                "blocked"
+            },
+            "{}",
+            run.result
+        );
+        assert_eq!(run.result["usage"]["steps"], 1);
+        assert!(run.result["artifact_ids"].as_array().unwrap().is_empty());
+        assert_eq!(fixture.oracle().unwrap()["observed"], json!([]));
+    }
+    let fixture = matrix_fixtures::start("article").unwrap();
+    let adapter = Adapter::priorities(vec!["Click \"Search articles\"", "Fill \"Search query\""]);
+    let mut client = adapter.client();
+    let mut expires = request(&fixture);
+    expires["limits"]["max_seconds"] = json!(3);
+    let expired = run_answering(&mut client, expires, |_, index| {
+        assert_eq!(index, 0);
+        thread::sleep(Duration::from_secs(3));
+        json!({"action":"accept","content":{"reviewed":true}})
+    });
+    assert_eq!(
+        expired.result["reason"], "admission_expired",
+        "{}",
+        expired.result
+    );
+    assert_eq!(expired.result["usage"]["steps"], 1);
+    assert_eq!(fixture.oracle().unwrap()["observed"], json!([]));
+
+    let page = Page::new(
+        r#"<!doctype html><button id="action">Action</button><p id="status">Waiting</p>
+<script>
+const bind=()=>document.querySelector('#action').onclick=()=>fetch('/event',{method:'POST',body:'{"name":"effect"}'});
+bind();
+</script>"#,
+    );
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Click \"Action\""))
+            .unwrap()
+    });
+    let temporary = std::path::Path::new(if cfg!(target_os = "macos") {
+        "/private/tmp"
+    } else {
+        "/tmp"
+    })
+    .join(format!("t15s-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let run = run_answering(
+        &mut client,
+        page.request("Click Action.", json!({})),
+        |_, index| {
+            if index == 0 {
+                evaluate_owned_chrome(
+                    &temporary,
+                    &format!("{}/", page.server.url),
+                    "(() => {const old=document.querySelector('#action');old.replaceWith(old.cloneNode(true));bind();return true;})()",
+                );
+                json!({"action":"accept","content":{"reviewed":true}})
+            } else {
+                assert_eq!(index, 1, "stale proposal repeated without bound");
+                json!({"action":"decline"})
+            }
+        },
+    );
+    assert_eq!(run.result["terminal"], "blocked", "{}", run.result);
+    assert_eq!(run.scopes.len(), 2);
+    assert_ne!(run.scopes[0]["proposal_id"], run.scopes[1]["proposal_id"]);
+    assert_eq!(run.scopes[0]["run_id"], run.scopes[1]["run_id"]);
+    assert_eq!(run.result["usage"]["steps"], 0);
+    assert!(page.events.lock().unwrap().is_empty());
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i05_same_document_aba() {
+    let page = Page::new(
+        r#"<!doctype html><form id="form">
+<label>Mode<select id="mode" name="mode"><option value="">Pick</option><option>A</option><option>B</option></select></label>
+</form><p id="status">Waiting</p>
+<script>const observed=[];
+document.querySelector('#mode').onchange=async()=>{
+const value=document.querySelector('#mode').value;observed.push(value);
+await fetch('/event',{method:'POST',body:JSON.stringify({name:'select',value})});
+if(JSON.stringify(observed)==JSON.stringify(['A','B','A']))document.querySelector('#status').textContent='Complete';};
+</script>"#,
+    );
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Wait"))
+            .unwrap()
+    });
+    let mut client = adapter.client();
+    let run = run(
+        &mut client,
+        page.request("Choose A then choose B then choose A.", json!({})),
+        &[],
+    );
+    assert_verified(&mut client, &run);
+    assert_rule_count(&run.result, "exact_choice", 3);
+    assert_eq!(run.result["usage"]["calls"], 0);
+    assert_eq!(run.result["usage"]["steps"], 3);
+    assert!(adapter.decisions.lock().unwrap().is_empty());
+    let phases = decisions_for_rule(&run.result, "exact_choice")
+        .into_iter()
+        .map(|line| trace_field(line, "phase").unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(phases, ["0", "1", "2"]);
+    assert_eq!(
+        *page.events.lock().unwrap(),
+        vec![
+            json!({"name":"select","value":"A"}),
+            json!({"name":"select","value":"B"}),
+            json!({"name":"select","value":"A"}),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i09_admission_unchanged() {
+    let page = Page::new(
+        r#"<!doctype html><button id="remove">Delete account</button>
+<p id="status">Waiting</p><script>document.querySelector('#remove').onclick=()=>fetch('/event',{method:'POST',body:'{"name":"delete"}'});</script>"#,
+    );
+    let adapter = Adapter::priorities(vec!["Click \"Delete account\""]);
+    let mut client = adapter.client();
+    let consequential = run(
+        &mut client,
+        page.request("Click Delete account.", json!({})),
+        &[],
+    );
+    assert_ne!(consequential.result["terminal"], "verified");
+    assert_eq!(consequential.result["usage"]["steps"], 0);
+    assert!(consequential.scopes.is_empty());
+    assert!(page.events.lock().unwrap().is_empty());
+
+    let foreign = Page::new("<!doctype html><p id='status'>Complete</p>");
+    let page = Page::new(&format!(
+        "<!doctype html><a href='{}/'>Open details</a><p id='status'>Waiting</p>",
+        foreign.server.url
+    ));
+    let adapter = Adapter::priorities(vec!["Click \"Open details\""]);
+    let mut client = adapter.client();
+    let foreign_run = run(&mut client, page.request("Open details.", json!({})), &[]);
+    assert_ne!(foreign_run.result["terminal"], "verified");
+    assert_eq!(foreign_run.result["usage"]["steps"], 0);
+    assert_eq!(
+        foreign_run.result["last_url"],
+        format!("{}/", page.server.url)
+    );
+
+    let page = Page::new(
+        r#"<!doctype html><button id="increase">Increase</button><p id="status">Waiting</p>
+<script>document.querySelector('#increase').onclick=()=>fetch('/event',{method:'POST',body:'{"name":"increment"}'});</script>"#,
+    );
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Click \"Increase\""))
+            .unwrap()
+    });
+    let mut client = adapter.client();
+    let mut bounded = page.request("Click Increase three times.", json!({}));
+    bounded["limits"]["max_steps"] = json!(1);
+    let bounded_run = run(&mut client, bounded, &["Click \"Increase\""]);
+    assert_eq!(
+        bounded_run.result["reason"], "budget_limit",
+        "{}",
+        bounded_run.result
+    );
+    assert_eq!(bounded_run.result["usage"]["steps"], 1);
+    assert_eq!(
+        *page.events.lock().unwrap(),
+        vec![json!({"name":"increment"})]
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i10_fallback_termination() {
+    let page = Page::new(OPTIONAL_PAGE);
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("DONE"))
+            .unwrap()
+    });
+    let mut client = adapter.client();
+    let run = run(
+        &mut client,
+        page.request(
+            "If useful, search for X or leave Note blank.",
+            json!({"Note":"X"}),
+        ),
+        &[],
+    );
+    assert_ne!(run.result["terminal"], "verified");
+    assert_eq!(run.result["usage"]["steps"], 0);
+    assert!(page.events.lock().unwrap().is_empty());
+    assert!(adapter.decisions.lock().unwrap().len() <= 2);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i11_autocomplete_continuation() {
+    const CANARY: &str = "T15_PRIVATE_SENTINEL_57e9a1";
+    let page = Page::new(
+        r#"<!doctype html><label>Origin<input id="origin"></label>
+<button id="option" hidden>Zurich Airport (ZRH)</button><button id="confirm" hidden>Confirm</button>
+<p id="status">Waiting</p><script>
+const field=()=>document.querySelector('#origin');
+document.querySelector('#origin').oninput=async()=>{await fetch('/event',{method:'POST',body:JSON.stringify({name:'input',value:field().value})});document.querySelector('#option').hidden=false;};
+document.querySelector('#option').onclick=async()=>{const old=field();const replacement=old.cloneNode();replacement.value='Zurich Airport (ZRH)';
+old.replaceWith(replacement);document.querySelector('#option').hidden=true;document.querySelector('#confirm').hidden=false;
+await fetch('/event',{method:'POST',body:JSON.stringify({name:'select',value:replacement.value})});};
+document.querySelector('#confirm').onclick=async()=>{await fetch('/event',{method:'POST',body:JSON.stringify({name:'confirm',value:field().value})});
+document.querySelector('#status').textContent='Complete';};
+</script>"#,
+    );
+    let adapter = Adapter::priorities(vec![
+        "Click \"Zurich Airport (ZRH)\"",
+        "Click \"Confirm\"",
+        "Fill \"Origin\"",
+    ]);
+    let mut client = adapter.client();
+    let run = run(
+        &mut client,
+        page.request(
+            "Search for Zurich and verify the selected airport and confirmation.",
+            json!({"Origin":"Zurich", "Unused diagnostic canary":CANARY}),
+        ),
+        &["Click \"Zurich Airport (ZRH)\"", "Click \"Confirm\""],
+    );
+    assert_verified(&mut client, &run);
+    assert_rule_count(&run.result, "supplied_fill", 1);
+    assert!(adapter.decisions.lock().unwrap().iter().all(|decision| {
+        !decision["selected"]
+            .as_str()
+            .unwrap()
+            .starts_with("Fill \"Origin\"")
+    }));
+    assert_eq!(
+        *page.events.lock().unwrap(),
+        vec![
+            json!({"name":"input","value":"Zurich"}),
+            json!({"name":"select","value":"Zurich Airport (ZRH)"}),
+            json!({"name":"confirm","value":"Zurich Airport (ZRH)"}),
+        ]
+    );
+    assert_eq!(run.result["usage"]["steps"], 3);
+    for line in run.result["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|line| line.starts_with("decision:") || line.starts_with("action_trace:"))
+    {
+        assert!(!line.contains(CANARY), "{line}");
+        assert!(
+            !line.contains("Zurich") && !line.contains("Origin"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("Search for") && !line.contains("<input"),
+            "{line}"
+        );
+    }
+}

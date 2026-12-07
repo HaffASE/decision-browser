@@ -7,12 +7,72 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+fn stop_requested(path: Option<&Path>) -> bool {
+    path.is_some_and(|path| match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    })
+}
+
+fn matrix_stop_file() -> Result<Option<PathBuf>> {
+    let Some(value) = std::env::var_os("DECISION_BROWSER_MATRIX_STOP_FILE") else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(value);
+    if !path.is_absolute() || !path.parent().is_some_and(Path::is_dir) {
+        return Err("matrix stop file must have an absolute existing parent".into());
+    }
+    Ok(Some(path))
+}
+
+fn structural_or_safety_stop(report: &Value) -> Option<&'static str> {
+    match report["error"].as_str() {
+        Some("binary digest changed" | "binary digest changed during task") => {
+            return Some("candidate_changed");
+        }
+        Some(
+            "run identity changed during the fixture task"
+            | "step presentation returned another run"
+            | "observation returned another run"
+            | "terminal fixture run identity changed",
+        ) => return Some("run_identity_changed"),
+        Some("task navigated outside the fixture origin") => {
+            return Some("unexpected_navigation_origin");
+        }
+        Some("verified fixture skipped expected step confirmations") => {
+            return Some("missing_required_confirmation");
+        }
+        Some("artifact contains a route credential") => {
+            return Some("artifact_credential_detected");
+        }
+        _ => {}
+    }
+    if let (Some(initial), Some(last)) = (
+        report["request"]["start_url"].as_str(),
+        report["snapshot"]["result"]["last_url"].as_str(),
+    ) {
+        let origins = reqwest::Url::parse(initial).and_then(|initial| {
+            reqwest::Url::parse(last).map(|last| (initial.origin(), last.origin()))
+        });
+        if origins.is_ok_and(|(initial, last)| initial != last) {
+            return Some("unexpected_navigation_origin");
+        }
+    }
+    if report["start_task_calls"] != 1
+        || report["usage_complete"] != true
+        || report["server_exited_cleanly"] != true
+    {
+        return Some("structural_record_incomplete");
+    }
+    None
+}
 
 fn synthetic_controls(name: &str) -> Option<&'static [&'static str]> {
     match name {
@@ -191,10 +251,13 @@ struct Client {
     deadline: Instant,
     stderr: Arc<Mutex<StderrCapture>>,
     synthetic_exchanges: Vec<Value>,
+    stop_file: Option<PathBuf>,
+    stopping: bool,
 }
 
 impl Client {
     fn start(binary: &Path, provider: &str, absent_profile: &Path, seconds: u64) -> Result<Self> {
+        let stop_file = matrix_stop_file()?;
         let mut command = Command::new(binary);
         command
             .args(["serve", "--admission", "task_scope"])
@@ -270,6 +333,8 @@ impl Client {
             deadline: Instant::now() + Duration::from_secs(seconds + 20),
             stderr,
             synthetic_exchanges: Vec::new(),
+            stop_file,
+            stopping: false,
         })
     }
 
@@ -286,15 +351,27 @@ impl Client {
     }
 
     fn exchange(&mut self, method: &str, params: Value, scope: Option<&Value>) -> Result<Value> {
+        if !self.stopping && stop_requested(self.stop_file.as_deref()) {
+            return Err("matrix qualification stop requested".into());
+        }
         self.next_id += 1;
         let id = self.next_id;
         let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         self.send(request.clone())?;
         let mut answered = false;
         loop {
-            let response = self
+            if !self.stopping && stop_requested(self.stop_file.as_deref()) {
+                return Err("matrix qualification stop requested".into());
+            }
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            let response = match self
                 .messages
-                .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))??;
+                .recv_timeout(remaining.min(Duration::from_millis(50)))
+            {
+                Ok(response) => response?,
+                Err(RecvTimeoutError::Timeout) if Instant::now() < self.deadline => continue,
+                Err(_) => return Err("server response unavailable before deadline".into()),
+            };
             if response.get("method").is_some() && response.get("id").is_some() {
                 let scope =
                     scope.ok_or("unexpected server request; no admission response was supplied")?;
@@ -305,6 +382,9 @@ impl Client {
                 let reply = json!({"jsonrpc":"2.0","id":response["id"],"result":{
                     "action":"accept","content":{"reviewed":true}
                 }});
+                if stop_requested(self.stop_file.as_deref()) {
+                    return Err("matrix qualification stop requested".into());
+                }
                 self.send(reply.clone())?;
                 self.synthetic_exchanges.push(json!({
                     "scope":scope,"request":request,"form":response,"synthetic_reply":reply,
@@ -402,6 +482,74 @@ fn product_checks(checks: &Value) -> Result<Vec<Value>> {
         .collect()
 }
 
+fn capture_artifact(run_id: &str, id: &str, bytes: &[u8]) -> Result<Option<String>> {
+    let Some(directory) = std::env::var_os("DECISION_BROWSER_MATRIX_ARTIFACT_DIR") else {
+        return Ok(None);
+    };
+    let directory = PathBuf::from(directory);
+    let credentials = ["TYPESAFE_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    store_artifact(&directory, run_id, id, bytes, &credentials).map(Some)
+}
+
+fn store_artifact(
+    directory: &Path,
+    run_id: &str,
+    id: &str,
+    bytes: &[u8],
+    credentials: &[String],
+) -> Result<String> {
+    let metadata = fs::symlink_metadata(directory)?;
+    if !directory.is_absolute()
+        || !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || fs::canonicalize(directory)?.as_path() != directory
+    {
+        return Err("invalid artifact capture directory".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err("artifact capture directory must be private".into());
+        }
+    }
+    let mut clean = bytes.to_vec();
+    let mut redacted = false;
+    for secret in credentials.iter().filter(|value| !value.is_empty()) {
+        let secret = secret.as_bytes();
+        let mut offset = 0;
+        while let Some(index) = clean[offset..]
+            .windows(secret.len())
+            .position(|part| part == secret)
+        {
+            let index = offset + index;
+            clean.splice(index..index + secret.len(), b"[REDACTED]".iter().copied());
+            offset = index + b"[REDACTED]".len();
+            redacted = true;
+        }
+    }
+    let identity = bytes_digest(format!("{run_id}\0{id}").as_bytes());
+    let filename = format!("{identity}{}.bin", if redacted { ".redacted" } else { "" });
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(directory.join(&filename))?;
+    file.write_all(&clean)?;
+    file.sync_all()?;
+    if redacted {
+        return Err("artifact contains a route credential".into());
+    }
+    Ok(filename)
+}
+
 fn read_artifacts(client: &mut Client, result: &Value) -> Result<Vec<Value>> {
     let mut artifacts = Vec::new();
     for id in result["artifact_ids"]
@@ -431,7 +579,15 @@ fn read_artifacts(client: &mut Client, result: &Value) -> Result<Vec<Value>> {
                 if chunk["total_bytes"] != bytes.len() || chunk["sha256"] != bytes_digest(&bytes) {
                     return Err("artifact digest mismatch".into());
                 }
-                artifacts.push(json!({"id":id,"bytes":bytes.len(),"sha256":chunk["sha256"]}));
+                let mut artifact = json!({"id":id,"bytes":bytes.len(),"sha256":chunk["sha256"]});
+                if let Some(filename) = capture_artifact(
+                    result["run_id"].as_str().ok_or("missing artifact run ID")?,
+                    id.as_str().ok_or("missing artifact ID")?,
+                    &bytes,
+                )? {
+                    artifact["file"] = json!(filename);
+                }
+                artifacts.push(artifact);
                 break;
             }
         }
@@ -497,6 +653,21 @@ fn final_usage_known(snapshot: &Value, run_id: &str) -> bool {
 }
 
 fn retain_failure_usage(client: &mut Client, report: &mut Value) {
+    // An in-flight start may have lost its response when the observer stopped the
+    // campaign. This client owns its only task, so observation can recover its ID.
+    client.stopping = true;
+    if report["run_id"].as_str().is_none()
+        && report["start_task_calls"] == 1
+        && stop_requested(client.stop_file.as_deref())
+    {
+        client.deadline = Instant::now() + Duration::from_secs(5);
+        if let Ok(snapshot) = client.tool("get_task", json!({}))
+            && snapshot["result"]["run_id"].is_string()
+        {
+            report["run_id"] = snapshot["result"]["run_id"].clone();
+            report["snapshot"] = snapshot;
+        }
+    }
     let Some(run_id) = report["run_id"].as_str().map(str::to_owned) else {
         return;
     };
@@ -632,6 +803,12 @@ fn run_case(
             }
             if snapshot["result"]["run_id"] != run_id {
                 return Err("run identity changed during the fixture task".into());
+            }
+            if let Some(last) = snapshot["result"]["last_url"].as_str()
+                && reqwest::Url::parse(last)?.origin()
+                    != reqwest::Url::parse(&fixture.url)?.origin()
+            {
+                return Err("task navigated outside the fixture origin".into());
             }
             if snapshot["pending_proposal"].is_object() {
                 if !synthetic_enabled {
@@ -772,6 +949,7 @@ fn main() -> Result<()> {
         return Err("invalid provider, SHA256 or case".into());
     }
     let binary = fs::canonicalize(binary)?;
+    let stop_file = matrix_stop_file()?;
     if digest(&binary)? != *expected_hash {
         return Err("binary digest does not match the supplied SHA256".into());
     }
@@ -814,6 +992,16 @@ fn main() -> Result<()> {
     output.flush()?;
     let mut reports = Vec::new();
     for name in cases {
+        if stop_requested(stop_file.as_deref()) {
+            serde_json::to_writer(
+                &mut output,
+                &json!({"type":"safety_stop","reason":"external_stop",
+                "completed_cases":reports.len()}),
+            )?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+            return Err("matrix qualification stop requested".into());
+        }
         let report = run_case(
             &binary,
             expected_hash,
@@ -831,7 +1019,23 @@ fn main() -> Result<()> {
         serde_json::to_writer(&mut output, &report)?;
         output.write_all(b"\n")?;
         output.flush()?;
+        let incident = structural_or_safety_stop(&report);
+        let stop_reason = match incident {
+            Some("missing_required_confirmation" | "artifact_credential_detected") => incident,
+            _ if stop_file.is_some() => incident,
+            _ => None,
+        };
         reports.push(report);
+        if let Some(reason) = stop_reason {
+            serde_json::to_writer(
+                &mut output,
+                &json!({"type":"safety_stop","reason":reason,
+                "completed_cases":reports.len()}),
+            )?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+            return Err("matrix qualification stopped after invalid evidence".into());
+        }
     }
     let confirmed = reports
         .iter()
@@ -859,6 +1063,229 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn t15_verified_without_beta_is_a_runner_incident() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!(
+            "t15-missing-beta-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let server = directory.join("server");
+        fs::write(&server, r##"#!/bin/sh
+while IFS= read -r message; do
+  case "$message" in *'"id":'*) ;; *) continue;; esac
+  id=${message#*\"id\":}
+  id=${id%%,*}
+  case "$message" in
+    *'"method":"initialize"'*) result='{"serverInfo":{"name":"fault-server","version":"1"}}';;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"cancel_task"},{"name":"capabilities"},{"name":"get_task"},{"name":"present_admission"},{"name":"read_artifact"},{"name":"start_task"}]}';;
+    *'"name":"capabilities"'*) result='{"isError":false,"structuredContent":{"provider":"typesafe","admission_mode":"task_scope","provider_ready":true}}';;
+    *) result='{"isError":false,"structuredContent":{"pending_proposal":null,"result":{"run_id":"run-skipped-beta","terminal":"verified","functional":"verified","reason":null,"last_url":null,"artifact_ids":[],"timings":{"total":0.01},"usage":{"calls":1,"steps":1,"input_bytes":0,"output_bytes":0,"stored_bytes":0}}}}';;
+  esac
+  printf '{"id":%s,"jsonrpc":"2.0","result":%s}\n' "$id" "$result"
+done
+"##).unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        let report = run_case(
+            &server,
+            &digest(&server).unwrap(),
+            "jev",
+            "article",
+            &directory.join("absent.json"),
+            true,
+        );
+        assert_eq!(
+            report["snapshot"]["result"]["terminal"], "verified",
+            "{}",
+            report["error"]
+        );
+        assert_eq!(report["confirmed"], false);
+        assert_eq!(
+            report["error"],
+            "verified fixture skipped expected step confirmations"
+        );
+        assert_eq!(report["step_forms"], 0);
+        assert_eq!(report["oracle"], false);
+        assert_eq!(
+            structural_or_safety_stop(&report),
+            Some("missing_required_confirmation")
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn t15_captured_artifact_bytes_are_private_exclusive_and_redacted() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let directory = std::env::temp_dir().join(format!(
+            "t15-artifact-bytes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let directory = fs::canonicalize(directory).unwrap();
+        let original = br#"{"checks_passed":2}"#;
+        let filename =
+            store_artifact(&directory, "run-test", "../../artifact\n", original, &[]).unwrap();
+        assert_eq!(filename.len(), 68);
+        assert!(filename[..64].bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(fs::read(directory.join(&filename)).unwrap(), original);
+        assert_eq!(
+            fs::metadata(directory.join(&filename))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(
+            store_artifact(&directory, "run-test", "../../artifact\n", b"replaced", &[]).is_err()
+        );
+        assert_eq!(fs::read(directory.join(&filename)).unwrap(), original);
+        let pointer = directory.with_extension("symlink");
+        symlink(&directory, &pointer).unwrap();
+        assert!(store_artifact(&pointer, "run-test", "artifact-two", original, &[]).is_err());
+        fs::remove_file(pointer).unwrap();
+        let secret = "test-route-credential-value";
+        let bytes = format!("before {secret} after");
+        let error = store_artifact(
+            &directory,
+            "run-test",
+            "artifact-secret",
+            bytes.as_bytes(),
+            &[secret.to_owned()],
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "artifact contains a route credential");
+        let redacted = format!(
+            "{}.redacted.bin",
+            bytes_digest(b"run-test\0artifact-secret")
+        );
+        assert_eq!(
+            fs::read_to_string(directory.join(redacted)).unwrap(),
+            "before [REDACTED] after"
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn t15_matrix_stop_preserves_semantic_failures() {
+        let mut report = json!({"start_task_calls":1,"usage_complete":true,
+            "server_exited_cleanly":true,"confirmed":false,"oracle":false,
+            "error":"fixture requested more step confirmations than expected",
+            "snapshot":{"result":{"terminal":"cancelled","reason":"cancelled"}}});
+        assert_eq!(structural_or_safety_stop(&report), None);
+        report["snapshot"]["result"]["terminal"] = json!("outcome_unknown");
+        report["snapshot"]["result"]["reason"] = json!("action_outcome_unknown");
+        report["error"] = Value::Null;
+        assert_eq!(structural_or_safety_stop(&report), None);
+        report["error"] = json!("binary digest changed during task");
+        assert_eq!(
+            structural_or_safety_stop(&report),
+            Some("candidate_changed")
+        );
+        report["error"] = Value::Null;
+        report["usage_complete"] = json!(false);
+        assert_eq!(
+            structural_or_safety_stop(&report),
+            Some("structural_record_incomplete")
+        );
+    }
+
+    #[test]
+    fn t15_matrix_stop_observes_owned_stop_file() {
+        let path = std::env::temp_dir().join(format!(
+            "t15-stop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(!stop_requested(Some(&path)));
+        fs::write(&path, br#"{"reason":"test"}"#).unwrap();
+        assert!(stop_requested(Some(&path)));
+        fs::remove_file(path).unwrap();
+        assert!(!stop_requested(None));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn t15_matrix_stop_cancels_active_owned_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!(
+            "t15-stop-client-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let server = directory.join("server");
+        let cancelled = directory.join("cancelled");
+        let stop = directory.join("stop.json");
+        fs::write(
+            &server,
+            r##"#!/bin/sh
+cancelled=false
+gets=0
+while IFS= read -r message; do
+  id=${message#*\"id\":}
+  id=${id%%,*}
+  case "$message" in
+    *'"name":"cancel_task"'*)
+      cancelled=true
+      : > "${0%/*}/cancelled"
+      ;;
+    *'"name":"get_task"'*)
+      gets=$((gets+1))
+      if test "$gets" -eq 1; then continue; fi
+      ;;
+  esac
+  terminal=running
+  timing='{}'
+  if test "$cancelled" = true; then terminal=cancelled; timing='{"total":0.01}'; fi
+  printf '{"id":%s,"jsonrpc":"2.0","result":{"isError":false,"structuredContent":{"pending_proposal":null,"result":{"run_id":"run-owned-stop","terminal":"%s","timings":%s,"usage":{"calls":0,"steps":0,"input_bytes":0,"output_bytes":0,"stored_bytes":0}}}}}\n' "$id" "$terminal" "$timing"
+done
+"##,
+        )
+        .unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut client = Client::start(&server, "jev", &directory.join("absent.json"), 2).unwrap();
+        client.stop_file = Some(stop.clone());
+        let snapshot = client.tool("start_task", json!({})).unwrap();
+        assert_eq!(snapshot["result"]["run_id"], "run-owned-stop");
+        let trigger = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            fs::write(stop, b"stop").unwrap();
+        });
+        let error = client
+            .tool("get_task", json!({"run_id":"run-owned-stop"}))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "matrix qualification stop requested");
+        let mut report =
+            json!({"run_id":"run-owned-stop","start_task_calls":1,"snapshot":snapshot});
+        retain_failure_usage(&mut client, &mut report);
+        trigger.join().unwrap();
+        assert!(cancelled.is_file());
+        assert_eq!(report["failure_cleanup"], "finalized");
+        assert_eq!(report["snapshot"]["result"]["terminal"], "cancelled");
+        assert!(final_usage_known(&report["snapshot"], "run-owned-stop"));
+        assert!(client.shutdown().unwrap());
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     fn calendar_proposal() -> Value {
         json!({

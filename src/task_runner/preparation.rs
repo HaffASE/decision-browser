@@ -1,0 +1,1636 @@
+use super::{Action, native_checkbox_state, proposal};
+use crate::browser::FormActionPrecondition;
+use serde_json::{Map, Value};
+use std::collections::HashSet;
+
+#[derive(Clone, Debug)]
+struct FillIntent {
+    value: String,
+    replace_label: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Phase {
+    fills: Vec<FillIntent>,
+    choices: Vec<String>,
+    open: Option<String>,
+    reject_before_fill: bool,
+}
+
+#[derive(Clone, Debug)]
+struct TimeIntent {
+    after: u16,
+    checkbox: String,
+    activation: TimeActivation,
+}
+
+#[derive(Clone, Debug)]
+enum TimeActivation {
+    Initial,
+    AfterLink { label: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentIdentity {
+    world: i64,
+    loader: String,
+    url: String,
+}
+
+#[derive(Clone)]
+struct LinkTransition {
+    from: DocumentIdentity,
+    href: String,
+}
+
+struct PendingAction {
+    action: Action,
+    label: String,
+    link: Option<LinkTransition>,
+    choice_progress: Option<ChoiceReservation>,
+}
+
+#[derive(Clone)]
+struct ExactChoice {
+    target: String,
+    value: Option<String>,
+    current_matches: bool,
+}
+
+#[derive(Clone)]
+struct ReservedChoice {
+    expected: ExactChoice,
+    identity: Value,
+}
+
+#[derive(Clone)]
+struct ChoiceReservation {
+    phase: usize,
+    document: DocumentIdentity,
+    choices: Vec<ReservedChoice>,
+}
+
+impl ChoiceReservation {
+    fn matches_action(&self, action: &Action) -> bool {
+        self.choices.iter().any(|choice| {
+            let expected = &choice.expected;
+            !expected.current_matches
+                && expected.target == action.target
+                && match expected.value.as_deref() {
+                    Some(value) => {
+                        action.operation == "select" && action.value.as_deref() == Some(value)
+                    }
+                    None => action.operation == "click" && action.value.is_none(),
+                }
+        })
+    }
+
+    fn confirmed(
+        &self,
+        phase: usize,
+        intent: &Phase,
+        document: Option<&DocumentIdentity>,
+        choices: &[Value],
+    ) -> bool {
+        if self.phase != phase || document != Some(&self.document) {
+            return false;
+        }
+        let Some(bound) = bind_choices(intent, choices) else {
+            return false;
+        };
+        bound.len() == self.choices.len()
+            && bound.iter().zip(&self.choices).all(|(current, previous)| {
+                current.current_matches
+                    && current.target == previous.expected.target
+                    && current.value == previous.expected.value
+                    && choices
+                        .iter()
+                        .find(|choice| choice["id"] == current.target)
+                        .is_some_and(|choice| choice_identity(choice) == previous.identity)
+            })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Preparation {
+    phases: Vec<Phase>,
+    phase: usize,
+    consumed: HashSet<(usize, String)>,
+    pending: Option<PendingAction>,
+    choice_reservation: Option<ChoiceReservation>,
+    document: Option<DocumentIdentity>,
+    rejected: bool,
+    time: Option<TimeIntent>,
+    time_active: bool,
+    time_consumed: bool,
+    previous_time_present: bool,
+    time_document: Option<DocumentIdentity>,
+    time_condition: Option<FormActionPrecondition>,
+    governed: bool,
+    rule: &'static str,
+    fallback: Option<&'static str>,
+    unsupported_time: bool,
+}
+
+impl Preparation {
+    pub(super) fn new(goal: &str, values: &Map<String, Value>) -> Self {
+        let body = trusted_body(goal, values);
+        let mut result = Self::default();
+        let Some(body) = body else {
+            return result;
+        };
+        let mut pieces = body.split(" then ");
+        let first = pieces.next().unwrap_or_default().trim_end_matches(',');
+        if let Some(phase) = parse_phase(first, values) {
+            result.phases.push(phase);
+            for piece in pieces {
+                let Some(phase) = parse_phase(piece, values) else {
+                    result.phases.clear();
+                    break;
+                };
+                if phase.open.is_some()
+                    && phase.fills.is_empty()
+                    && phase.choices.is_empty()
+                    && let Some(previous) = result.phases.last_mut()
+                    && !previous.choices.is_empty()
+                    && previous.open.is_none()
+                {
+                    previous.open = phase.open;
+                } else {
+                    result.phases.push(phase);
+                }
+            }
+        } else if first.eq_ignore_ascii_case("Reject all optional cookies")
+            && let Some(second) = pieces.next()
+            && pieces.next().is_none()
+            && let Some(mut phase) = parse_phase(second, values)
+            && !phase.fills.is_empty()
+        {
+            phase.reject_before_fill = true;
+            result.phases.push(phase);
+        }
+        result.time = parse_time_intent(body);
+        result.unsupported_time = result.time.is_none()
+            && body
+                .to_ascii_lowercase()
+                .contains("choose the earliest slot after ");
+        if result
+            .phases
+            .iter()
+            .all(|phase| phase.fills.is_empty() && phase.choices.is_empty())
+        {
+            result.phases.clear();
+        }
+        result
+    }
+
+    pub(super) fn observe(&mut self, snapshot: &Value, context: Option<(i64, &str)>) {
+        if self.phases.is_empty() && self.time.is_none() {
+            return;
+        }
+        let choices = public_choices(snapshot);
+        let url = snapshot["url"].as_str().unwrap_or_default();
+        let document = context.map(|(world, loader)| DocumentIdentity {
+            world,
+            loader: loader.to_owned(),
+            url: url.to_owned(),
+        });
+        let pending = self.pending.take();
+        let followed_link = pending
+            .as_ref()
+            .and_then(|pending| pending.link.as_ref())
+            .is_some_and(|link| {
+                document.as_ref().is_some_and(|current| {
+                    current.url == link.href && current.loader != link.from.loader
+                })
+            });
+        if let Some(pending) = &pending {
+            let action = &pending.action;
+            let label = &pending.label;
+            if action.operation == "click" && label.eq_ignore_ascii_case("Reject all") {
+                self.rejected = !choices.iter().any(|choice| {
+                    choice["label"]
+                        .as_str()
+                        .is_some_and(|label| label.eq_ignore_ascii_case("Reject all"))
+                });
+            }
+            if let Some(phase) = self.phases.get(self.phase) {
+                let selected_matches = pending.choice_progress.as_ref().is_some_and(|proof| {
+                    proof.confirmed(self.phase, phase, document.as_ref(), choices)
+                });
+                let opened = phase.open.as_deref().is_some_and(|open| {
+                    action.operation == "click" && open.eq_ignore_ascii_case(label) && followed_link
+                });
+                if opened
+                    || self.phase + 1 < self.phases.len()
+                        && phase.fills.is_empty()
+                        && phase.open.is_none()
+                        && selected_matches
+                {
+                    self.phase += 1;
+                }
+            }
+        }
+        let candidate = self
+            .time
+            .as_ref()
+            .and_then(|intent| bind_time(intent, choices));
+        if self.time_active && (candidate.is_none() || self.time_document != document) {
+            self.time_active = false;
+            self.time_consumed = true;
+        }
+        let activated = self
+            .time
+            .as_ref()
+            .is_some_and(|intent| match &intent.activation {
+                TimeActivation::Initial => true,
+                TimeActivation::AfterLink { label } => {
+                    followed_link
+                        && !self.previous_time_present
+                        && pending
+                            .as_ref()
+                            .is_some_and(|pending| label.eq_ignore_ascii_case(&pending.label))
+                }
+            });
+        if !self.time_consumed
+            && candidate.is_some()
+            && document.is_some()
+            && (activated || self.time_active)
+        {
+            self.time_active = true;
+            self.time_document = document.clone();
+        }
+        self.previous_time_present = self
+            .time
+            .as_ref()
+            .is_some_and(|intent| time_pair_present(intent, choices));
+        self.time_condition = self.time_active.then_some(candidate).flatten();
+        self.document = document;
+    }
+
+    pub(super) fn select(
+        &mut self,
+        snapshot: &Value,
+        values: &Map<String, Value>,
+        available: &mut Vec<Action>,
+    ) -> Option<Action> {
+        self.rule = "model";
+        self.governed = false;
+        self.fallback = None;
+        self.choice_reservation = None;
+        if self.phases.is_empty() && self.time.is_none() {
+            if self.unsupported_time {
+                self.fallback = Some("unsupported_time_clause");
+            }
+            return None;
+        }
+        let choices = public_choices(snapshot);
+        if let Some(phase) = self.phases.get(self.phase) {
+            if !phase.reject_before_fill || self.rejected {
+                for intent in &phase.fills {
+                    if let Some((key, target)) = bind_fill(intent, choices, values)
+                        && !self.consumed.contains(&(self.phase, key.to_owned()))
+                        && let Some(action) = available.iter().find(|action| {
+                            action.operation == "fill"
+                                && action.target == target["id"]
+                                && action.value.as_deref() == Some(intent.value.as_str())
+                        })
+                        && ordinary(snapshot, action)
+                    {
+                        self.rule = "supplied_fill";
+                        self.governed = true;
+                        return Some(action.clone());
+                    }
+                }
+                if !phase.fills.is_empty() {
+                    self.fallback = Some("supplied_fill_not_applicable");
+                }
+            }
+            if let Some(bound) = bind_choices(phase, choices) {
+                self.choice_reservation =
+                    reserve_choices(self.phase, self.document.as_ref(), choices, &bound);
+                self.governed = true;
+                available.retain(|action| !contradicts(action, &bound));
+                if let Some(open) = &phase.open
+                    && !bound.iter().all(|item| item.current_matches)
+                {
+                    available.retain(|action| {
+                        !choices.iter().any(|choice| {
+                            choice["id"] == action.target
+                                && choice["label"]
+                                    .as_str()
+                                    .is_some_and(|label| label.eq_ignore_ascii_case(open))
+                        })
+                    });
+                }
+                if let Some(action) = correction(snapshot, available, &bound) {
+                    self.rule = "exact_choice";
+                    return Some(action);
+                }
+            }
+        }
+        if let Some(condition) = &self.time_condition {
+            self.governed = true;
+            let bound = vec![
+                ExactChoice {
+                    target: condition.select_target.clone(),
+                    value: Some(condition.expected_value.clone()),
+                    current_matches: choices.iter().any(|choice| {
+                        choice["id"] == condition.select_target
+                            && choice["current"] == condition.expected_value
+                    }),
+                },
+                ExactChoice {
+                    target: condition.checkbox_target.clone(),
+                    value: None,
+                    current_matches: choices.iter().any(|choice| {
+                        choice["id"] == condition.checkbox_target
+                            && native_checkbox_state(choice) == Some(true)
+                    }),
+                },
+            ];
+            available.retain(|action| !contradicts(action, &bound));
+            if !bound.iter().all(|item| item.current_matches) {
+                available.retain(|action| !self.is_same_form_submit(snapshot, action, condition));
+            }
+            if let Some(action) = correction(snapshot, available, &bound) {
+                self.rule = "earliest_time";
+                return Some(action);
+            }
+        } else if self
+            .time
+            .as_ref()
+            .is_some_and(|intent| time_pair_present(intent, choices))
+        {
+            self.fallback = Some(if self.time_consumed {
+                "time_phase_finished"
+            } else {
+                "time_predecessor_unproven"
+            });
+        }
+        None
+    }
+
+    pub(super) fn precondition(
+        &self,
+        snapshot: &Value,
+        action: &Action,
+    ) -> Option<FormActionPrecondition> {
+        let condition = self.time_condition.as_ref()?;
+        if action.operation == "select" && action.target == condition.select_target
+            || self.is_same_form_submit(snapshot, action, condition)
+        {
+            Some(condition.clone())
+        } else {
+            None
+        }
+    }
+
+    fn is_same_form_submit(
+        &self,
+        snapshot: &Value,
+        action: &Action,
+        condition: &FormActionPrecondition,
+    ) -> bool {
+        if !matches!(action.operation.as_str(), "submit" | "enter") {
+            return false;
+        }
+        let choices = public_choices(snapshot);
+        let select = choices
+            .iter()
+            .find(|choice| choice["id"] == condition.select_target);
+        let submit = choices.iter().find(|choice| choice["id"] == action.target);
+        match (select, submit) {
+            (Some(select), Some(submit)) => {
+                select["formOwner"].is_u64() && select["formOwner"] == submit["formOwner"]
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn dispatched(&mut self, snapshot: &Value, action: &Action, completed: bool) {
+        if self.phases.is_empty() && self.time.is_none() {
+            return;
+        }
+        let choices = public_choices(snapshot);
+        if self
+            .time_condition
+            .as_ref()
+            .is_some_and(|condition| self.is_same_form_submit(snapshot, action, condition))
+        {
+            self.time_consumed = true;
+            self.time_active = false;
+        }
+        if action.operation == "fill"
+            && let Some(phase) = self.phases.get(self.phase)
+            && !phase.fills.is_empty()
+        {
+            // The request key, rather than a replaceable DOM node, consumes preparation.
+            if let Some(choice) = choices.iter().find(|choice| choice["id"] == action.target) {
+                for alias in choice_names(choice) {
+                    self.consumed.insert((self.phase, alias.to_owned()));
+                }
+            }
+        }
+        let label = choices
+            .iter()
+            .find(|choice| choice["id"] == action.target)
+            .and_then(|choice| choice["label"].as_str())
+            .unwrap_or_default();
+        self.pending = if completed {
+            let link = link_transition(snapshot, action, self.document.as_ref());
+            let choice_progress = self.choice_reservation.take().filter(|reservation| {
+                reservation.phase == self.phase
+                    && reservation.matches_action(action)
+                    && ordinary(snapshot, action)
+            });
+            Some(PendingAction {
+                action: action.clone(),
+                label: label.to_owned(),
+                link,
+                choice_progress,
+            })
+        } else {
+            None
+        };
+    }
+
+    pub(super) fn evidence(&self, ordinal: u64, snapshot: u64, action: &Action) -> Option<String> {
+        if !self.governed && self.fallback.is_none() {
+            return None;
+        }
+        let identity = crate::sha256_hex(action.target.as_bytes());
+        Some(format!(
+            "decision:ordinal={ordinal} snapshot={snapshot} phase={} rule={} fallback={} operation={} target={}",
+            self.phase,
+            self.rule,
+            self.fallback.unwrap_or("none"),
+            action.operation,
+            &identity[..16]
+        ))
+    }
+}
+
+fn time_pair_present(intent: &TimeIntent, choices: &[Value]) -> bool {
+    let checkboxes: Vec<_> = choices
+        .iter()
+        .filter(|choice| {
+            native_checkbox_state(choice).is_some()
+                && choice["formOwner"].is_u64()
+                && choice["label"]
+                    .as_str()
+                    .is_some_and(|label| label.eq_ignore_ascii_case(&intent.checkbox))
+        })
+        .collect();
+    checkboxes.len() == 1
+        && choices.iter().any(|choice| {
+            choice["tag"] == "SELECT"
+                && choice["operation"] == "select"
+                && choice["formOwner"] == checkboxes[0]["formOwner"]
+        })
+}
+
+fn trusted_body<'a>(goal: &'a str, values: &Map<String, Value>) -> Option<&'a str> {
+    let body = if let Some((body, supplied)) = goal.split_once("\n\nProvided field values:") {
+        let supplied: Value = serde_json::from_str(supplied.trim()).ok()?;
+        if supplied.as_object() != Some(values) {
+            return None;
+        }
+        body
+    } else {
+        goal
+    };
+    if body.contains(['"', '\'', '`', '“', '”', '‘', '’']) {
+        return None;
+    }
+    Some(body.trim())
+}
+
+fn positive(clause: &str) -> bool {
+    !clause.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        matches!(
+            word.to_ascii_lowercase().as_str(),
+            "not" | "never" | "no" | "or" | "unless" | "if" | "maybe" | "later"
+        )
+    })
+}
+
+fn strip_verb<'a>(input: &'a str, verb: &str) -> Option<&'a str> {
+    input
+        .get(..verb.len())?
+        .eq_ignore_ascii_case(verb)
+        .then_some(&input[verb.len()..])
+}
+
+fn parse_phase(text: &str, values: &Map<String, Value>) -> Option<Phase> {
+    let text = text.trim().trim_end_matches(['.', ',']);
+    let mut phase = Phase::default();
+    for (separator, verb) in [(" and search ", "search "), (" and replace ", "replace ")] {
+        if let Some((first, second)) = text.split_once(separator) {
+            phase = parse_phase(first, values)?;
+            let second = parse_phase(&format!("{verb}{second}"), values)?;
+            phase.fills.extend(second.fills);
+            return Some(phase);
+        }
+    }
+    if let Some((search, choose)) = text.split_once(", choose ") {
+        phase = parse_phase(search, values)?;
+        phase.choices = parse_exact(&format!("choose {choose}"))?;
+        return Some(phase);
+    }
+    if let Some(open) = strip_verb(text, "open ").filter(|open| positive(open)) {
+        phase.open = Some(open.to_owned());
+        return Some(phase);
+    }
+    if let Some(choices) = parse_exact(text) {
+        phase.choices = choices;
+        return Some(phase);
+    }
+    if let Some(replace) = strip_verb(text, "replace ")
+        && let Some((field, value)) = replace.split_once(" with ")
+        && positive(text)
+        && !field.is_empty()
+        && values
+            .values()
+            .any(|v| v.as_str() == Some(value) && !value.is_empty())
+    {
+        phase.fills.push(FillIntent {
+            value: value.to_owned(),
+            replace_label: Some(field.to_owned()),
+        });
+        return Some(phase);
+    }
+    let search = if let Some((start, continuation)) = text.split_once(" and ") {
+        if strip_verb(continuation, "open ").is_none()
+            && strip_verb(continuation, "verify ").is_none()
+        {
+            return None;
+        }
+        start
+    } else {
+        text
+    };
+    if !positive(search) {
+        return None;
+    }
+    let value = strip_verb(search, "search for ")
+        .or_else(|| strip_verb(search, "search from "))
+        .or_else(|| strip_verb(search, "find ").and_then(|rest| rest.strip_suffix(" stays")))?;
+    if value.is_empty() || !values.values().any(|v| v.as_str() == Some(value)) {
+        return None;
+    }
+    phase.fills.push(FillIntent {
+        value: value.to_owned(),
+        replace_label: None,
+    });
+    Some(phase)
+}
+
+fn parse_exact(text: &str) -> Option<Vec<String>> {
+    if !positive(text) {
+        return None;
+    }
+    let rest = strip_verb(text, "choose ")
+        .or_else(|| strip_verb(text, "select "))
+        .or_else(|| strip_verb(text, "enable "))
+        .or_else(|| strip_verb(text, "turn on "))?;
+    let choices: Vec<_> = rest.split(" and ").map(str::trim).collect();
+    if choices.is_empty() || choices.len() > 4 || choices.iter().any(|choice| choice.is_empty()) {
+        return None;
+    }
+    Some(choices.into_iter().map(str::to_owned).collect())
+}
+
+fn parse_time_intent(body: &str) -> Option<TimeIntent> {
+    let mut found = None;
+    let sentences: Vec<_> = body.split('.').collect();
+    for (offset, sentence) in sentences.iter().enumerate() {
+        let sentence = sentence.trim();
+        let Some(rest) = strip_verb(sentence, "choose the earliest slot after ") else {
+            continue;
+        };
+        if found.is_some() || !positive(sentence) {
+            return None;
+        }
+        let (after, checkbox) = rest.split_once(" with ")?;
+        let after = if after.eq_ignore_ascii_case("noon") {
+            12 * 60
+        } else {
+            parse_minutes(after)?
+        };
+        if checkbox.is_empty() || checkbox.contains(" and ") {
+            return None;
+        }
+        found = Some(TimeIntent {
+            after,
+            checkbox: checkbox.to_owned(),
+            activation: if offset == 0 {
+                TimeActivation::Initial
+            } else {
+                TimeActivation::AfterLink {
+                    label: predecessor_label(sentences[offset - 1])?,
+                }
+            },
+        });
+    }
+    found
+}
+
+fn predecessor_label(previous: &str) -> Option<String> {
+    let previous = previous
+        .rsplit_once(" then ")
+        .map_or(previous, |(_, clause)| clause)
+        .trim();
+    if !positive(previous) {
+        return None;
+    }
+    let label = if let Some(label) = strip_verb(previous, "open ") {
+        label
+    } else {
+        let linked = strip_verb(previous, "follow its linked ")?;
+        let (relation, destination) = linked.split_once(" to ")?;
+        if relation.is_empty() || relation.contains([',', ';']) {
+            return None;
+        }
+        destination.strip_prefix("the ").unwrap_or(destination)
+    };
+    if label.is_empty() || label.contains([',', ';']) || label.contains(" and ") {
+        return None;
+    }
+    Some(label.to_owned())
+}
+
+fn link_transition(
+    snapshot: &Value,
+    action: &Action,
+    from: Option<&DocumentIdentity>,
+) -> Option<LinkTransition> {
+    if action.operation != "click" || !ordinary(snapshot, action) {
+        return None;
+    }
+    let choices = public_choices(snapshot);
+    let target = choices
+        .iter()
+        .find(|choice| choice["id"] == action.target && choice["tag"] == "A")?;
+    let label = target["label"].as_str()?;
+    if choices
+        .iter()
+        .filter(|choice| {
+            choice["tag"] == "A"
+                && choice["label"]
+                    .as_str()
+                    .is_some_and(|other| other.eq_ignore_ascii_case(label))
+        })
+        .count()
+        != 1
+    {
+        return None;
+    }
+    Some(LinkTransition {
+        from: from?.clone(),
+        href: target["effect"]["href"].as_str()?.to_owned(),
+    })
+}
+
+fn parse_minutes(label: &str) -> Option<u16> {
+    let (hour, minute) = label.split_once(':')?;
+    if hour.is_empty() || hour.len() > 2 || minute.len() != 2 {
+        return None;
+    }
+    let hour = hour.parse::<u16>().ok().filter(|hour| *hour < 24)?;
+    let minute = minute.parse::<u16>().ok().filter(|minute| *minute < 60)?;
+    Some(hour * 60 + minute)
+}
+
+fn public_choices(snapshot: &Value) -> &[Value] {
+    snapshot["choices"].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn choice_names(choice: &Value) -> Vec<&str> {
+    let mut names = Vec::new();
+    if let Some(label) = choice["label"].as_str() {
+        names.push(label);
+    }
+    names.extend(
+        choice["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    names
+}
+
+fn choice_identity(choice: &Value) -> Value {
+    // Native owner numbers are local to one snapshot and are deliberately excluded.
+    serde_json::json!([
+        choice["id"],
+        choice["label"],
+        choice["tag"],
+        choice["inputType"],
+        choice["operation"],
+        choice["role"],
+        choice["editable"],
+        choice["aliases"],
+        choice["multiple"],
+        choice["options"],
+    ])
+}
+
+fn reserve_choices(
+    phase: usize,
+    document: Option<&DocumentIdentity>,
+    choices: &[Value],
+    bound: &[ExactChoice],
+) -> Option<ChoiceReservation> {
+    let reserved: Option<Vec<_>> = bound
+        .iter()
+        .map(|expected| {
+            let choice = choices
+                .iter()
+                .find(|choice| choice["id"] == expected.target)?;
+            Some(ReservedChoice {
+                expected: expected.clone(),
+                identity: choice_identity(choice),
+            })
+        })
+        .collect();
+    Some(ChoiceReservation {
+        phase,
+        document: document?.clone(),
+        choices: reserved?,
+    })
+}
+
+fn bind_fill<'a>(
+    intent: &FillIntent,
+    choices: &'a [Value],
+    values: &'a Map<String, Value>,
+) -> Option<(&'a str, &'a Value)> {
+    let mut candidates = Vec::new();
+    for choice in choices {
+        if choice["operation"] != "fill"
+            || !matches!(choice["tag"].as_str(), Some("INPUT" | "TEXTAREA"))
+            || matches!(
+                choice["inputType"].as_str(),
+                Some("hidden" | "password" | "file")
+            )
+            || choice["editable"] == true
+            || choice["disabled"] == true
+            || choice["readonly"] == true
+            || choice["current"].as_str().is_none()
+        {
+            continue;
+        }
+        let names = choice_names(choice);
+        if intent
+            .replace_label
+            .as_deref()
+            .is_some_and(|name| !names.contains(&name))
+        {
+            continue;
+        }
+        let matched: Vec<_> = values
+            .iter()
+            .filter(|(key, _)| names.contains(&key.as_str()))
+            .collect();
+        if matched.is_empty()
+            || !matched
+                .iter()
+                .any(|(_, value)| value.as_str() == Some(intent.value.as_str()))
+        {
+            continue;
+        }
+        if matched
+            .iter()
+            .any(|(_, value)| value.as_str() != Some(intent.value.as_str()))
+        {
+            return None;
+        }
+        candidates.push((matched[0].0.as_str(), choice));
+    }
+    if candidates.len() != 1 {
+        return None;
+    }
+    let (key, choice) = candidates.pop()?;
+    let current = choice["current"].as_str()?;
+    let replaces = intent.replace_label.is_some();
+    if !current.is_empty() && !replaces || current == intent.value {
+        return None;
+    }
+    Some((key, choice))
+}
+
+fn bind_choices(phase: &Phase, choices: &[Value]) -> Option<Vec<ExactChoice>> {
+    if phase.choices.is_empty() {
+        return None;
+    }
+    let mut bound = Vec::new();
+    for wanted in &phase.choices {
+        let mut matches = Vec::new();
+        for choice in choices {
+            if choice["tag"] == "SELECT"
+                && choice["operation"] == "select"
+                && choice["multiple"] != true
+            {
+                for option in choice["options"].as_array().into_iter().flatten() {
+                    if option["label"]
+                        .as_str()
+                        .is_some_and(|label| label.eq_ignore_ascii_case(wanted))
+                        && option["disabled"] != true
+                        && let Some(value) =
+                            option["value"].as_str().filter(|value| !value.is_empty())
+                    {
+                        matches.push(ExactChoice {
+                            target: choice["id"].as_str()?.to_owned(),
+                            value: Some(value.to_owned()),
+                            current_matches: choice["current"] == value,
+                        });
+                    }
+                }
+            } else if choice["label"]
+                .as_str()
+                .is_some_and(|label| label.eq_ignore_ascii_case(wanted))
+                && let Some(checked) = native_checkbox_state(choice)
+            {
+                matches.push(ExactChoice {
+                    target: choice["id"].as_str()?.to_owned(),
+                    value: None,
+                    current_matches: checked,
+                });
+            }
+        }
+        if matches.len() != 1 {
+            return None;
+        }
+        let matched = matches.pop()?;
+        if bound
+            .iter()
+            .any(|previous: &ExactChoice| previous.target == matched.target)
+        {
+            return None;
+        }
+        bound.push(matched);
+    }
+    Some(bound)
+}
+
+fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<FormActionPrecondition> {
+    let checkboxes: Vec<_> = choices
+        .iter()
+        .filter(|choice| {
+            native_checkbox_state(choice).is_some()
+                && choice["label"]
+                    .as_str()
+                    .is_some_and(|label| label.eq_ignore_ascii_case(&intent.checkbox))
+                && choice["formOwner"].is_u64()
+        })
+        .collect();
+    if checkboxes.len() != 1 {
+        return None;
+    }
+    let checkbox = checkboxes[0];
+    let selects: Vec<_> = choices
+        .iter()
+        .filter(|choice| {
+            choice["tag"] == "SELECT"
+                && choice["operation"] == "select"
+                && choice["multiple"] != true
+                && choice["formOwner"] == checkbox["formOwner"]
+        })
+        .collect();
+    let mut candidates = Vec::new();
+    let mut time_select_count = 0;
+    for select in selects {
+        let options = select["options"].as_array()?;
+        let mut times = Vec::new();
+        let mut invalid = false;
+        for option in options {
+            let value = option["value"].as_str()?;
+            if value.is_empty() || option["disabled"] == true {
+                continue;
+            }
+            let Some(time) = option["label"].as_str().and_then(parse_minutes) else {
+                invalid = true;
+                break;
+            };
+            if time > intent.after {
+                times.push((time, value));
+            }
+        }
+        if invalid {
+            continue;
+        }
+        time_select_count += 1;
+        if time_select_count > 1 {
+            return None;
+        }
+        if times.is_empty() {
+            continue;
+        }
+        times.sort_unstable();
+        if times.len() > 1 && times[0].0 == times[1].0 {
+            return None;
+        }
+        candidates.push((select, times[0].1));
+    }
+    if candidates.len() != 1 {
+        return None;
+    }
+    let (select, value) = candidates[0];
+    Some(FormActionPrecondition {
+        select_target: select["id"].as_str()?.to_owned(),
+        options: select["options"].clone(),
+        expected_value: value.to_owned(),
+        checkbox_target: checkbox["id"].as_str()?.to_owned(),
+    })
+}
+
+fn ordinary(snapshot: &Value, action: &Action) -> bool {
+    proposal(snapshot, action).is_ok_and(|scope| scope["classification"] == "ordinary")
+}
+
+fn contradicts(action: &Action, bound: &[ExactChoice]) -> bool {
+    bound.iter().any(|desired| {
+        desired.target == action.target
+            && match action.operation.as_str() {
+                "select" => action.value != desired.value,
+                "click" if desired.value.is_none() => desired.current_matches,
+                _ => false,
+            }
+    })
+}
+
+fn correction(snapshot: &Value, actions: &[Action], bound: &[ExactChoice]) -> Option<Action> {
+    for desired in bound.iter().filter(|desired| !desired.current_matches) {
+        if let Some(action) = actions.iter().find(|action| {
+            action.target == desired.target
+                && action.value == desired.value
+                && matches!(action.operation.as_str(), "click" | "select")
+        }) && ordinary(snapshot, action)
+        {
+            return Some(action.clone());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task_runner::actions;
+    use serde_json::json;
+
+    fn page(choices: Value) -> Value {
+        json!({"url":"https://example.test/task", "text":"Visible task", "choices":choices})
+    }
+
+    fn input(id: &str, label: &str, current: &str) -> Value {
+        json!({"id":id,"label":label,"tag":"INPUT","inputType":"text",
+            "operation":"fill","current":current,"effect":{"destination":[]}})
+    }
+
+    fn select(id: &str, label: &str, current: &str, labels: &[&str]) -> Value {
+        json!({"id":id,"label":label,"tag":"SELECT","operation":"select",
+            "current":current,"formOwner":1,"effect":{"destination":[]},
+            "options":labels.iter().map(|label|json!({"label":label,"value":label,"disabled":false})).collect::<Vec<_>>()})
+    }
+
+    fn checkbox(id: &str, label: &str, checked: bool) -> Value {
+        json!({"id":id,"label":label,"tag":"INPUT","inputType":"checkbox",
+            "operation":"click","current":checked.to_string(),"formOwner":1,
+            "effect":{"destination":[]}})
+    }
+
+    fn button(id: &str, label: &str) -> Value {
+        json!({"id":id,"label":label,"tag":"BUTTON","inputType":"button",
+            "operation":"click","effect":{"destination":null}})
+    }
+
+    fn choose(
+        preparation: &mut Preparation,
+        snapshot: &Value,
+        values: &Value,
+    ) -> (Option<Action>, Vec<Action>) {
+        preparation.observe(snapshot, Some((1, snapshot["url"].as_str().unwrap())));
+        let mut menu = actions(snapshot, values, true).unwrap();
+        let selected = preparation.select(snapshot, values.as_object().unwrap(), &mut menu);
+        (selected, menu)
+    }
+
+    fn new(goal: &str, values: &Value) -> Preparation {
+        Preparation::new(goal, values.as_object().unwrap())
+    }
+
+    #[test]
+    fn t15_u01_unique_fill() {
+        for alias in [false, true] {
+            let values = json!({"Search query":"finite groups"});
+            let mut field = input("query", "Search query", "");
+            if alias {
+                field["label"] = json!("Query");
+                field["aliases"] = json!(["Search query"]);
+            }
+            let snapshot = page(json!([field, button("search", "Search")]));
+            let mut prep = new("Search for finite groups and open the result.", &values);
+            let selected = choose(&mut prep, &snapshot, &values).0.unwrap();
+            assert_eq!(selected.operation, "fill");
+            assert_eq!(selected.target, "query");
+            assert_eq!(selected.value.as_deref(), Some("finite groups"));
+            assert_eq!(
+                proposal(&snapshot, &selected).unwrap()["classification"],
+                "ordinary"
+            );
+        }
+        let values = json!({"Name":"Grace"});
+        let snapshot = page(json!([
+            input("name", "Name", "Ada"),
+            input("other", "Other", "")
+        ]));
+        let selected = choose(
+            &mut new("Replace Name with Grace.", &values),
+            &snapshot,
+            &values,
+        )
+        .0
+        .unwrap();
+        assert_eq!(selected.target, "name");
+    }
+
+    #[test]
+    fn t15_u02_ambiguous_binding() {
+        let values = json!({"Query":"rings"});
+        for current in ["", "rings"] {
+            let snapshot = page(json!([
+                input("a", "Query", ""),
+                input("b", "Query", current)
+            ]));
+            assert!(
+                choose(&mut new("Search for rings.", &values), &snapshot, &values)
+                    .0
+                    .is_none()
+            );
+        }
+        let mut field = input("a", "Query", "");
+        field["aliases"] = json!(["Other"]);
+        let values = json!({"Query":"rings","Other":"fields"});
+        assert!(
+            choose(
+                &mut new("Search for rings.", &values),
+                &page(json!([field])),
+                &values
+            )
+            .0
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn t15_u03_equal_alias_values() {
+        let mut field = input("query", "Query", "");
+        field["aliases"] = json!(["q"]);
+        let values = json!({"Query":"rings","q":"rings"});
+        let snapshot = page(json!([field]));
+        let mut prep = new("Search for rings.", &values);
+        let selected = choose(&mut prep, &snapshot, &values).0.unwrap();
+        prep.dispatched(&snapshot, &selected, true);
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+    }
+
+    #[test]
+    fn t15_u04_ineligible_target() {
+        let values = json!({"Query":"rings"});
+        for (field, value) in [
+            ("tag", json!("DIV")),
+            ("editable", json!(true)),
+            ("disabled", json!(true)),
+            ("readonly", json!(true)),
+            ("inputType", json!("hidden")),
+            ("inputType", json!("password")),
+            ("inputType", json!("file")),
+        ] {
+            let mut target = input("q", "Query", "");
+            target[field] = value;
+            assert!(
+                choose(
+                    &mut new("Search for rings.", &values),
+                    &page(json!([target])),
+                    &values
+                )
+                .0
+                .is_none()
+            );
+        }
+        assert!(
+            choose(
+                &mut new("Search for rings.", &values),
+                &page(json!([])),
+                &values
+            )
+            .0
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn t15_u05_optional_future_negative() {
+        let values = json!({"Query":"rings"});
+        let snapshot = page(json!([input("q", "Query", ""), button("s", "Search")]));
+        for goal in [
+            "Inspect the page.",
+            "Do not search for rings.",
+            "Search for rings or fields.",
+            "Search for rings later.",
+            "Read the page, then search for rings.",
+            "Quote \"Search for rings\".",
+            "Leave Query blank.",
+        ] {
+            assert!(
+                choose(&mut new(goal, &values), &snapshot, &values)
+                    .0
+                    .is_none(),
+                "{goal}"
+            );
+        }
+        let snapshot = page(json!([input("q", "Query", "groups")]));
+        assert!(
+            choose(&mut new("Search for rings.", &values), &snapshot, &values)
+                .0
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn t15_u06_one_fill_per_snapshot() {
+        let values = json!({"Subject":"rings","Origin":"London"});
+        let mut snapshot = page(json!([
+            input("q", "Subject", ""),
+            input("from", "Origin", "")
+        ]));
+        let mut prep = new("Search for rings and search from London.", &values);
+        let first = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(first.target, "q");
+        prep.dispatched(&snapshot, &first, true);
+        snapshot["choices"][0]["current"] = json!("rings");
+        let second = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(second.target, "from");
+    }
+
+    #[test]
+    fn t15_u07_exact_constraints() {
+        let values = json!({"Destination":"Lisbon"});
+        let mut snapshot = page(json!([
+            input("dest", "Destination", ""),
+            select("cat", "Category", "Standard", &["Standard", "Design"]),
+            checkbox("cancel", "Free cancellation", false),
+            button("search", "Find stays"),
+        ]));
+        let mut prep = new(
+            "Find Lisbon stays, choose Design and Free cancellation, then open Casa Flora.",
+            &values,
+        );
+        let fill = choose(&mut prep, &snapshot, &values).0.unwrap();
+        prep.dispatched(&snapshot, &fill, true);
+        snapshot["choices"][0]["current"] = json!("Lisbon");
+        let category = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(category.value.as_deref(), Some("Design"));
+        prep.dispatched(&snapshot, &category, true);
+        snapshot["choices"][1]["current"] = json!("Design");
+        let cancellation = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(cancellation.target, "cancel");
+        prep.dispatched(&snapshot, &cancellation, true);
+        snapshot["choices"][2]["current"] = json!("true");
+        let (selected, menu) = choose(&mut prep, &snapshot, &values);
+        assert!(selected.is_none());
+        assert!(
+            !menu
+                .iter()
+                .any(|a| a.target == "cat" || a.target == "cancel")
+        );
+        assert!(menu.iter().any(|a| a.target == "search"));
+    }
+
+    #[test]
+    fn t15_u08_phase_transition_aba() {
+        let values = json!({});
+        let mut snapshot = page(json!([select("mode", "Mode", "", &["A", "B"])]));
+        let mut prep = new("Select A, then select B, then select A.", &values);
+        for wanted in ["A", "B", "A"] {
+            let action = choose(&mut prep, &snapshot, &values).0.unwrap();
+            assert_eq!(action.value.as_deref(), Some(wanted));
+            prep.dispatched(&snapshot, &action, true);
+            snapshot["choices"][0]["current"] = json!(wanted);
+        }
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+    }
+
+    #[test]
+    fn t15_u09_unproven_current() {
+        let values = json!({});
+        let snapshot = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
+        let (selected, menu) = choose(
+            &mut new("Inspect the choices.", &values),
+            &snapshot,
+            &values,
+        );
+        assert!(selected.is_none());
+        assert!(
+            menu.iter()
+                .any(|a| a.target == "mode" && a.value.as_deref() == Some("B"))
+        );
+        let mut noop = new("Open Products", &values);
+        let (selected, menu) = choose(&mut noop, &snapshot, &values);
+        assert!(selected.is_none());
+        noop.dispatched(&snapshot, &menu[0], true);
+        assert!(noop.pending.is_none());
+        assert!(noop.document.is_none());
+    }
+
+    fn time_page(labels: &[&str]) -> Value {
+        page(json!([
+            select("time","Entry slot","",labels),checkbox("access","Step-free access",false),
+            {"id":"save","label":"Save","tag":"BUTTON","inputType":"submit","operation":"click",
+             "formOwner":1,"effect":{"destination":["https://example.test/task","post",""]}}
+        ]))
+    }
+
+    const TIME_GOAL: &str = "Choose the earliest slot after noon with Step-free access.";
+
+    #[test]
+    fn t15_u10_strict_noon() {
+        let values = json!({});
+        let snapshot = time_page(&["11:45", "12:00", "12:30", "13:00"]);
+        let action = choose(&mut new(TIME_GOAL, &values), &snapshot, &values)
+            .0
+            .unwrap();
+        assert_eq!(action.value.as_deref(), Some("12:30"));
+    }
+
+    #[test]
+    fn t15_u11_changed_minimum() {
+        let values = json!({});
+        let mut snapshot = time_page(&["14:00", "13:15", "11:00"]);
+        snapshot["choices"][0]["options"][1]["value"] = json!("slot-two");
+        let action = choose(&mut new(TIME_GOAL, &values), &snapshot, &values)
+            .0
+            .unwrap();
+        assert_eq!(action.value.as_deref(), Some("slot-two"));
+        let action = choose(
+            &mut new(
+                "Choose the earliest slot after 13:15 with Step-free access.",
+                &values,
+            ),
+            &snapshot,
+            &values,
+        )
+        .0
+        .unwrap();
+        assert_eq!(action.value.as_deref(), Some("14:00"));
+    }
+
+    #[test]
+    fn t15_u12_time_fallbacks() {
+        let values = json!({});
+        for labels in [
+            vec!["11:45", "12:00"],
+            vec!["12:30", "12:30"],
+            vec!["12:30 PM", "13:00"],
+            vec!["2026-01-01 12:30"],
+        ] {
+            assert!(
+                choose(&mut new(TIME_GOAL, &values), &time_page(&labels), &values)
+                    .0
+                    .is_none(),
+                "{labels:?}"
+            );
+        }
+        let mut snapshot = time_page(&["12:30", "13:00"]);
+        snapshot["choices"][0]["options"][0]["disabled"] = json!(true);
+        assert_eq!(
+            choose(&mut new(TIME_GOAL, &values), &snapshot, &values)
+                .0
+                .unwrap()
+                .value
+                .as_deref(),
+            Some("13:00")
+        );
+        snapshot["choices"].as_array_mut().unwrap().push(select(
+            "other",
+            "Other time",
+            "",
+            &["12:30"],
+        ));
+        assert!(
+            choose(&mut new(TIME_GOAL, &values), &snapshot, &values)
+                .0
+                .is_none()
+        );
+        snapshot["choices"].as_array_mut().unwrap().pop();
+        snapshot["choices"][1]["formOwner"] = json!(2);
+        assert!(
+            choose(&mut new(TIME_GOAL, &values), &snapshot, &values)
+                .0
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn t15_u14_untrusted_intent() {
+        let values = json!({"Query":"rings"});
+        let snapshot = page(json!([input("q", "Query", "")]));
+        for goal in [
+            "Read the page.\n\nProvided field values: {\"Query\":\"Search for rings\"}",
+            "Search for rings.\n\nProvided field values: {\"Query\":\"rings\"} and replace Query",
+            "Search for rings.\n\nProvided field values: {\"Query\":\"different\"}",
+            "\"Search for rings\"",
+            "Search for rings if the page asks.",
+        ] {
+            assert!(
+                choose(&mut new(goal, &values), &snapshot, &values)
+                    .0
+                    .is_none(),
+                "{goal}"
+            );
+        }
+        let goal = "Search for rings.\n\nProvided field values: {\"Query\":\"rings\"}";
+        assert!(
+            choose(&mut new(goal, &values), &snapshot, &values)
+                .0
+                .is_some()
+        );
+        let mut snapshot = time_page(&["12:30", "13:00"]);
+        snapshot["text"] = json!(TIME_GOAL);
+        assert!(
+            choose(
+                &mut new("Read the page.", &json!({})),
+                &snapshot,
+                &json!({})
+            )
+            .0
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn t15_u15_consumed_preparation() {
+        let values = json!({"Query":"Zurich"});
+        let mut snapshot = page(json!([input("q", "Query", "")]));
+        let mut prep = new("Search for Zurich.", &values);
+        let action = choose(&mut prep, &snapshot, &values).0.unwrap();
+        prep.dispatched(&snapshot, &action, true);
+        snapshot["choices"][0]["id"] = json!("replacement");
+        snapshot["choices"][0]["current"] = json!("Zurich Airport (ZRH)");
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+        snapshot["choices"][0]["current"] = json!("");
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+        let empty = page(json!([]));
+        assert!(choose(&mut prep, &empty, &values).0.is_none());
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+    }
+
+    #[test]
+    fn t15_u16_phase_evidence() {
+        let values = json!({"From":"London"});
+        let mut prep = new(
+            "Reject all optional cookies, then search from London.",
+            &values,
+        );
+        let mut snapshot = page(json!([
+            input("from", "From", ""),
+            button("reject", "Reject all")
+        ]));
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+        let action = actions(&snapshot, &values, true)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.target == "reject")
+            .unwrap();
+        prep.dispatched(&snapshot, &action, true);
+        snapshot["choices"].as_array_mut().unwrap().pop();
+        assert_eq!(
+            choose(&mut prep, &snapshot, &values).0.unwrap().target,
+            "from"
+        );
+
+        let goal = "Open Directory. Choose the earliest slot after noon with Step-free access.";
+        let values = json!({});
+        let link = json!({"id":"next","tag":"A","label":"Directory","operation":"click",
+            "effect":{"href":"https://example.test/task","destination":null}});
+        let mut prior = page(json!([link, button("other", "Continue")]));
+        prior["url"] = json!("https://example.test/directory");
+        let snapshot = time_page(&["12:30", "13:00"]);
+
+        let mut prep = new(goal, &values);
+        let (_, menu) = choose(&mut prep, &prior, &values);
+        let action = menu.iter().find(|action| action.target == "next").unwrap();
+        prep.dispatched(&prior, action, true);
+        assert_eq!(
+            choose(&mut prep, &snapshot, &values)
+                .0
+                .unwrap()
+                .value
+                .as_deref(),
+            Some("12:30")
+        );
+        let mut ready = snapshot.clone();
+        ready["choices"][0]["current"] = json!("12:30");
+        ready["choices"][1]["current"] = json!("true");
+        let (_, menu) = choose(&mut prep, &ready, &values);
+        let submit = menu.iter().find(|action| action.target == "save").unwrap();
+        prep.dispatched(&ready, submit, true);
+        let mut unrelated = ready.clone();
+        unrelated["url"] = json!("https://example.test/unrelated");
+        unrelated["choices"][0]["current"] = json!("");
+        assert!(choose(&mut prep, &unrelated, &values).0.is_none());
+
+        for completed in [false, true] {
+            let mut prep = new(goal, &values);
+            let (_, menu) = choose(&mut prep, &prior, &values);
+            let action = menu.iter().find(|action| action.target == "other").unwrap();
+            prep.dispatched(&prior, action, completed);
+            assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+        }
+        let mut early = snapshot.clone();
+        early["choices"]
+            .as_array_mut()
+            .unwrap()
+            .push(prior["choices"][0].clone());
+        early["url"] = prior["url"].clone();
+        let mut prep = new(goal, &values);
+        let (_, menu) = choose(&mut prep, &early, &values);
+        let action = menu.iter().find(|action| action.target == "next").unwrap();
+        prep.dispatched(&early, action, true);
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+
+        let mut prep = new(goal, &values);
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+        let mut renumbered = snapshot.clone();
+        for choice in renumbered["choices"].as_array_mut().unwrap() {
+            choice["formOwner"] = json!(9);
+        }
+        assert!(choose(&mut prep, &renumbered, &values).0.is_none());
+        assert!(choose(&mut prep, &page(json!([])), &values).0.is_none());
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+
+        let mut ambiguous = prior.clone();
+        let mut second = ambiguous["choices"][0].clone();
+        second["id"] = json!("second-link");
+        ambiguous["choices"].as_array_mut().unwrap().push(second);
+        let mut prep = new(goal, &values);
+        let (_, menu) = choose(&mut prep, &ambiguous, &values);
+        let action = menu.iter().find(|action| action.target == "next").unwrap();
+        prep.dispatched(&ambiguous, action, true);
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+
+        let mut prep = new(
+            "Inspect the page. Choose the earliest slot after noon with Step-free access.",
+            &values,
+        );
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+        assert_eq!(prep.fallback, Some("unsupported_time_clause"));
+        let supported = new(
+            "Start with a map, then follow its linked wing to the Fresco Study. Choose the earliest slot after noon with Step-free access.",
+            &values,
+        );
+        assert!(
+            matches!(supported.time.unwrap().activation, TimeActivation::AfterLink {label} if label == "Fresco Study")
+        );
+    }
+
+    #[test]
+    fn t15_u19_phase_choice_requires_original_binding() {
+        let values = json!({});
+        let goal = "Choose A then choose B.";
+        let link = json!({"id":"e1","tag":"A","label":"Continue","operation":"click",
+            "effect":{"href":"https://example.test/next","destination":null}});
+        let prior = page(json!([link]));
+        let mut prep = new(goal, &values);
+        let (_, menu) = choose(&mut prep, &prior, &values);
+        let action = menu.iter().find(|action| action.target == "e1").unwrap();
+        prep.dispatched(&prior, action, true);
+        let mut next = page(json!([select("e1", "Mode", "A", &["A", "B"])]));
+        next["url"] = json!("https://example.test/next");
+        assert!(choose(&mut prep, &next, &values).0.is_none());
+        assert_eq!(prep.phase, 0);
+
+        let prior = page(json!([select("mode", "Mode", "", &["A", "B"])]));
+        for context in [(2, "https://example.test/task"), (1, "replacement-loader")] {
+            let mut prep = new(goal, &values);
+            let action = choose(&mut prep, &prior, &values).0.unwrap();
+            prep.dispatched(&prior, &action, true);
+            let ready = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
+            prep.observe(&ready, Some(context));
+            let mut menu = actions(&ready, &values, true).unwrap();
+            assert!(
+                prep.select(&ready, values.as_object().unwrap(), &mut menu)
+                    .is_none()
+            );
+            assert_eq!(prep.phase, 0);
+        }
+        for (field, replacement) in [("id", "replacement-node"), ("label", "Different field")] {
+            let mut prep = new(goal, &values);
+            let action = choose(&mut prep, &prior, &values).0.unwrap();
+            prep.dispatched(&prior, &action, true);
+            let mut ready = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
+            ready["choices"][0][field] = json!(replacement);
+            assert!(choose(&mut prep, &ready, &values).0.is_none());
+            assert_eq!(prep.phase, 0);
+        }
+        for (operation, value) in [("click", None), ("select", Some("B"))] {
+            let mut prep = new(goal, &values);
+            choose(&mut prep, &prior, &values);
+            let action = Action {
+                operation: operation.to_owned(),
+                target: "mode".to_owned(),
+                value: value.map(str::to_owned),
+                description: "test control".to_owned(),
+                preparation_label: None,
+            };
+            prep.dispatched(&prior, &action, true);
+            let next = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
+            assert!(choose(&mut prep, &next, &values).0.is_none());
+            assert_eq!(prep.phase, 0);
+        }
+
+        let mut prep = new(goal, &values);
+        let mut ambiguous = prior.clone();
+        ambiguous["choices"].as_array_mut().unwrap().push(select(
+            "other",
+            "Other",
+            "",
+            &["A", "B"],
+        ));
+        let action = choose(&mut prep, &ambiguous, &values)
+            .1
+            .into_iter()
+            .find(|action| action.target == "mode" && action.value.as_deref() == Some("A"))
+            .unwrap();
+        prep.dispatched(&ambiguous, &action, true);
+        let ready = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
+        assert!(choose(&mut prep, &ready, &values).0.is_none());
+        assert_eq!(prep.phase, 0);
+
+        let mut prep = new(goal, &values);
+        let action = choose(&mut prep, &prior, &values).0.unwrap();
+        prep.dispatched(&prior, &action, true);
+        let ready = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
+        assert_eq!(
+            choose(&mut prep, &ready, &values)
+                .0
+                .unwrap()
+                .value
+                .as_deref(),
+            Some("B")
+        );
+        assert_eq!(prep.phase, 1);
+
+        let mut prep = new("Choose Access then choose B.", &values);
+        let mut snapshot = page(json!([
+            checkbox("access", "Access", false),
+            select("mode", "Mode", "", &["A", "B"])
+        ]));
+        let action = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(action.operation, "click");
+        prep.dispatched(&snapshot, &action, true);
+        snapshot["choices"][0]["current"] = json!("true");
+        assert_eq!(
+            choose(&mut prep, &snapshot, &values)
+                .0
+                .unwrap()
+                .value
+                .as_deref(),
+            Some("B")
+        );
+        assert_eq!(prep.phase, 1);
+    }
+
+    #[test]
+    fn t15_u17_bounded_stale_and_unknown() {
+        let values = json!({"Query":"rings"});
+        let snapshot = page(json!([input("q", "Query", "")]));
+        let mut prep = new("Search for rings.", &values);
+        let action = choose(&mut prep, &snapshot, &values).0.unwrap();
+        let evidence = prep.evidence(7, 3, &action).unwrap();
+        assert!(evidence.contains("ordinal=7"));
+        assert!(evidence.contains("operation=fill"));
+        assert!(!evidence.contains("rings"));
+        assert!(!evidence.contains("Query"));
+        for operation in ["click", "select"] {
+            let mut typed = action.clone();
+            typed.operation = operation.to_owned();
+            typed.value = Some("private-value-canary".to_owned());
+            typed.description = "private-description-canary".to_owned();
+            typed.target = "private-target-canary".to_owned();
+            let typed_evidence = prep.evidence(8, 3, &typed).unwrap();
+            assert!(typed_evidence.contains(&format!("operation={operation}")));
+            assert!(!typed_evidence.contains("canary"));
+        }
+        prep.dispatched(&snapshot, &action, true);
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+        assert!(
+            new("Inspect the page.", &values)
+                .evidence(7, 3, &action)
+                .is_none()
+        );
+    }
+}

@@ -25,6 +25,14 @@ pub(crate) struct BrowserDiagnostic {
     pub(crate) code: &'static str,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct FormActionPrecondition {
+    pub(crate) select_target: String,
+    pub(crate) options: Value,
+    pub(crate) expected_value: String,
+    pub(crate) checkbox_target: String,
+}
+
 #[derive(Debug)]
 struct DiagnosedBrowserError {
     diagnostic: BrowserDiagnostic,
@@ -1570,6 +1578,174 @@ impl MatrixPage {
         ))
     }
 
+    fn form_precondition_expression(
+        &self,
+        operation: &str,
+        target: &str,
+        value: Option<&str>,
+        precondition: &FormActionPrecondition,
+    ) -> BrowserResult<String> {
+        let select = self
+            .observed_choices
+            .iter()
+            .find(|choice| choice["id"] == precondition.select_target)
+            .ok_or_else(|| failure("target semantics changed after snapshot"))?;
+        let checkbox = self
+            .observed_choices
+            .iter()
+            .find(|choice| choice["id"] == precondition.checkbox_target)
+            .ok_or_else(|| failure("target semantics changed after snapshot"))?;
+        let selecting = operation == "select";
+        if !matches!(operation, "select" | "submit" | "enter")
+            || selecting
+                && (target != precondition.select_target
+                    || value != Some(precondition.expected_value.as_str()))
+            || select["tag"] != "SELECT"
+            || select["multiple"] == true
+            || select["options"] != precondition.options
+            || !select["formOwner"].is_u64()
+            || select["formOwner"] != checkbox["formOwner"]
+            || checkbox["tag"] != "INPUT"
+            || checkbox["inputType"] != "checkbox"
+            || precondition.options.as_array().is_none_or(|options| {
+                options
+                    .iter()
+                    .filter(|option| {
+                        option["value"] == precondition.expected_value
+                            && option["disabled"] == false
+                    })
+                    .count()
+                    != 1
+            })
+        {
+            return Err(failure("target semantics changed after snapshot"));
+        }
+        let select_target = serde_json::to_string(&precondition.select_target)?;
+        let checkbox_target = serde_json::to_string(&precondition.checkbox_target)?;
+        let action_target = serde_json::to_string(target)?;
+        let options = serde_json::to_string(&precondition.options)?;
+        let expected = serde_json::to_string(&precondition.expected_value)?;
+        let current = serde_json::to_string(&select["current"])?;
+        let url = serde_json::to_string(&self.observed_url)?;
+        Ok(format!(
+            r#"(() => {{
+                if (location.href !== {url}) return false;
+                const select = globalThis.__matrixTarget({select_target});
+                const checkbox = globalThis.__matrixTarget({checkbox_target});
+                const action = globalThis.__matrixTarget({action_target});
+                if (!(select instanceof HTMLSelectElement) || select.multiple
+                    || !(checkbox instanceof HTMLInputElement) || checkbox.type !== 'checkbox'
+                    || !action || !(select.form instanceof HTMLFormElement)
+                    || checkbox.form !== select.form || action.form !== select.form
+                    || !globalThis.__matrixControlGeometry(select)
+                    || !globalThis.__matrixControlGeometry(checkbox)
+                    || !globalThis.__matrixControlGeometry(action)) return false;
+                const actualOptions = globalThis.__matrixSelectOptions(select);
+                const expectedOptions = {options};
+                if (!Array.isArray(actualOptions) || actualOptions.length !== expectedOptions.length
+                    || actualOptions.some((option, index) => option.value !== expectedOptions[index].value
+                        || option.label !== expectedOptions[index].label
+                        || option.disabled !== expectedOptions[index].disabled)) return false;
+                return {selecting} ? select.value === {current}
+                    : select.value === {expected} && checkbox.checked;
+            }})()"#
+        ))
+    }
+
+    fn check_form_precondition(&mut self, expression: Option<&str>) -> BrowserResult<()> {
+        if let Some(expression) = expression
+            && self.eval(expression)? != true
+        {
+            return Err(failure("target semantics changed after snapshot"));
+        }
+        Ok(())
+    }
+
+    fn install_native_submit_guard(
+        &mut self,
+        operation: &str,
+        target: &str,
+        expression: Option<&str>,
+    ) -> BrowserResult<bool> {
+        let Some(expression) = expression.filter(|_| matches!(operation, "submit" | "enter"))
+        else {
+            return Ok(false);
+        };
+        let target = serde_json::to_string(target)?;
+        let entering = operation == "enter";
+        let remaining = self
+            .cdp
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis();
+        let installed = self.eval(&format!(
+            r#"(() => {{
+                globalThis.__matrixNativeSubmitGuard?.stop();
+                const action = globalThis.__matrixTarget({target});
+                const owner = action?.form;
+                if (!(owner instanceof HTMLFormElement) || !({expression})) return false;
+                const state = {{blocked:false, expired:false}};
+                const expires = performance.now() + {remaining};
+                const listener = event => {{
+                    if (!(event instanceof SubmitEvent) || !event.isTrusted) return;
+                    const relevant = {entering}
+                        ? event.target === owner || event.target === action.form
+                        : event.submitter === action;
+                    if (!relevant) return;
+                    let valid = false;
+                    try {{
+                        valid = event.target === owner && !state.blocked && !state.expired
+                            && performance.now() < expires && ({expression});
+                    }} catch (_) {{}}
+                    if (!valid) {{
+                        event.preventDefault();
+                        state.blocked = true;
+                    }}
+                }};
+                const timer = setTimeout(() => {{ state.expired = true; }}, {remaining});
+                state.stop = () => {{
+                    document.removeEventListener('submit', listener, true);
+                    clearTimeout(timer);
+                }};
+                document.addEventListener('submit', listener, true);
+                globalThis.__matrixNativeSubmitGuard = state;
+                return true;
+            }})()"#
+        ))?;
+        if installed != true {
+            return Err(failure("target semantics changed after snapshot"));
+        }
+        Ok(true)
+    }
+
+    fn remove_native_submit_guard(&mut self) -> BrowserResult<bool> {
+        let removed = self.eval(
+            "(() => {const state=globalThis.__matrixNativeSubmitGuard;state?.stop();delete globalThis.__matrixNativeSubmitGuard;return state?.blocked===true;})()",
+        );
+        match removed {
+            Ok(value) => Ok(value == true),
+            // A successful native navigation destroys the isolated world and
+            // its listener. A blocked native default cannot cause that navigation.
+            Err(error)
+                if error
+                    .downcast_ref::<CdpProtocolError>()
+                    .is_some_and(|error| {
+                        error.code == Some(-32000)
+                            && matches!(
+                                error.detail["message"].as_str(),
+                                Some(
+                                    "Cannot find context with specified id"
+                                        | "Execution context was destroyed."
+                                )
+                            )
+                    }) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn check_editable_focus(
         &mut self,
         element: &str,
@@ -1592,13 +1768,16 @@ impl MatrixPage {
         element: &str,
         geometry_expression: &str,
         expected_geometry: &Value,
+        form_precondition: Option<&str>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         // Compare the renderer's own serialized observation and activate in one
         // evaluation so page script cannot replace the checked target in between.
+        let form_check = form_precondition.unwrap_or("true");
         let expression = format!(
             r#"(() => {{
                 if (JSON.stringify({geometry_expression}) !== {expected_geometry}) return false;
+                if (!({form_check})) return false;
                 const e = {element};
                 if (e.matches(':disabled') || e.closest('[hidden],[inert]')) return false;
                 const link = e instanceof HTMLAnchorElement && e.hasAttribute('href');
@@ -1619,9 +1798,11 @@ impl MatrixPage {
         self.begin_input("before_native_activation", guard)?;
         if self.eval(&expression)? != true {
             self.input_started = false;
-            return Err(failure(
-                "background activation target became stale or unsupported",
-            ));
+            return Err(failure(if form_precondition.is_some() {
+                "target semantics changed after snapshot"
+            } else {
+                "background activation target became stale or unsupported"
+            }));
         }
         Ok(())
     }
@@ -1787,6 +1968,18 @@ impl MatrixPage {
         expected_route: Option<&str>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        self.act_guarded_with_precondition(operation, target, value, expected_route, None, guard)
+    }
+
+    pub(crate) fn act_guarded_with_precondition(
+        &mut self,
+        operation: &str,
+        target: &str,
+        value: Option<&str>,
+        expected_route: Option<&str>,
+        precondition: Option<&FormActionPrecondition>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         self.input_started = false;
         self.input_phase = "before_input";
         self.completed_route = false;
@@ -1834,7 +2027,14 @@ impl MatrixPage {
             {
                 self.watch_route_click(target, expected, guard)?;
             }
-            self.dispatch_guarded(operation, target, value, approval.as_ref(), guard)?;
+            self.dispatch_guarded(
+                operation,
+                target,
+                value,
+                approval.as_ref(),
+                precondition,
+                guard,
+            )?;
             self.input_phase = "completed";
             self.completed_route = self.cdp.route_navigation.is_some();
 
@@ -1875,203 +2075,270 @@ impl MatrixPage {
         target: &str,
         value: Option<&str>,
         approval: Option<&ActionApproval>,
+        precondition: Option<&FormActionPrecondition>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         guard()?;
         let url = self.cdp.evaluate("location.href", &self.session)?;
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
-        match operation {
-            "wait" => {
-                let until = self
-                    .cdp
-                    .deadline
-                    .min(Instant::now() + Duration::from_millis(300));
-                loop {
-                    guard()?;
-                    let left = until.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        break;
-                    }
-                    thread::sleep(left.min(STATE_POLL));
-                }
-            }
-            "scroll" => {
-                let delta = if value == Some("up") || target == "up" {
-                    -500
-                } else {
-                    500
-                };
-                self.begin_input("before_scroll", guard)?;
-                self.cdp.call(
-                    "Input.dispatchMouseEvent",
-                    json!({"type":"mouseWheel","x":450,"y":300,"deltaX":0,"deltaY":delta}),
-                    Some(&self.session),
-                )?;
-            }
-            "click" | "submit" | "fill" | "select" | "enter" => {
-                let element = self.element_expression(target)?;
-                let geometry_expression = self.geometry_expression(&element)?;
-                let background_activation = self.background_focus_emulation_unavailable
-                    && matches!(operation, "click" | "submit");
-                let observed_geometry;
-                let geometry = if background_activation {
-                    observed_geometry =
-                        self.eval(&format!("JSON.stringify({geometry_expression})"))?;
-                    serde_json::from_str(
-                        observed_geometry
-                            .as_str()
-                            .ok_or_else(|| failure("background activation geometry missing"))?,
-                    )?
-                } else {
-                    observed_geometry = Value::Null;
-                    self.eval(&geometry_expression)?
-                };
-                if geometry.is_null() {
-                    return Err(failure("target became stale, obscured or offscreen"));
-                }
-                let choice = self
-                    .observed_choices
-                    .iter()
-                    .find(|choice| choice["id"] == target)
-                    .ok_or_else(|| failure("target was not offered in the snapshot"))?;
-                let offered = choice["operation"].as_str();
-                let compatible = offered == Some(operation)
-                    || operation == "submit" && offered == Some("click")
-                    || operation == "enter" && offered == Some("fill");
-                if !compatible || !Self::choice_matches_geometry(choice, &geometry) {
-                    return Err(failure("target semantics changed after snapshot"));
-                }
-                if let Some(href) = geometry["effect"]["href"].as_str() {
-                    self.check_url(href)?;
-                }
-                if self.task_scope {
-                    if let Some(action) = geometry["effect"]["destination"][0].as_str() {
-                        self.check_url(action)?;
-                    }
-                    for target in [
-                        &geometry["effect"]["linkTarget"],
-                        &geometry["effect"]["destination"][2],
-                    ] {
-                        if target.as_str().is_some_and(|name| {
-                            !name.is_empty() && !name.eq_ignore_ascii_case("_self")
-                        }) {
-                            return Err(failure("target would navigate another browsing context"));
+        let form_precondition = precondition
+            .map(|precondition| {
+                self.form_precondition_expression(operation, target, value, precondition)
+            })
+            .transpose()?;
+        self.check_form_precondition(form_precondition.as_deref())?;
+        let native_submit_guard =
+            self.install_native_submit_guard(operation, target, form_precondition.as_deref())?;
+        let result = (|| {
+            match operation {
+                "wait" => {
+                    let until = self
+                        .cdp
+                        .deadline
+                        .min(Instant::now() + Duration::from_millis(300));
+                    loop {
+                        guard()?;
+                        let left = until.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
                         }
+                        thread::sleep(left.min(STATE_POLL));
                     }
                 }
-                match operation {
-                    "fill" => {
-                        let editable = geometry["editable"] == true;
-                        if !editable && geometry["tag"] != "INPUT" && geometry["tag"] != "TEXTAREA"
-                        {
-                            return Err(failure("fill target is not editable"));
-                        }
-                        self.focus(target, guard)?;
-                        if let Some(approval) = approval {
-                            self.validate_action_identity(approval, guard)?;
-                        }
-                        if editable {
-                            self.check_editable_focus(&element, &geometry_expression, &geometry)?;
-                        }
-                        self.begin_input("before_key_down", guard)?;
-                        self.cdp.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":"a","code":"KeyA","modifiers":if cfg!(target_os="macos"){4}else{2},"commands":["selectAll"]}), Some(&self.session))?;
-                        self.begin_input("before_key_up", guard)?;
-                        self.cdp.call(
-                            "Input.dispatchKeyEvent",
-                            json!({"type":"keyUp","key":"a","code":"KeyA"}),
-                            Some(&self.session),
-                        )?;
-                        if editable {
-                            self.check_editable_focus(&element, &geometry_expression, &geometry)?;
-                        }
-                        self.begin_input("before_insert_text", guard)?;
-                        self.cdp.call(
-                            "Input.insertText",
-                            json!({"text":value.ok_or_else(|| failure("fill value missing"))?}),
-                            Some(&self.session),
-                        )?;
+                "scroll" => {
+                    let delta = if value == Some("up") || target == "up" {
+                        -500
+                    } else {
+                        500
+                    };
+                    self.begin_input("before_scroll", guard)?;
+                    self.cdp.call(
+                        "Input.dispatchMouseEvent",
+                        json!({"type":"mouseWheel","x":450,"y":300,"deltaX":0,"deltaY":delta}),
+                        Some(&self.session),
+                    )?;
+                }
+                "click" | "submit" | "fill" | "select" | "enter" => {
+                    let element = self.element_expression(target)?;
+                    let geometry_expression = self.geometry_expression(&element)?;
+                    let background_activation = self.background_focus_emulation_unavailable
+                        && matches!(operation, "click" | "submit");
+                    let observed_geometry;
+                    let geometry =
+                        if background_activation {
+                            observed_geometry =
+                                self.eval(&format!("JSON.stringify({geometry_expression})"))?;
+                            serde_json::from_str(observed_geometry.as_str().ok_or_else(|| {
+                                failure("background activation geometry missing")
+                            })?)?
+                        } else {
+                            observed_geometry = Value::Null;
+                            self.eval(&geometry_expression)?
+                        };
+                    if geometry.is_null() {
+                        return Err(failure("target became stale, obscured or offscreen"));
                     }
-                    "select" => {
-                        if geometry["tag"] != "SELECT" {
-                            return Err(failure("select target is not a select"));
-                        }
-                        let element = self.element_expression(target)?;
-                        let desired = serde_json::to_string(
-                            value.ok_or_else(|| failure("select value missing"))?,
-                        )?;
-                        self.begin_input("before_select", guard)?;
-                        if self.eval(&format!("(() => {{const e={element};const v={desired};const matches=Array.from(e.options).filter(o=>!o.disabled&&(o.value===v||o.textContent.trim()===v));if(matches.length!==1)return false;Reflect.apply(Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set,e,[matches[0].value]);e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));return true;}})()"))? != true {
-                            self.input_started = false;
-                            return Err(failure("select option is absent or ambiguous"));
-                        }
+                    let choice = self
+                        .observed_choices
+                        .iter()
+                        .find(|choice| choice["id"] == target)
+                        .ok_or_else(|| failure("target was not offered in the snapshot"))?;
+                    let offered = choice["operation"].as_str();
+                    let compatible = offered == Some(operation)
+                        || operation == "submit" && offered == Some("click")
+                        || operation == "enter" && offered == Some("fill");
+                    if !compatible || !Self::choice_matches_geometry(choice, &geometry) {
+                        return Err(failure("target semantics changed after snapshot"));
                     }
-                    "enter" => {
-                        self.focus(target, guard)?;
-                        if let Some(approval) = approval {
-                            self.validate_action_identity(approval, guard)?;
+                    if let Some(href) = geometry["effect"]["href"].as_str() {
+                        self.check_url(href)?;
+                    }
+                    if self.task_scope {
+                        if let Some(action) = geometry["effect"]["destination"][0].as_str() {
+                            self.check_url(action)?;
                         }
-                        for kind in ["keyDown", "keyUp"] {
-                            self.begin_input(
-                                if kind == "keyDown" {
-                                    "before_key_down"
-                                } else {
-                                    "before_key_up"
-                                },
-                                guard,
-                            )?;
-                            let mut event = json!({"type":kind,"key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"nativeVirtualKeyCode":13});
-                            if kind == "keyDown" {
-                                event["text"] = json!("\r");
-                                event["unmodifiedText"] = json!("\r");
+                        for target in [
+                            &geometry["effect"]["linkTarget"],
+                            &geometry["effect"]["destination"][2],
+                        ] {
+                            if target.as_str().is_some_and(|name| {
+                                !name.is_empty() && !name.eq_ignore_ascii_case("_self")
+                            }) {
+                                return Err(failure(
+                                    "target would navigate another browsing context",
+                                ));
                             }
-                            self.cdp
-                                .call("Input.dispatchKeyEvent", event, Some(&self.session))?;
                         }
                     }
-                    _ if background_activation => {
-                        self.activate_background_control(
-                            &element,
-                            &geometry_expression,
-                            &observed_geometry,
-                            guard,
-                        )?;
-                    }
-                    _ => {
-                        let x = number_field(&geometry, "x")?;
-                        let y = number_field(&geometry, "y")?;
-                        self.begin_input("before_mouse_move", guard)?;
-                        self.cdp.call(
-                            "Input.dispatchMouseEvent",
-                            json!({"type":"mouseMoved","x":x,"y":y}),
-                            Some(&self.session),
-                        )?;
-                        if self.eval(&geometry_expression)? != geometry {
-                            return Err(failure("target changed after hover"));
+                    match operation {
+                        "fill" => {
+                            let editable = geometry["editable"] == true;
+                            if !editable
+                                && geometry["tag"] != "INPUT"
+                                && geometry["tag"] != "TEXTAREA"
+                            {
+                                return Err(failure("fill target is not editable"));
+                            }
+                            self.focus(target, guard)?;
+                            if let Some(approval) = approval {
+                                self.validate_action_identity(approval, guard)?;
+                            }
+                            if editable {
+                                self.check_editable_focus(
+                                    &element,
+                                    &geometry_expression,
+                                    &geometry,
+                                )?;
+                            }
+                            self.begin_input("before_key_down", guard)?;
+                            self.cdp.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":"a","code":"KeyA","modifiers":if cfg!(target_os="macos"){4}else{2},"commands":["selectAll"]}), Some(&self.session))?;
+                            self.begin_input("before_key_up", guard)?;
+                            self.cdp.call(
+                                "Input.dispatchKeyEvent",
+                                json!({"type":"keyUp","key":"a","code":"KeyA"}),
+                                Some(&self.session),
+                            )?;
+                            if editable {
+                                self.check_editable_focus(
+                                    &element,
+                                    &geometry_expression,
+                                    &geometry,
+                                )?;
+                            }
+                            self.begin_input("before_insert_text", guard)?;
+                            self.cdp.call(
+                                "Input.insertText",
+                                json!({"text":value.ok_or_else(|| failure("fill value missing"))?}),
+                                Some(&self.session),
+                            )?;
                         }
-                        if let Some(approval) = approval {
-                            self.validate_action_identity(approval, guard)?;
+                        "select" => {
+                            if geometry["tag"] != "SELECT" {
+                                return Err(failure("select target is not a select"));
+                            }
+                            let element = self.element_expression(target)?;
+                            let desired = serde_json::to_string(
+                                value.ok_or_else(|| failure("select value missing"))?,
+                            )?;
+                            let form_check = form_precondition.as_deref().unwrap_or("true");
+                            let option_match = if precondition.is_some() {
+                                "o.value===v"
+                            } else {
+                                "o.value===v||o.textContent.trim()===v"
+                            };
+                            self.begin_input("before_select", guard)?;
+                            if self.eval(&format!(
+                            r#"(() => {{
+                                if (!({form_check})) return false;
+                                const e = {element};
+                                const v = {desired};
+                                const matches = Array.from(e.options).filter(
+                                    o => !o.matches(':disabled') && ({option_match})
+                                );
+                                if (matches.length !== 1) return false;
+                                Reflect.apply(
+                                    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set,
+                                    e, [matches[0].value]
+                                );
+                                e.dispatchEvent(new Event('input', {{bubbles:true}}));
+                                e.dispatchEvent(new Event('change', {{bubbles:true}}));
+                                return true;
+                            }})()"#
+                        ))? != true
+                        {
+                            self.input_started = false;
+                            return Err(failure(if form_precondition.is_some() {
+                                "target semantics changed after snapshot"
+                            } else {
+                                "select option is absent or ambiguous"
+                            }));
                         }
-                        for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
-                            self.begin_input(
-                                if kind == "mousePressed" {
-                                    "before_mouse_press"
-                                } else {
-                                    "before_mouse_release"
-                                },
+                        }
+                        "enter" => {
+                            self.focus(target, guard)?;
+                            if let Some(approval) = approval {
+                                self.validate_action_identity(approval, guard)?;
+                            }
+                            self.check_form_precondition(form_precondition.as_deref())?;
+                            for kind in ["keyDown", "keyUp"] {
+                                self.begin_input(
+                                    if kind == "keyDown" {
+                                        "before_key_down"
+                                    } else {
+                                        "before_key_up"
+                                    },
+                                    guard,
+                                )?;
+                                let mut event = json!({"type":kind,"key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"nativeVirtualKeyCode":13});
+                                if kind == "keyDown" {
+                                    event["text"] = json!("\r");
+                                    event["unmodifiedText"] = json!("\r");
+                                }
+                                self.cdp.call(
+                                    "Input.dispatchKeyEvent",
+                                    event,
+                                    Some(&self.session),
+                                )?;
+                            }
+                        }
+                        _ if background_activation => {
+                            self.activate_background_control(
+                                &element,
+                                &geometry_expression,
+                                &observed_geometry,
+                                form_precondition.as_deref(),
                                 guard,
                             )?;
-                            self.cdp.call("Input.dispatchMouseEvent", json!({"type":kind,"x":x,"y":y,"button":"left","buttons":buttons,"clickCount":1}), Some(&self.session)).map_err(|error| {
+                        }
+                        _ => {
+                            let x = number_field(&geometry, "x")?;
+                            let y = number_field(&geometry, "y")?;
+                            self.check_form_precondition(form_precondition.as_deref())?;
+                            self.begin_input("before_mouse_move", guard)?;
+                            self.cdp.call(
+                                "Input.dispatchMouseEvent",
+                                json!({"type":"mouseMoved","x":x,"y":y}),
+                                Some(&self.session),
+                            )?;
+                            if self.eval(&geometry_expression)? != geometry {
+                                return Err(failure("target changed after hover"));
+                            }
+                            if let Some(approval) = approval {
+                                self.validate_action_identity(approval, guard)?;
+                            }
+                            self.check_form_precondition(form_precondition.as_deref())?;
+                            for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
+                                self.begin_input(
+                                    if kind == "mousePressed" {
+                                        "before_mouse_press"
+                                    } else {
+                                        "before_mouse_release"
+                                    },
+                                    guard,
+                                )?;
+                                self.cdp.call("Input.dispatchMouseEvent", json!({"type":kind,"x":x,"y":y,"button":"left","buttons":buttons,"clickCount":1}), Some(&self.session)).map_err(|error| {
                                 if kind == "mouseReleased" && error.to_string() == "CDP command timed out: Input.dispatchMouseEvent" {
                                     diagnosed_error("action_dispatch", "mouse_release_ack_timeout", error)
                                 } else {
                                     error
                                 }
                             })?;
+                            }
                         }
                     }
                 }
+                _ => return Err(failure("unsupported matrix operation")),
             }
-            _ => return Err(failure("unsupported matrix operation")),
+            Ok(())
+        })();
+        let blocked = if native_submit_guard {
+            self.remove_native_submit_guard()
+        } else {
+            Ok(false)
+        };
+        result?;
+        if blocked? {
+            return Err(failure("target semantics changed after snapshot"));
         }
         Ok(())
     }
@@ -2906,6 +3173,234 @@ mod tests {
             .and_then(|choices| choices.iter().find(|choice| choice["label"] == label))
             .map(|choice| string_field(choice, "id"))
             .transpose()
+    }
+
+    fn install_t15_form(page: &mut MatrixPage, selected: bool) -> BrowserResult<()> {
+        let selected = if selected { "selected" } else { "" };
+        page.cdp.evaluate(
+            &format!(
+                r#"(() => {{
+                    document.body.innerHTML = `
+                        <form id="visit">
+                            <label>Entry slot<select id="slot">
+                                <option value="">Choose</option>
+                                <optgroup id="slots" label="Afternoon">
+                                    <option value="before">11:45</option>
+                                    <option value="after" {selected}>12:30</option>
+                                    <option value="late">13:00</option>
+                                </optgroup>
+                            </select></label>
+                            <label><input id="access" type="checkbox" checked>Step-free access</label>
+                            <label>Visitor<input id="visitor" value="Ada"></label>
+                            <button id="save">Save visit</button>
+                        </form>
+                        <form id="other"></form>`;
+                    let recorded = Promise.resolve();
+                    const record = (name, value) => recorded = recorded.then(() => fetch('events', {{
+                        method: 'POST', body: JSON.stringify({{name, value}})
+                    }}));
+                    document.querySelector('#slot').addEventListener('input', event => record('input', event.target.value));
+                    document.querySelector('#slot').addEventListener('change', event => record('change', event.target.value));
+                    document.querySelector('#visit').addEventListener('submit', event => {{
+                        event.preventDefault();
+                        record('submit', document.querySelector('#slot').value);
+                    }});
+                    return true;
+                }})()"#
+            ),
+            &page.session,
+        )?;
+        Ok(())
+    }
+
+    fn t15_form_precondition(snapshot: &Value, expected_value: &str) -> FormActionPrecondition {
+        let choices = snapshot["choices"].as_array().unwrap();
+        let select = choices
+            .iter()
+            .find(|choice| choice["label"] == "Entry slot")
+            .unwrap();
+        let checkbox = choices
+            .iter()
+            .find(|choice| choice["label"] == "Step-free access")
+            .unwrap();
+        FormActionPrecondition {
+            select_target: select["id"].as_str().unwrap().to_owned(),
+            options: select["options"].clone(),
+            expected_value: expected_value.to_owned(),
+            checkbox_target: checkbox["id"].as_str().unwrap().to_owned(),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn t15_u13_live_option_precondition() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start("hotel")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(30), &|| Ok(()), |page| {
+            for mutation in [
+                "document.querySelector('#slots').disabled = true",
+                "document.querySelector('option[value=after]').textContent = '12:45'",
+                "document.querySelector('#slot').add(new Option('12:15', 'earlier'))",
+                "document.querySelector('#slot').setAttribute('form', 'other')",
+                "document.querySelector('#access').setAttribute('form', 'other')",
+            ] {
+                install_t15_form(page, false)?;
+                let snapshot = page.snapshot()?;
+                let precondition = t15_form_precondition(&snapshot, "after");
+                page.eval(&format!("(() => {{ {mutation}; return true }})()"))?;
+                let error = page
+                    .act_guarded_with_precondition(
+                        "select",
+                        &precondition.select_target,
+                        Some("after"),
+                        None,
+                        Some(&precondition),
+                        &|| Ok(()),
+                    )
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "target semantics changed after snapshot");
+                assert!(!page.input_started());
+                assert!(fixture.oracle()?["observed"].as_array().unwrap().is_empty());
+            }
+            install_t15_form(page, false)?;
+            let snapshot = page.snapshot()?;
+            let precondition = t15_form_precondition(&snapshot, "after");
+            page.eval(
+                "(() => {const observe=globalThis.__matrixSelectOptions;let reads=0;globalThis.__matrixSelectOptions=element=>{if(++reads===2)document.querySelector('#slots').disabled=true;return observe(element)};return true})()",
+            )?;
+            let error = page
+                .act_guarded_with_precondition(
+                    "select",
+                    &precondition.select_target,
+                    Some("after"),
+                    None,
+                    Some(&precondition),
+                    &|| Ok(()),
+                )
+                .unwrap_err();
+            assert_eq!(error.to_string(), "target semantics changed after snapshot");
+            assert!(!page.input_started());
+            assert!(fixture.oracle()?["observed"].as_array().unwrap().is_empty());
+
+            install_t15_form(page, false)?;
+            page.eval("document.querySelector('#access').checked=false;true")?;
+            let snapshot = page.snapshot()?;
+            let precondition = t15_form_precondition(&snapshot, "after");
+            page.act_guarded_with_precondition(
+                "select",
+                &precondition.select_target,
+                Some("after"),
+                None,
+                Some(&precondition),
+                &|| Ok(()),
+            )?;
+            assert_eq!(page.eval("document.querySelector('#slot').value")?, "after");
+            assert_eq!(
+                fixture.oracle()?["observed"],
+                json!([{"name":"input","value":"after"}, {"name":"change","value":"after"}])
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn t15_u18_submit_precondition() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start("hotel")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(30), &|| Ok(()), |page| {
+            for mutation in [
+                "document.querySelector('#access').checked = false",
+                "document.querySelector('#slot').value = 'late'",
+                "document.querySelector('#slot').add(new Option('12:15', 'earlier'))",
+                "document.querySelector('#access').setAttribute('form', 'other')",
+            ] {
+                install_t15_form(page, true)?;
+                let snapshot = page.snapshot()?;
+                let precondition = t15_form_precondition(&snapshot, "after");
+                let target = offered_control(&snapshot, "Save visit")?.unwrap();
+                page.eval(&format!("(() => {{ {mutation}; return true }})()"))?;
+                let error = page
+                    .act_guarded_with_precondition(
+                        "submit",
+                        &target,
+                        None,
+                        None,
+                        Some(&precondition),
+                        &|| Ok(()),
+                    )
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "target semantics changed after snapshot");
+                assert!(!page.input_started());
+                assert!(fixture.oracle()?["observed"].as_array().unwrap().is_empty());
+            }
+            install_t15_form(page, true)?;
+            let snapshot = page.snapshot()?;
+            let precondition = t15_form_precondition(&snapshot, "after");
+            let target = offered_control(&snapshot, "Save visit")?.unwrap();
+            page.cdp.evaluate(
+                "document.querySelector('#save').addEventListener('mouseover', () => { document.querySelector('#access').checked = false }, {once:true}); true",
+                &page.session,
+            )?;
+            assert!(
+                page.act_guarded_with_precondition(
+                    "submit",
+                    &target,
+                    None,
+                    None,
+                    Some(&precondition),
+                    &|| Ok(()),
+                )
+                .is_err()
+            );
+            assert!(page.input_started());
+            assert_eq!(page.input_phase(), "before_mouse_move");
+            assert!(fixture.oracle()?["observed"].as_array().unwrap().is_empty());
+            assert_eq!(
+                page.eval("typeof globalThis.__matrixNativeSubmitGuard")?,
+                "undefined"
+            );
+
+            install_t15_form(page, true)?;
+            let snapshot = page.snapshot()?;
+            let precondition = t15_form_precondition(&snapshot, "after");
+            let target = offered_control(&snapshot, "Save visit")?.unwrap();
+            page.act_guarded_with_precondition(
+                "submit",
+                &target,
+                None,
+                None,
+                Some(&precondition),
+                &|| Ok(()),
+            )?;
+            assert_eq!(
+                fixture.oracle()?["observed"],
+                json!([{"name":"submit","value":"after"}])
+            );
+            assert_eq!(
+                page.eval("typeof globalThis.__matrixNativeSubmitGuard")?,
+                "undefined"
+            );
+            install_t15_form(page, true)?;
+            let snapshot = page.snapshot()?;
+            let precondition = t15_form_precondition(&snapshot, "after");
+            let target = offered_control(&snapshot, "Visitor")?.unwrap();
+            page.act_guarded_with_precondition(
+                "enter",
+                &target,
+                None,
+                None,
+                Some(&precondition),
+                &|| Ok(()),
+            )?;
+            assert_eq!(
+                fixture.oracle()?["observed"],
+                json!([{"name":"submit","value":"after"}, {"name":"submit","value":"after"}])
+            );
+            assert_eq!(
+                page.eval("typeof globalThis.__matrixNativeSubmitGuard")?,
+                "undefined"
+            );
+            Ok(())
+        })
     }
 
     #[test]
