@@ -13,12 +13,10 @@ concurrency:
 
 jobs:
   linux:
-    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'd1cb1d9466488ee6afc29c5f374bffc23a87a018' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
+    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'f4188a3447f6d5a00cbc84a89435862e9508db5b' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     environment: decision-browser-paid-t15-t18
-    env:
-      QUAL_ROOT: ${{ runner.temp }}/qualification-0f15098-linux
     defaults:
       run:
         shell: bash
@@ -45,6 +43,7 @@ jobs:
           chrome=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)
           test -x "$chrome"
           printf 'DECISION_BROWSER_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
+          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-0f15098-linux" >> "$GITHUB_ENV"
       - name: Validate source, archives, native executable and browser before key use
         run: |
           set -euo pipefail
