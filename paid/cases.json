@@ -1,0 +1,110 @@
+{
+  "product_source_commit": "8ff5f145524254e7a8f8ab316be0a06889489349",
+  "cases": [
+    {
+      "name": "click",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "search",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "select",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "navigate",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "counter",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "public_google_products",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "hotel",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "profile_form",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "autocomplete",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "calendar",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "styled_filter",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "consent",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "delayed_menu",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "loading_overlay",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "below_fold",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "article",
+      "max_provider_calls": 12,
+      "timeout_s": 75.0
+    },
+    {
+      "name": "rail_itinerary",
+      "max_provider_calls": 24,
+      "timeout_s": 180
+    },
+    {
+      "name": "library_research",
+      "max_provider_calls": 24,
+      "timeout_s": 180
+    },
+    {
+      "name": "equipment_pickup",
+      "max_provider_calls": 24,
+      "timeout_s": 180
+    },
+    {
+      "name": "support_handoff",
+      "max_provider_calls": 24,
+      "timeout_s": 180
+    },
+    {
+      "name": "exhibit_planner",
+      "max_provider_calls": 24,
+      "timeout_s": 180
+    }
+  ]
+}
