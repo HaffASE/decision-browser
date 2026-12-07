@@ -7,7 +7,7 @@ import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SOURCE = '0f150980431603ca6b3e8363e4894b2d0c6c9070';
-export const BEFORE = 'f63dd4b34a1a14c35600c5bcf7295d0a0f7e0fa1';
+export const BEFORE = '25980a4fb5de141ef88d5d9b0a1702e4517e5ebb';
 export const BRANCH = 'refs/heads/codex/t15-t18-linux-8ff5f14-20261207';
 const TREE = 'c11552cfd54dd933c05bc4be29aba14b93d469d3';
 const INPUTS = 'ci/qualification-0f15098';
@@ -26,6 +26,16 @@ const HARNESS = {
   file: 'bin/product_matrix',
   binary_sha256: '2c3e8bb7cafaf65cb54d2e9529ab06f366accce7c799f3b03434183130d23ffc',
   members: 5,
+};
+export const TEST_PATCH = {
+  file: 'src/matrix_browser.rs',
+  path: 'ci/qualification-0f15098/native/linux-test-only.patch',
+  sha256: '92e1470f53779513c9f28c88fb06338e2ae3e89d6e1eca068270251924afd300',
+  original_sha256: '3a189de660e31aa61b91366f6216c937a665f15bbbb7168dfb68f4a613b04c7b',
+  patched_sha256: 'd6d3a9bd7fc9f55062eaf0e85b36f6c0cfbd2fe749bca4fcaa38adb86977b101',
+  scope: '#[cfg(test)] / #[cfg(target_os = \"linux\")] check_headed_background_counter',
+  change: 'Add the absent Option<&FormActionPrecondition> None argument in the existing Linux test call',
+  compiler_diagnostic: 'E0061 at src/matrix_browser.rs:4157 in native run 47912880609',
 };
 const KEYS = ['TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY'];
 const REQUIRED_GATES = ['python-free', 'rustfmt', 'clippy', 'rust-tests', 'headed-background', 'node-tests', 'native-release', 'archive-smoke'];
@@ -109,6 +119,25 @@ function sourceProof(root, ciSha) {
   assert.equal(inventory.length, 624, 'source inventory differs');
   return { source_commit: SOURCE, source_tree: TREE, ci_commit: ciSha, parents: parents.slice(1), source_file_count: inventory.length, transport_overlay: paths };
 }
+export function applyLinuxTestPatch(root, nativeSource, evidence) {
+  const patchPath = join(root, TEST_PATCH.path);
+  const sourcePath = join(nativeSource, TEST_PATCH.file);
+  const patch = readFileSync(patchPath);
+  assert.equal(sha(patch), TEST_PATCH.sha256, 'test patch identity differs');
+  assert.equal(sha(readFileSync(sourcePath)), TEST_PATCH.original_sha256, 'test source is not exact candidate');
+  command('git', ['diff', '--exit-code', SOURCE, '--'], { cwd: nativeSource });
+  command('git', ['apply', '--check', '--', patchPath], { cwd: nativeSource });
+  command('git', ['apply', '--', patchPath], { cwd: nativeSource });
+  assert.equal(sha(readFileSync(sourcePath)), TEST_PATCH.patched_sha256, 'patched test source differs');
+  assert.equal(command('git', ['diff', '--name-only', SOURCE, '--'], { cwd: nativeSource }), TEST_PATCH.file);
+  assert.equal(command('git', ['diff', '--numstat', SOURCE, '--'], { cwd: nativeSource }), `1\t1\t${TEST_PATCH.file}`);
+  writeFileSync(join(evidence, 'linux-test-only.patch'), patch, { flag: 'wx', mode: 0o600 });
+  const receipt = { ...TEST_PATCH, native_source: nativeSource, candidate_source_commit: SOURCE,
+    apply_check: 'PASS', changed_paths: [TEST_PATCH.file], inserted_lines: 1, removed_lines: 1,
+    frozen_product_archive_changed: false, frozen_harness_archive_changed: false };
+  save(join(evidence, 'linux-test-patch.json'), receipt);
+  return receipt;
+}
 function prepare(root, evidence) {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH));
   validateTrigger(process.env, event);
@@ -131,6 +160,7 @@ function prepare(root, evidence) {
   assert(!existsSync(nativeSource), 'native source output already exists');
   command('git', ['worktree', 'add', '--detach', nativeSource, SOURCE], { cwd: root });
   command('git', ['diff', '--exit-code', SOURCE, '--'], { cwd: nativeSource });
+  const testPatch = applyLinuxTestPatch(root, nativeSource, evidence);
   const product = unpack(root, work, PRODUCT);
   const harness = unpack(root, work, HARNESS);
   const expected = JSON.parse(readFileSync(join(root, 'fixtures/cases.json'))).cases.map(item => item.name);
@@ -144,7 +174,7 @@ function prepare(root, evidence) {
   writeFileSync(join(smoke, 'SHA256SUMS'), `${PRODUCT.sha256}  ${PRODUCT.archive}\n`, { flag: 'wx', mode: 0o600 });
   const chrome = command('sh', ['-c', 'command -v google-chrome || command -v google-chrome-stable || command -v chromium']);
   const chromeVersion = command(chrome, ['--version']);
-  save(join(evidence, 'native-preflight.json'), { status: 'PASS', host, source, native_source: nativeSource, product, harness,
+  save(join(evidence, 'native-preflight.json'), { status: 'PASS', host, source, native_source: nativeSource, test_source_patch: testPatch, product, harness,
     cases: actual, chrome: { path: chrome, version: chromeVersion }, provider_calls: 0,
     github: { run_id: process.env.GITHUB_RUN_ID, run_attempt: process.env.GITHUB_RUN_ATTEMPT,
       repository: process.env.GITHUB_REPOSITORY, event_before: event.before, event_after: event.after } });
@@ -153,15 +183,29 @@ function prepare(root, evidence) {
     appendFileSync(process.env.GITHUB_ENV, `${name}=${value}\n`);
   }
 }
-function finalize(evidence) {
+function finalize(root, evidence) {
   assert(existsSync(evidence), 'preflight evidence directory is absent');
   const gates = existsSync(join(evidence, 'gate-results.tsv')) ? readFileSync(join(evidence, 'gate-results.tsv'), 'utf8').trim().split('\n').filter(Boolean).map(line => {
     const [name, exit] = line.split('\t');
     return { name, exit_code: Number(exit) };
   }) : [];
-  const complete = gates.length === REQUIRED_GATES.length && gates.every((item, index) => item.name === REQUIRED_GATES[index] && item.exit_code === 0);
+  const patchReceiptPath = join(evidence, 'linux-test-patch.json');
+  const testPatch = existsSync(patchReceiptPath) ? JSON.parse(readFileSync(patchReceiptPath)) : null;
+  if (testPatch) {
+    assert.equal(testPatch.sha256, TEST_PATCH.sha256);
+    assert.equal(sha(readFileSync(join(evidence, 'linux-test-only.patch'))), TEST_PATCH.sha256);
+    assert.equal(sha(readFileSync(join(testPatch.native_source, TEST_PATCH.file))), TEST_PATCH.patched_sha256);
+    assert.equal(command('git', ['diff', '--name-only', SOURCE, '--'], { cwd: testPatch.native_source }), TEST_PATCH.file);
+    for (const spec of [PRODUCT, HARNESS]) {
+      assert.equal(sha(readFileSync(join(root, INPUTS, 'linux', spec.archive))), spec.sha256);
+      assert.equal(sha(readFileSync(join(evidence, 'unpacked', spec.root, spec.file))), spec.binary_sha256);
+    }
+  }
+  const complete = Boolean(testPatch) && gates.length === REQUIRED_GATES.length
+    && gates.every((item, index) => item.name === REQUIRED_GATES[index] && item.exit_code === 0);
   const receipt = { status: complete ? 'PASS' : 'INCOMPLETE', source_commit: SOURCE,
     ci_commit: process.env.GITHUB_SHA, checked_at: new Date().toISOString(), gates,
+    test_source_patch: testPatch,
     native_linux_amd64: existsSync(join(evidence, 'native-preflight.json')), provider_calls: 0,
     paid_matrix: 'not_started', real_client_T16: 'pending_user_availability' };
   save(join(evidence, 'native-verification.json'), receipt);
@@ -181,6 +225,6 @@ function finalize(evidence) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [mode, root, evidence] = process.argv.slice(2);
   if (mode === 'prepare') prepare(realpathSync(root), resolve(evidence));
-  else if (mode === 'finalize') finalize(resolve(evidence));
+  else if (mode === 'finalize') finalize(realpathSync(root), resolve(evidence));
   else throw new Error('expected prepare ROOT EVIDENCE or finalize ROOT EVIDENCE');
 }

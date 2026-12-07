@@ -1,4 +1,4 @@
-name: Decision Browser candidate 0f15098 native Linux
+name: Decision Browser candidate 0f15098 native Linux test recheck
 
 "on":
   push:
@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   native-linux-amd64:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/t15-t18-linux-8ff5f14-20261207' && github.event.before == 'f63dd4b34a1a14c35600c5bcf7295d0a0f7e0fa1' && github.run_attempt == 1
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/t15-t18-linux-8ff5f14-20261207' && github.event.before == '25980a4fb5de141ef88d5d9b0a1702e4517e5ebb' && github.run_attempt == 1
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     defaults:
@@ -50,7 +50,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: native-0f15098-${{ github.run_id }}-${{ github.run_attempt }}
+          name: native-recheck-0f15098-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-0f15098-evidence/
           if-no-files-found: warn
           retention-days: 14
