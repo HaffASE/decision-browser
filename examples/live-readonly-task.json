@@ -1,0 +1,28 @@
+{
+  "goal": "Read the page and verify that the document title is Example Domain.",
+  "start_url": "https://example.com/",
+  "mode": "isolated",
+  "values": {},
+  "checks": [
+    {
+      "kind": "text",
+      "target": "title",
+      "expected": "Example Domain"
+    }
+  ],
+  "extract": {
+    "mode": "main",
+    "max_bytes": 32000
+  },
+  "limits": {
+    "max_steps": 1,
+    "max_seconds": 40,
+    "max_provider_calls": 1,
+    "max_stored_bytes": 32000
+  },
+  "privacy": {
+    "blocked_literals": [],
+    "send_images": false
+  },
+  "visual": false
+}

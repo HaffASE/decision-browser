@@ -1,0 +1,2801 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-01",
+  "release_version": "0.4.0",
+  "release_source": "e943cfc0eb3135a68f627f3dcd51641bab675182",
+  "environment": {
+    "platform": "macos",
+    "architecture": "aarch64",
+    "chrome": "158.0.8127.89"
+  },
+  "corpus": {
+    "path": "fixtures/cases.json",
+    "sha256": "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e",
+    "cases": [
+      "click",
+      "search",
+      "select",
+      "navigate",
+      "counter",
+      "public_google_products",
+      "hotel",
+      "profile_form",
+      "autocomplete",
+      "calendar",
+      "styled_filter",
+      "consent",
+      "delayed_menu",
+      "loading_overlay",
+      "below_fold",
+      "article",
+      "rail_itinerary",
+      "library_research",
+      "equipment_pickup",
+      "support_handoff",
+      "exhibit_planner"
+    ],
+    "owned_fixture_cases": 20,
+    "public_navigation_cases": 1,
+    "per_route_max_provider_calls": 312
+  },
+  "method": {
+    "attempts_per_case_per_path": 1,
+    "routes": [
+      "jev",
+      "luna",
+      "gemini"
+    ],
+    "independent_page_and_fixture_checks": true,
+    "timing_comparison": "not_performed_due_to_overlapping_runs",
+    "raw_transcripts": "retained locally outside public results",
+    "matrix_native_user_admission": "not_exercised"
+  },
+  "product": {
+    "entry_point": "published decision-browser executable over stdio MCP",
+    "admission_mode": "task_scope",
+    "browser_mode": "isolated",
+    "routes": {
+      "jev": {
+        "source": {
+          "path": ".review/status-followup-2026-12-01/live/jev.jsonl",
+          "sha256": "798f7404465eecc170bfb841d2bc01dcd01a35cd16de1cb78ddbef1bff7636b6"
+        },
+        "summary": {
+          "attempts": 21,
+          "confirmed": 2,
+          "not_confirmed": 19,
+          "provider_calls": 140,
+          "failure_reasons": {
+            "action_outcome_unknown": 2,
+            "budget_limit": 5,
+            "task_scope_expansion_required": 10,
+            "verification_failed": 2
+          }
+        },
+        "attempts": [
+          {
+            "case": "click",
+            "confirmed": false,
+            "source_row_sha256": "0d2f409cae4beeeebe5c726229421023594539f6e433760e673169459a2ba49c",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 802,
+              "output_bytes": 194,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "search",
+            "confirmed": false,
+            "source_row_sha256": "08ec85b5c5271abb654548c7b60f428f92757b1471df492a93c7b61da08b36e4",
+            "terminal": "limit_exceeded",
+            "reason": "budget_limit",
+            "functional": "failed",
+            "usage": {
+              "calls": 8,
+              "input_bytes": 8453,
+              "output_bytes": 1663,
+              "steps": 8,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "select",
+            "confirmed": false,
+            "source_row_sha256": "6ae2739929341f29df05279435123ea52f1a3c86ca4f10a16f52a6a5dfd40461",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 2,
+              "input_bytes": 1963,
+              "output_bytes": 414,
+              "steps": 1,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "navigate",
+            "confirmed": true,
+            "source_row_sha256": "cee459fd139acbf77ce866a25fef065c4d2d04a1412585b9d612a7a1a7240072",
+            "terminal": "verified",
+            "reason": null,
+            "functional": "verified",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 895,
+              "output_bytes": 194,
+              "steps": 1,
+              "stored_bytes": 19
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "reported_complete_by_product",
+            "artifact_sha256_verified": true,
+            "artifact_hashes": [
+              "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+            ]
+          },
+          {
+            "case": "counter",
+            "confirmed": false,
+            "source_row_sha256": "9630a043d987b240e27e970f33e80c0c87fa28018add02f265078d3b24314664",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 817,
+              "output_bytes": 194,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "public_google_products",
+            "confirmed": false,
+            "source_row_sha256": "9deb959f86f4f4badfcbcabfad64a0d9fa084997950c3a7a43e0369845115c73",
+            "terminal": "outcome_unknown",
+            "reason": "action_outcome_unknown",
+            "functional": "failed",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 1547,
+              "output_bytes": 282,
+              "steps": 1,
+              "stored_bytes": 0
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "hotel",
+            "confirmed": false,
+            "source_row_sha256": "bc874c1fb3743769462e4c51204bc1c466dbea83348c38b4228bdcf3e1ebb39a",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 1095,
+              "output_bytes": 226,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "profile_form",
+            "confirmed": false,
+            "source_row_sha256": "b43dfeaa20073a78a222020f7835cccd8c2d8a516493c271035498ed55102638",
+            "terminal": "verification_failed",
+            "reason": "verification_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 10,
+              "input_bytes": 12791,
+              "output_bytes": 2279,
+              "steps": 9,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "autocomplete",
+            "confirmed": false,
+            "source_row_sha256": "89b52529c22683a555837a516d99dc6f5d5617f1ee1d346b30c850c395f94956",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 2,
+              "input_bytes": 1910,
+              "output_bytes": 413,
+              "steps": 1,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "calendar",
+            "confirmed": false,
+            "source_row_sha256": "b9dafcfaf549138de9e9755d86deb11a4947e2aef360621c81a6577cd13f9c3a",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 795,
+              "output_bytes": 197,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "styled_filter",
+            "confirmed": false,
+            "source_row_sha256": "cbc2fe34a7fd15c850af4f4d968187dbeb0ed943477a29223963e5a96364a011",
+            "terminal": "outcome_unknown",
+            "reason": "action_outcome_unknown",
+            "functional": "failed",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 876,
+              "output_bytes": 209,
+              "steps": 1,
+              "stored_bytes": 0
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "consent",
+            "confirmed": false,
+            "source_row_sha256": "48c9f0adec6291c1c4c72fa844a78aeb7d75adb181ccdd68575679c284c5cd15",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 916,
+              "output_bytes": 203,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "delayed_menu",
+            "confirmed": false,
+            "source_row_sha256": "bc02f82a395334f3e186bf9191d91920d9677394c12c16ad82a37047f53b83dd",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 800,
+              "output_bytes": 198,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "loading_overlay",
+            "confirmed": false,
+            "source_row_sha256": "eb2890f060e0421990101c401cbbb71990ff14db861962764c890db69513bad7",
+            "terminal": "limit_exceeded",
+            "reason": "budget_limit",
+            "functional": "failed",
+            "usage": {
+              "calls": 12,
+              "input_bytes": 12037,
+              "output_bytes": 2374,
+              "steps": 12,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "below_fold",
+            "confirmed": false,
+            "source_row_sha256": "01634dbd646115a58965b965634f1103e5f6a983023c5f58b083673ff8baf22c",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 3,
+              "input_bytes": 2569,
+              "output_bytes": 609,
+              "steps": 2,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "article",
+            "confirmed": false,
+            "source_row_sha256": "b5a28f623933eec1d84aca92813260b193026cb6d0522ddb6712cdd0af51ab97",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 987,
+              "output_bytes": 208,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "rail_itinerary",
+            "confirmed": false,
+            "source_row_sha256": "0ec35b16df6471d64357e983223b769a2ca6745c67c9a1e63f0e1a60574d22c8",
+            "terminal": "limit_exceeded",
+            "reason": "budget_limit",
+            "functional": "failed",
+            "usage": {
+              "calls": 24,
+              "input_bytes": 32404,
+              "output_bytes": 5204,
+              "steps": 24,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "library_research",
+            "confirmed": true,
+            "source_row_sha256": "c948a072d33ddf838b5e1c8b912be5730ba3a9787d5f239041bcd3f5fd085474",
+            "terminal": "verified",
+            "reason": null,
+            "functional": "verified",
+            "usage": {
+              "calls": 12,
+              "input_bytes": 22145,
+              "output_bytes": 2614,
+              "steps": 12,
+              "stored_bytes": 19
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "reported_complete_by_product",
+            "artifact_sha256_verified": true,
+            "artifact_hashes": [
+              "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+            ]
+          },
+          {
+            "case": "equipment_pickup",
+            "confirmed": false,
+            "source_row_sha256": "2d2168ed3072a0db2994e4e6096849ef6d436ecc43bcea8870a7c369ff06fd97",
+            "terminal": "limit_exceeded",
+            "reason": "budget_limit",
+            "functional": "failed",
+            "usage": {
+              "calls": 24,
+              "input_bytes": 39620,
+              "output_bytes": 5564,
+              "steps": 24,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "support_handoff",
+            "confirmed": false,
+            "source_row_sha256": "bd291c3f944900a2a1297ea7c403fae766fb5cf04904cb65388eeb215d930b4e",
+            "terminal": "limit_exceeded",
+            "reason": "budget_limit",
+            "functional": "failed",
+            "usage": {
+              "calls": 24,
+              "input_bytes": 46877,
+              "output_bytes": 5440,
+              "steps": 24,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "exhibit_planner",
+            "confirmed": false,
+            "source_row_sha256": "c6bed02714a294f460faea2a9bb3bfc68e5747cd0161d8891e379d14893257e4",
+            "terminal": "verification_failed",
+            "reason": "verification_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 9,
+              "input_bytes": 16433,
+              "output_bytes": 2025,
+              "steps": 8,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          }
+        ]
+      },
+      "luna": {
+        "source": {
+          "path": ".review/status-followup-2026-12-01/live/luna.jsonl",
+          "sha256": "687eb58ddd1a8b02b423b88a15ebc7497c02f0bfd8a58fa5710d7c8c46d29694"
+        },
+        "summary": {
+          "attempts": 21,
+          "confirmed": 3,
+          "not_confirmed": 18,
+          "provider_calls": 110,
+          "failure_reasons": {
+            "action_outcome_unknown": 2,
+            "execution_failed": 1,
+            "task_scope_expansion_required": 11,
+            "verification_failed": 4
+          }
+        },
+        "attempts": [
+          {
+            "case": "click",
+            "confirmed": false,
+            "source_row_sha256": "991b8199226e900fd49d75cd08511fd00b94f61aac5b8024975cb73afd4f3999",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 926,
+              "output_bytes": 428,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "search",
+            "confirmed": true,
+            "source_row_sha256": "c39f852335568a0a52d72e3e8430c7af5bf850cb57777c05ff9f6eaec6e70eee",
+            "terminal": "verified",
+            "reason": null,
+            "functional": "verified",
+            "usage": {
+              "calls": 2,
+              "input_bytes": 2311,
+              "output_bytes": 929,
+              "steps": 2,
+              "stored_bytes": 19
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "reported_complete_by_product",
+            "artifact_sha256_verified": true,
+            "artifact_hashes": [
+              "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+            ]
+          },
+          {
+            "case": "select",
+            "confirmed": false,
+            "source_row_sha256": "e6702c55420a5e5490f8699dd91d42e19fda4a8702428dc2506b8a03ef2e097e",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 2,
+              "input_bytes": 2275,
+              "output_bytes": 932,
+              "steps": 1,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "navigate",
+            "confirmed": true,
+            "source_row_sha256": "445e645cf6d47407585920df7ba52acc31714bd4f7aef5396e59418023ba3c67",
+            "terminal": "verified",
+            "reason": null,
+            "functional": "verified",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 1019,
+              "output_bytes": 431,
+              "steps": 1,
+              "stored_bytes": 19
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "reported_complete_by_product",
+            "artifact_sha256_verified": true,
+            "artifact_hashes": [
+              "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+            ]
+          },
+          {
+            "case": "counter",
+            "confirmed": false,
+            "source_row_sha256": "6aa56240fbac0cc39aa31a1f35ead1c6daf61ad3b3329d809e3499f6d8bd2b14",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 941,
+              "output_bytes": 428,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "public_google_products",
+            "confirmed": false,
+            "source_row_sha256": "a713d2392522c5c495abe319722b9e2523565f2413ca4855a93d8c075d499a9d",
+            "terminal": "failed",
+            "reason": "execution_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 0,
+              "input_bytes": 0,
+              "output_bytes": 0,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "hotel",
+            "confirmed": false,
+            "source_row_sha256": "545ff6976b757229c8f889a323d04e1150e21f0994b43329c5aa22db765d8c3c",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 2,
+              "input_bytes": 2582,
+              "output_bytes": 1034,
+              "steps": 1,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "profile_form",
+            "confirmed": false,
+            "source_row_sha256": "15bdde1107ff9b0cff6a921e11792b1be9b4f95d790605e3b1bb12d5a228c810",
+            "terminal": "outcome_unknown",
+            "reason": "action_outcome_unknown",
+            "functional": "failed",
+            "usage": {
+              "calls": 5,
+              "input_bytes": 7237,
+              "output_bytes": 2669,
+              "steps": 5,
+              "stored_bytes": 0
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "autocomplete",
+            "confirmed": false,
+            "source_row_sha256": "43c1a0bdd97d9dd52349107f554d8fa39761d2dfdcedca9823b773c9e3da26c5",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 2,
+              "input_bytes": 2233,
+              "output_bytes": 934,
+              "steps": 1,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "calendar",
+            "confirmed": false,
+            "source_row_sha256": "d4b01e736b1bb54f911100b542e8abb823cf8df9fc3d6f2270243d8c1b4e3a6b",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 918,
+              "output_bytes": 431,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "styled_filter",
+            "confirmed": false,
+            "source_row_sha256": "2cbe58bfbfbb5d86f6a4337ae5c4df1517a801e42193f0325e9a97aae3c1f6d6",
+            "terminal": "outcome_unknown",
+            "reason": "action_outcome_unknown",
+            "functional": "failed",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 1024,
+              "output_bytes": 466,
+              "steps": 1,
+              "stored_bytes": 0
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "consent",
+            "confirmed": false,
+            "source_row_sha256": "70ee67246729641e868730dca4f6fba6f5a929b6d239475b1391567e72bdac09",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 1077,
+              "output_bytes": 464,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "delayed_menu",
+            "confirmed": false,
+            "source_row_sha256": "16efe43a9f4dac97ed365c6dc09330b08a20a18cf223e6e597b877f6303b7187",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 923,
+              "output_bytes": 431,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "loading_overlay",
+            "confirmed": false,
+            "source_row_sha256": "f31714b6cba837d88fff9fa644bf68ffbfe797f151fc454d793fa05613b152f0",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 1002,
+              "output_bytes": 433,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "below_fold",
+            "confirmed": false,
+            "source_row_sha256": "5a5ec8d25b41da79bb2077b877e2421a2b95d38fe98a7594f6d22797d6b487c2",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 3,
+              "input_bytes": 2993,
+              "output_bytes": 1355,
+              "steps": 2,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "article",
+            "confirmed": false,
+            "source_row_sha256": "024a69bc033f17be400b12c0cfc11619055828824911e0cb6f6d65f435350c05",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 1145,
+              "output_bytes": 467,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "rail_itinerary",
+            "confirmed": false,
+            "source_row_sha256": "28fe4e6f8ae3c1c390282006226fa5e3b69fb13ecfd452655e3b6c93b6fc4eca",
+            "terminal": "verification_failed",
+            "reason": "verification_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 15,
+              "input_bytes": 28830,
+              "output_bytes": 7385,
+              "steps": 14,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "library_research",
+            "confirmed": true,
+            "source_row_sha256": "b35d26c214bce03cba7a764f2bcd8d34cdc550fe0cde0420a61a1990015afb91",
+            "terminal": "verified",
+            "reason": null,
+            "functional": "verified",
+            "usage": {
+              "calls": 12,
+              "input_bytes": 25212,
+              "output_bytes": 6111,
+              "steps": 12,
+              "stored_bytes": 19
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "reported_complete_by_product",
+            "artifact_sha256_verified": true,
+            "artifact_hashes": [
+              "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+            ]
+          },
+          {
+            "case": "equipment_pickup",
+            "confirmed": false,
+            "source_row_sha256": "f53ac4939244ea5b428666ab7c59c5959be5f48492727b06494abfe12df4f7a0",
+            "terminal": "verification_failed",
+            "reason": "verification_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 16,
+              "input_bytes": 33799,
+              "output_bytes": 8289,
+              "steps": 15,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "support_handoff",
+            "confirmed": false,
+            "source_row_sha256": "04d26e4d78b5c3cb2effefca5236831720b6b14227de3a01f21bb62d9c246888",
+            "terminal": "verification_failed",
+            "reason": "verification_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 20,
+              "input_bytes": 44019,
+              "output_bytes": 10101,
+              "steps": 19,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "exhibit_planner",
+            "confirmed": false,
+            "source_row_sha256": "9449b3fe8c51dc0c7ab85711f23aaafbd8b6f9a17293c1059eb98051d40fa80d",
+            "terminal": "verification_failed",
+            "reason": "verification_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 22,
+              "input_bytes": 50510,
+              "output_bytes": 11210,
+              "steps": 21,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          }
+        ]
+      },
+      "gemini": {
+        "source": {
+          "path": ".review/status-followup-2026-12-01/live/gemini.jsonl",
+          "sha256": "9e856c96ed77d064c3ab27d256c79f04a02fbc5d7f8fbdb95b33ec9895274ebe"
+        },
+        "summary": {
+          "attempts": 21,
+          "confirmed": 3,
+          "not_confirmed": 18,
+          "provider_calls": 150,
+          "failure_reasons": {
+            "action_outcome_unknown": 4,
+            "budget_limit": 3,
+            "task_scope_expansion_required": 7,
+            "verification_failed": 4
+          }
+        },
+        "attempts": [
+          {
+            "case": "click",
+            "confirmed": false,
+            "source_row_sha256": "3598a68f6c2562c79bc459ca140011474c06a53e00eeb6743582b25b5b690da3",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 809,
+              "output_bytes": 459,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "search",
+            "confirmed": true,
+            "source_row_sha256": "ce224feb36f140a8ffb6f7e7029ec73ae0830bc90ad904c59661571f22032d6f",
+            "terminal": "verified",
+            "reason": null,
+            "functional": "verified",
+            "usage": {
+              "calls": 2,
+              "input_bytes": 2001,
+              "output_bytes": 977,
+              "steps": 2,
+              "stored_bytes": 19
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "reported_complete_by_product",
+            "artifact_sha256_verified": true,
+            "artifact_hashes": [
+              "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+            ]
+          },
+          {
+            "case": "select",
+            "confirmed": false,
+            "source_row_sha256": "7751887e23da17a923272103480c331b11c72f4a7edb93692e78199474bc477d",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 3,
+              "input_bytes": 3085,
+              "output_bytes": 1454,
+              "steps": 2,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "navigate",
+            "confirmed": false,
+            "source_row_sha256": "b84798e47e5394cfcae6d174adb283cadcd85d549561daaa327884103daded0e",
+            "terminal": "limit_exceeded",
+            "reason": "budget_limit",
+            "functional": "failed",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 0,
+              "output_bytes": 0,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "counter",
+            "confirmed": false,
+            "source_row_sha256": "b917f368150bb29c9af5dcae654b6a3b8de63dcd3decbc99a468204941e75a1b",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 824,
+              "output_bytes": 463,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "public_google_products",
+            "confirmed": false,
+            "source_row_sha256": "8f59d078c0fa9b39827023a0d69a96264818a904d2612f4a715596306130b478",
+            "terminal": "outcome_unknown",
+            "reason": "action_outcome_unknown",
+            "functional": "failed",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 1554,
+              "output_bytes": 730,
+              "steps": 1,
+              "stored_bytes": 0
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "hotel",
+            "confirmed": false,
+            "source_row_sha256": "5c25c70f01ed3018a62bf157cb987a151628a255aa13c49bfcc40501c4abc99a",
+            "terminal": "outcome_unknown",
+            "reason": "action_outcome_unknown",
+            "functional": "failed",
+            "usage": {
+              "calls": 2,
+              "input_bytes": 2198,
+              "output_bytes": 1042,
+              "steps": 2,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "profile_form",
+            "confirmed": false,
+            "source_row_sha256": "e401b3b70e6b77929f62f76f8de00b573211732b2c27302ab0c89892e792288b",
+            "terminal": "outcome_unknown",
+            "reason": "action_outcome_unknown",
+            "functional": "failed",
+            "usage": {
+              "calls": 6,
+              "input_bytes": 7458,
+              "output_bytes": 3219,
+              "steps": 6,
+              "stored_bytes": 0
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "autocomplete",
+            "confirmed": false,
+            "source_row_sha256": "a88c7be3c37552efe35f0e660e839e2fc59fbb1b02122d26ec9c5fa8f090dbb6",
+            "terminal": "verification_failed",
+            "reason": "verification_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 884,
+              "output_bytes": 458,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "calendar",
+            "confirmed": false,
+            "source_row_sha256": "ec70cd21786dfc55bfefcd0eaa6c1454327c05ad7b84c042604a9510d147fcd6",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 802,
+              "output_bytes": 458,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "styled_filter",
+            "confirmed": false,
+            "source_row_sha256": "b7bf5796328e7d1f224cb84bddb513015e4dd55206448057ac346913aa70a4c9",
+            "terminal": "outcome_unknown",
+            "reason": "action_outcome_unknown",
+            "functional": "failed",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 883,
+              "output_bytes": 489,
+              "steps": 1,
+              "stored_bytes": 0
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "consent",
+            "confirmed": false,
+            "source_row_sha256": "f8aed4a610774f6758dddc89c3aabd94ca1a1d91d16260460c3ade2358abe917",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 923,
+              "output_bytes": 487,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "delayed_menu",
+            "confirmed": false,
+            "source_row_sha256": "52a48e5f251fcb92242f568ee9eaa2777a71692a0af0acc7d64cb89ba3d36289",
+            "terminal": "limit_exceeded",
+            "reason": "budget_limit",
+            "functional": "failed",
+            "usage": {
+              "calls": 12,
+              "input_bytes": 11293,
+              "output_bytes": 5496,
+              "steps": 12,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "loading_overlay",
+            "confirmed": false,
+            "source_row_sha256": "7d8aa90c6cfeeeb71252f20458fdb9c02a11091000f8d686093471aa45409573",
+            "terminal": "limit_exceeded",
+            "reason": "budget_limit",
+            "functional": "failed",
+            "usage": {
+              "calls": 12,
+              "input_bytes": 12121,
+              "output_bytes": 5501,
+              "steps": 12,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "below_fold",
+            "confirmed": false,
+            "source_row_sha256": "140fc10002bd1ce069d3cac5aa0aa5998a51c045bfc2af98042774f4239e52dd",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 3,
+              "input_bytes": 2590,
+              "output_bytes": 1428,
+              "steps": 2,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "article",
+            "confirmed": false,
+            "source_row_sha256": "3f15caeedf9c9b159ac595848212c0aa3b8338dbf0cc22dac47593c673654362",
+            "terminal": "blocked",
+            "reason": "task_scope_expansion_required",
+            "functional": "not_run",
+            "usage": {
+              "calls": 1,
+              "input_bytes": 994,
+              "output_bytes": 481,
+              "steps": 0,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "rail_itinerary",
+            "confirmed": false,
+            "source_row_sha256": "a077facceac5f0f33e35d6d4030599437747e616228a55cc4c4291b1c6263069",
+            "terminal": "verification_failed",
+            "reason": "verification_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 18,
+              "input_bytes": 27943,
+              "output_bytes": 9113,
+              "steps": 17,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "library_research",
+            "confirmed": true,
+            "source_row_sha256": "16ec4f1115afc3caba8e8f0cfaa2ac3bf5f6e90577f60cd7e3a0720c8640cd9b",
+            "terminal": "verified",
+            "reason": null,
+            "functional": "verified",
+            "usage": {
+              "calls": 12,
+              "input_bytes": 22229,
+              "output_bytes": 6210,
+              "steps": 12,
+              "stored_bytes": 19
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "reported_complete_by_product",
+            "artifact_sha256_verified": true,
+            "artifact_hashes": [
+              "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+            ]
+          },
+          {
+            "case": "equipment_pickup",
+            "confirmed": false,
+            "source_row_sha256": "b4d6fdd67dd8d3b28eac94e34f98cc7a388d0ef911b1fa7c8bd59151bd05931b",
+            "terminal": "verification_failed",
+            "reason": "verification_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 23,
+              "input_bytes": 41875,
+              "output_bytes": 12306,
+              "steps": 22,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          },
+          {
+            "case": "support_handoff",
+            "confirmed": true,
+            "source_row_sha256": "f3e138092f6f0d758c7823d1eba9eca8365115c01d14d1d5e6aa31fd1f7d2732",
+            "terminal": "verified",
+            "reason": null,
+            "functional": "verified",
+            "usage": {
+              "calls": 24,
+              "input_bytes": 46981,
+              "output_bytes": 12564,
+              "steps": 24,
+              "stored_bytes": 19
+            },
+            "oracle": true,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "reported_complete_by_product",
+            "artifact_sha256_verified": true,
+            "artifact_hashes": [
+              "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+            ]
+          },
+          {
+            "case": "exhibit_planner",
+            "confirmed": false,
+            "source_row_sha256": "30f4165d7e74a7dd002aee5ee32c3bb17d4a58ad484344c02bdcb36fc74d109c",
+            "terminal": "verification_failed",
+            "reason": "verification_failed",
+            "functional": "failed",
+            "usage": {
+              "calls": 24,
+              "input_bytes": 48629,
+              "output_bytes": 12690,
+              "steps": 23,
+              "stored_bytes": 0
+            },
+            "oracle": false,
+            "server_exited_cleanly": true,
+            "browser_cleanup": "unverified",
+            "artifact_sha256_verified": false,
+            "artifact_hashes": []
+          }
+        ]
+      }
+    },
+    "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+    "harness_sha256": "aee741414e6686a1cc32870dbd02dcda69ef0c44b63ccaa4296bb910e4b4a383",
+    "summary": {
+      "attempts": 63,
+      "confirmed": 8,
+      "provider_calls": 400
+    }
+  },
+  "standalone": {
+    "entry_point": "browser_matrix from release source",
+    "binary_sha256": "8efda51fe81c7e7602da89f937f26f7bb57e2143214d88c89b22aca918b61172",
+    "source": "e943cfc0eb3135a68f627f3dcd51641bab675182",
+    "source_manifest": {
+      "path": ".review/status-followup-2026-12-01/live/standalone-source.json",
+      "sha256": "d59a687807b55e49fb4260fa8287533825cc9caddf284ce55b3d33f0813bfffa"
+    },
+    "routes": {
+      "jev": {
+        "source": {
+          "path": ".review/status-followup-2026-12-01/live/standalone-jev.jsonl",
+          "sha256": "c8e894fb29e14b0d7f1a482306fbf2ab7a1e749fa813906cb60463861c4cad8e"
+        },
+        "summary": {
+          "attempts": 21,
+          "confirmed": 21,
+          "not_confirmed": 0,
+          "provider_calls": 113,
+          "models": [
+            "jev-1.14.0"
+          ]
+        },
+        "attempts": [
+          {
+            "case": "click",
+            "confirmed": true,
+            "source_row_sha256": "80bba0c968260595fa200ee4cb41ce54b035a8e642faca17fabad9bb4451827d",
+            "model": "jev-1.14.0",
+            "calls": 1,
+            "input_bytes": 1018,
+            "input_tokens": 502,
+            "output_tokens": 34,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "search",
+            "confirmed": true,
+            "source_row_sha256": "5f76e24dc9fc9ec6259646dbf071bb54af138b7efb7f609316af9d14b4ffa0bb",
+            "model": "jev-1.14.0",
+            "calls": 2,
+            "input_bytes": 2462,
+            "input_tokens": 1093,
+            "output_tokens": 68,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "select",
+            "confirmed": true,
+            "source_row_sha256": "9a66f126baa4187a1d0cd9f1fd5db7f74ca16099b21db984be38711097237348",
+            "model": "jev-1.14.0",
+            "calls": 2,
+            "input_bytes": 2453,
+            "input_tokens": 1147,
+            "output_tokens": 84,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "navigate",
+            "confirmed": true,
+            "source_row_sha256": "1bab803a3c3029cca7be5b853491b766eb67ceb8e6b50eadf7022d36cf735be5",
+            "model": "jev-1.14.0",
+            "calls": 1,
+            "input_bytes": 1080,
+            "input_tokens": 514,
+            "output_tokens": 34,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "counter",
+            "confirmed": true,
+            "source_row_sha256": "0680b2d128dfdabafd2a7412cfe7572e07b89353fdc8064b123be25367a42649",
+            "model": "jev-1.14.0",
+            "calls": 3,
+            "input_bytes": 3242,
+            "input_tokens": 1574,
+            "output_tokens": 102,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "public_google_products",
+            "confirmed": true,
+            "source_row_sha256": "0297b696afe67bc5f7c188c4908512ca53e725640f70f36c9266452200222b88",
+            "model": "jev-1.14.0",
+            "calls": 3,
+            "input_bytes": 4086,
+            "input_tokens": 1820,
+            "output_tokens": 182,
+            "checks": [
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "hotel",
+            "confirmed": true,
+            "source_row_sha256": "2323396912f61364da5e9e9fe1d8d969ba9ab24b446542d4e6e839b3af2e1338",
+            "model": "jev-1.14.0",
+            "calls": 5,
+            "input_bytes": 7426,
+            "input_tokens": 3222,
+            "output_tokens": 250,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "profile_form",
+            "confirmed": true,
+            "source_row_sha256": "a1fc68c953b771abb4030049517a6b9d76cd128b47f38c5b7d148a263603aedf",
+            "model": "jev-1.14.0",
+            "calls": 4,
+            "input_bytes": 5622,
+            "input_tokens": 2479,
+            "output_tokens": 160,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "autocomplete",
+            "confirmed": true,
+            "source_row_sha256": "a3ad870f26af84a7229af6778b6eb47c15d1155e327c5903cbbf9aac0f10bdcc",
+            "model": "jev-1.14.0",
+            "calls": 3,
+            "input_bytes": 3676,
+            "input_tokens": 1729,
+            "output_tokens": 118,
+            "checks": [
+              true,
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "calendar",
+            "confirmed": true,
+            "source_row_sha256": "4c7ca33a15db462babf38afe472667c8a6c7eee747a52d632f760e479e4cb07d",
+            "model": "jev-1.14.0",
+            "calls": 4,
+            "input_bytes": 4691,
+            "input_tokens": 2429,
+            "output_tokens": 216,
+            "checks": [
+              true,
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "styled_filter",
+            "confirmed": true,
+            "source_row_sha256": "dff4122fddc6755407b5ce013295ba0b5c79e656f85af94de0f584e4796f242e",
+            "model": "jev-1.14.0",
+            "calls": 1,
+            "input_bytes": 1186,
+            "input_tokens": 574,
+            "output_tokens": 42,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "consent",
+            "confirmed": true,
+            "source_row_sha256": "7b3bbf876e1b4d0182200184a10b20be906245d40fb5032a5ffbbf3d0f5b2111",
+            "model": "jev-1.14.0",
+            "calls": 3,
+            "input_bytes": 3565,
+            "input_tokens": 1655,
+            "output_tokens": 110,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "delayed_menu",
+            "confirmed": true,
+            "source_row_sha256": "6085fcde897c01690ddc90200972117d09b80f0610b6f79af42d735001d0e277",
+            "model": "jev-1.14.0",
+            "calls": 2,
+            "input_bytes": 2329,
+            "input_tokens": 1108,
+            "output_tokens": 84,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "loading_overlay",
+            "confirmed": true,
+            "source_row_sha256": "cb24dc5b8f27e5b097e676762b0a35b2aeab6610a15643b5ea596409d1e3cd9d",
+            "model": "jev-1.14.0",
+            "calls": 3,
+            "input_bytes": 3902,
+            "input_tokens": 1714,
+            "output_tokens": 102,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "below_fold",
+            "confirmed": true,
+            "source_row_sha256": "e9dd4257c2f07cfd81da3eba23d6fdfdc22dd41f8f0d1c19fc978387f30090b9",
+            "model": "jev-1.14.0",
+            "calls": 3,
+            "input_bytes": 3514,
+            "input_tokens": 1618,
+            "output_tokens": 118,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "article",
+            "confirmed": true,
+            "source_row_sha256": "6be0f2ccb50b71bcc8a663eda4a8cbd3bed3d364218b6e4c2a8711e2d6fe0c0a",
+            "model": "jev-1.14.0",
+            "calls": 3,
+            "input_bytes": 4033,
+            "input_tokens": 1821,
+            "output_tokens": 126,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "rail_itinerary",
+            "confirmed": true,
+            "source_row_sha256": "a4a5254a17a0a5cacebeae2db49a20b4bb62d14d6e27a2f1da2a594e8765e433",
+            "model": "jev-1.14.0",
+            "calls": 10,
+            "input_bytes": 21147,
+            "input_tokens": 8283,
+            "output_tokens": 460,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "library_research",
+            "confirmed": true,
+            "source_row_sha256": "38039d70930bf3e40fff832ae8028785cac4dd39e4bca6665cb3bb1b4d0728ba",
+            "model": "jev-1.14.0",
+            "calls": 12,
+            "input_bytes": 33600,
+            "input_tokens": 11051,
+            "output_tokens": 544,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "equipment_pickup",
+            "confirmed": true,
+            "source_row_sha256": "3f52369ed074f8ebc20a2ebaff20b47baa92a7250cb1a49c1eb2cee4d1af6ffa",
+            "model": "jev-1.14.0",
+            "calls": 14,
+            "input_bytes": 38544,
+            "input_tokens": 13527,
+            "output_tokens": 724,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "support_handoff",
+            "confirmed": true,
+            "source_row_sha256": "8d23eac6f27cc80a5685da004da1aed5532b7d9a72769c2e1aed387cae64224e",
+            "model": "jev-1.14.0",
+            "calls": 16,
+            "input_bytes": 48299,
+            "input_tokens": 17049,
+            "output_tokens": 816,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "exhibit_planner",
+            "confirmed": true,
+            "source_row_sha256": "5788a45f187f0dbbffdcedf9ccbbed6eb3f9796ef0b8177fd67e51236bc84479",
+            "model": "jev-1.14.0",
+            "calls": 18,
+            "input_bytes": 60432,
+            "input_tokens": 19856,
+            "output_tokens": 892,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          }
+        ]
+      },
+      "luna": {
+        "source": {
+          "path": ".review/status-followup-2026-12-01/live/standalone-luna.jsonl",
+          "sha256": "139d0843be5db65bfe8384d7bed89d81a60556bd90d1e1ce67b8b826dddbfe00"
+        },
+        "summary": {
+          "attempts": 21,
+          "confirmed": 21,
+          "not_confirmed": 0,
+          "provider_calls": 113,
+          "models": [
+            "gpt-6-luna"
+          ]
+        },
+        "attempts": [
+          {
+            "case": "click",
+            "confirmed": true,
+            "source_row_sha256": "e919bd0d60a22f34cc11b2afd92635bc60f215753d53f3a185aa40b4d6b0604d",
+            "model": "gpt-6-luna",
+            "calls": 1,
+            "input_bytes": 1098,
+            "input_tokens": 272,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "search",
+            "confirmed": true,
+            "source_row_sha256": "200e761f2f80a44f86d4184f82296310a1b1064a9fbc34e74b08295d29b234d7",
+            "model": "gpt-6-luna",
+            "calls": 2,
+            "input_bytes": 2662,
+            "input_tokens": 632,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "select",
+            "confirmed": true,
+            "source_row_sha256": "aeeca8b87d4417bd32edbbda222285edfcd781c121a9a31b5a5c8efd0c40d5bc",
+            "model": "gpt-6-luna",
+            "calls": 2,
+            "input_bytes": 2693,
+            "input_tokens": 657,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "navigate",
+            "confirmed": true,
+            "source_row_sha256": "7d81cfff5212a5fc6af9eaaab213c0a744d8f85e39c097725eab8e517e10e270",
+            "model": "gpt-6-luna",
+            "calls": 1,
+            "input_bytes": 1160,
+            "input_tokens": 283,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "counter",
+            "confirmed": true,
+            "source_row_sha256": "231b3428ce3bef8b87a606edcd2f1912ca5d3e9da852e73fad93c20ab6db1105",
+            "model": "gpt-6-luna",
+            "calls": 3,
+            "input_bytes": 3512,
+            "input_tokens": 882,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "public_google_products",
+            "confirmed": true,
+            "source_row_sha256": "1e9d6bca3972d6b6efc3e252229606e5e8d9e8d2aee722a35c6e7742d914e069",
+            "model": "gpt-6-luna",
+            "calls": 3,
+            "input_bytes": 4576,
+            "input_tokens": 1056,
+            "output_tokens": 0,
+            "checks": [
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "hotel",
+            "confirmed": true,
+            "source_row_sha256": "67e3b20a7e058d14a4eb6e054ece1163855b87bbec17122230a37c45133dce52",
+            "model": "gpt-6-luna",
+            "calls": 5,
+            "input_bytes": 8674,
+            "input_tokens": 1972,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "profile_form",
+            "confirmed": true,
+            "source_row_sha256": "c882c34144975bf16c4eecaa67de9abbe526d0922a32faceff2ec42adc1b5680",
+            "model": "gpt-6-luna",
+            "calls": 4,
+            "input_bytes": 6222,
+            "input_tokens": 1482,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "autocomplete",
+            "confirmed": true,
+            "source_row_sha256": "1bde5f18962dcb8ed0cf28e2bbedafb6185d537a70e13168ee52b882ef31112d",
+            "model": "gpt-6-luna",
+            "calls": 3,
+            "input_bytes": 4041,
+            "input_tokens": 1002,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "calendar",
+            "confirmed": true,
+            "source_row_sha256": "371c894b95fd4bb08c869aeddf436a483a667f7f37a3082257af9486a8df9ad4",
+            "model": "gpt-6-luna",
+            "calls": 4,
+            "input_bytes": 5307,
+            "input_tokens": 1345,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "styled_filter",
+            "confirmed": true,
+            "source_row_sha256": "4b226ef5b4e9bf8e9c57ed53571245340a392476523163e58358093215e7dcf0",
+            "model": "gpt-6-luna",
+            "calls": 1,
+            "input_bytes": 1302,
+            "input_tokens": 325,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "consent",
+            "confirmed": true,
+            "source_row_sha256": "6c78a1e5f69c14b8f2ab828bf55a3cf9b79a8841c2cbe5ee35e4bf4f4f514c1d",
+            "model": "gpt-6-luna",
+            "calls": 3,
+            "input_bytes": 3910,
+            "input_tokens": 952,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "delayed_menu",
+            "confirmed": true,
+            "source_row_sha256": "78991c07db03b917ec1b6976f6221d5940e526b8649428954cfbd212907453ec",
+            "model": "gpt-6-luna",
+            "calls": 2,
+            "input_bytes": 2482,
+            "input_tokens": 600,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "loading_overlay",
+            "confirmed": true,
+            "source_row_sha256": "4cfdbe85b2d794361414d74e34d923b8a3e53e46dd790b316e5d0c1274d6bdfe",
+            "model": "gpt-6-luna",
+            "calls": 3,
+            "input_bytes": 4125,
+            "input_tokens": 984,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "below_fold",
+            "confirmed": true,
+            "source_row_sha256": "f4eb3979397f12afb0b95814206aa9a741843e74bb975de3523f189df328ac50",
+            "model": "gpt-6-luna",
+            "calls": 3,
+            "input_bytes": 3814,
+            "input_tokens": 912,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "article",
+            "confirmed": true,
+            "source_row_sha256": "0da04374354b4b7f4f00e932d51bc8785dc6e41c13b2ad44e95888e0a1e967bd",
+            "model": "gpt-6-luna",
+            "calls": 3,
+            "input_bytes": 4420,
+            "input_tokens": 1065,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "rail_itinerary",
+            "confirmed": true,
+            "source_row_sha256": "15609d0946a11d0ebf0d7e7a34d33b7b63e103fbf904d500963bdad2b37eb309",
+            "model": "gpt-6-luna",
+            "calls": 10,
+            "input_bytes": 23212,
+            "input_tokens": 5432,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "library_research",
+            "confirmed": true,
+            "source_row_sha256": "5a64de58b1388de9b71f07389785f7c5d784203a824b13870d4dc1464bd441db",
+            "model": "gpt-6-luna",
+            "calls": 12,
+            "input_bytes": 36315,
+            "input_tokens": 7692,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "equipment_pickup",
+            "confirmed": true,
+            "source_row_sha256": "2a2a06f26b47afb28c815a549d51d7dd3c3bcdc5a020fd6ea8a33bc9197a850e",
+            "model": "gpt-6-luna",
+            "calls": 14,
+            "input_bytes": 42170,
+            "input_tokens": 9277,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "support_handoff",
+            "confirmed": true,
+            "source_row_sha256": "32dccc871af98a5e13a241817bb146b3e31b786ff7b8873fd9e5f2c796b0a371",
+            "model": "gpt-6-luna",
+            "calls": 16,
+            "input_bytes": 52662,
+            "input_tokens": 12004,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "exhibit_planner",
+            "confirmed": true,
+            "source_row_sha256": "09da6edbff18722aa329d27f490bd9f522373c896f520db5d5dd50239da54832",
+            "model": "gpt-6-luna",
+            "calls": 18,
+            "input_bytes": 65555,
+            "input_tokens": 14488,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          }
+        ]
+      },
+      "gemini": {
+        "source": {
+          "path": ".review/status-followup-2026-12-01/live/standalone-gemini.jsonl",
+          "sha256": "f5c052ed9557680031fce8ab7beb804042b1e3d88aacb402fc5fc6b4333d4463"
+        },
+        "summary": {
+          "attempts": 21,
+          "confirmed": 21,
+          "not_confirmed": 0,
+          "provider_calls": 116,
+          "models": [
+            "gemini-decision-1"
+          ]
+        },
+        "attempts": [
+          {
+            "case": "click",
+            "confirmed": true,
+            "source_row_sha256": "9a1f922f300f695beb5fa1d0ec9089d364ae569b65b66c626c7a9d974356514d",
+            "model": "gemini-decision-1",
+            "calls": 1,
+            "input_bytes": 1025,
+            "input_tokens": 257,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "search",
+            "confirmed": true,
+            "source_row_sha256": "eba65378775d171f93b396fe7ac02749fd52c72c8628e76238fac99c99cf24d4",
+            "model": "gemini-decision-1",
+            "calls": 2,
+            "input_bytes": 2476,
+            "input_tokens": 599,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "select",
+            "confirmed": true,
+            "source_row_sha256": "40f57672d226a436dc2a308e790343d392302f835a68c96083a7c698865f1d71",
+            "model": "gemini-decision-1",
+            "calls": 2,
+            "input_bytes": 2467,
+            "input_tokens": 631,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "navigate",
+            "confirmed": true,
+            "source_row_sha256": "5c43c8ac6afecc1f3bfff1f1650ef72f998a6fb22510af6390b1551f3aa970bf",
+            "model": "gemini-decision-1",
+            "calls": 1,
+            "input_bytes": 1087,
+            "input_tokens": 268,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "counter",
+            "confirmed": true,
+            "source_row_sha256": "7845fc2239e1c0d5725e0f20562408e1ce6bbeaccf659ed5656ca1bf9659e5f8",
+            "model": "gemini-decision-1",
+            "calls": 3,
+            "input_bytes": 3263,
+            "input_tokens": 833,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "public_google_products",
+            "confirmed": true,
+            "source_row_sha256": "8669bfe58de30a203c3bb744b37e61941a8f4928107dbc8316e54262f1e25608",
+            "model": "gemini-decision-1",
+            "calls": 3,
+            "input_bytes": 4114,
+            "input_tokens": 1026,
+            "output_tokens": 0,
+            "checks": [
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "hotel",
+            "confirmed": true,
+            "source_row_sha256": "799cce1c3ad289b69f3a945f87ace42d2bfe0e97d7f6d0351a5c9c195d2790b8",
+            "model": "gemini-decision-1",
+            "calls": 5,
+            "input_bytes": 7461,
+            "input_tokens": 1849,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "profile_form",
+            "confirmed": true,
+            "source_row_sha256": "487249bbce4f111a36609fb2b8748cce5db0e7441e8d860c7ff18c1743579572",
+            "model": "gemini-decision-1",
+            "calls": 4,
+            "input_bytes": 5650,
+            "input_tokens": 1445,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "autocomplete",
+            "confirmed": true,
+            "source_row_sha256": "f53d01512a58cdef8d5d60abb319a79d5e32529407c6c2348dcdb9f594ce813e",
+            "model": "gemini-decision-1",
+            "calls": 3,
+            "input_bytes": 3729,
+            "input_tokens": 970,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "calendar",
+            "confirmed": true,
+            "source_row_sha256": "d53b699a9774ea3fee9a9e44e53734a3fa62ac1e670e5da84edc861474997113",
+            "model": "gemini-decision-1",
+            "calls": 4,
+            "input_bytes": 4719,
+            "input_tokens": 1365,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "styled_filter",
+            "confirmed": true,
+            "source_row_sha256": "4e14799ff9a8f1919655e9032b2e3cd31c6ce47f3c2a19b1b37beea730566929",
+            "model": "gemini-decision-1",
+            "calls": 1,
+            "input_bytes": 1193,
+            "input_tokens": 307,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "consent",
+            "confirmed": true,
+            "source_row_sha256": "406f22a42b5d894ee40c778426db5e7a8b5d46f6b69dfe115d23b557f389e950",
+            "model": "gemini-decision-1",
+            "calls": 3,
+            "input_bytes": 3586,
+            "input_tokens": 920,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "delayed_menu",
+            "confirmed": true,
+            "source_row_sha256": "fa8ad46a85deb6362c75f337cc29966f72c5c2fb9d569fc37d9afe9abbb36af5",
+            "model": "gemini-decision-1",
+            "calls": 2,
+            "input_bytes": 2259,
+            "input_tokens": 569,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "loading_overlay",
+            "confirmed": true,
+            "source_row_sha256": "0b49bc011680c0e0b80d1ee988d63f9e2ca2d3b148d93697185151f9c3ff97d2",
+            "model": "gemini-decision-1",
+            "calls": 3,
+            "input_bytes": 3923,
+            "input_tokens": 951,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "below_fold",
+            "confirmed": true,
+            "source_row_sha256": "a4383e3212b15c5572fee333c1f7901ed1c5a4be7647ebcce3c5ca92d3d74633",
+            "model": "gemini-decision-1",
+            "calls": 4,
+            "input_bytes": 4750,
+            "input_tokens": 1151,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "article",
+            "confirmed": true,
+            "source_row_sha256": "c04c2b828aea23fa3080bc77624bf7552e99646ceba7526cfbde85a448c3cfde",
+            "model": "gemini-decision-1",
+            "calls": 3,
+            "input_bytes": 4162,
+            "input_tokens": 1023,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "rail_itinerary",
+            "confirmed": true,
+            "source_row_sha256": "074a93d3d27eab3c3e98d531b90c6f4172e0a591d659eba2867e34ac4e5fb4b4",
+            "model": "gemini-decision-1",
+            "calls": 10,
+            "input_bytes": 21217,
+            "input_tokens": 5523,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "library_research",
+            "confirmed": true,
+            "source_row_sha256": "7847090d32f3b084e298af14d9430b8fbcae4c90b334114224a6263a88b66a1a",
+            "model": "gemini-decision-1",
+            "calls": 12,
+            "input_bytes": 33684,
+            "input_tokens": 7779,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "equipment_pickup",
+            "confirmed": true,
+            "source_row_sha256": "221562f22ef173ac66dffaaab6688690db38da1cacaeded9fe43dfeb9d49e353",
+            "model": "gemini-decision-1",
+            "calls": 16,
+            "input_bytes": 43061,
+            "input_tokens": 10270,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "support_handoff",
+            "confirmed": true,
+            "source_row_sha256": "c252183e7027dd2891869dddb846ae3de93e794001353d964be24bfd14269dae",
+            "model": "gemini-decision-1",
+            "calls": 16,
+            "input_bytes": 48453,
+            "input_tokens": 12767,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          },
+          {
+            "case": "exhibit_planner",
+            "confirmed": true,
+            "source_row_sha256": "9f6dead7b9d90ae44004cb23327eda473491e6c81a7fbe610ae70a194588c56a",
+            "model": "gemini-decision-1",
+            "calls": 18,
+            "input_bytes": 60558,
+            "input_tokens": 14495,
+            "output_tokens": 0,
+            "checks": [
+              true,
+              true
+            ],
+            "oracle": true
+          }
+        ]
+      }
+    },
+    "summary": {
+      "attempts": 63,
+      "confirmed": 63,
+      "provider_calls": 342
+    }
+  },
+  "public_extraction": [
+    {
+      "name": "example",
+      "url": "https://example.com/",
+      "source": {
+        "path": ".review/status-followup-2026-12-01/public/example/report.json",
+        "sha256": "4ac975d66aa51dc959a21000dd02eaafe25704f321955eb61709ae27f6f900ee"
+      },
+      "status": "passed",
+      "terminal": "verified",
+      "reason": null,
+      "calls": 0,
+      "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+      "artifact": {
+        "bytes": 1481,
+        "chunks": 2,
+        "sha256": "26b8c2a1c9ab6d02ada1ef7620e3751dffaab42505e942623ae9d7aaed8b43af",
+        "title": "Example Domain",
+        "content_verified": true,
+        "expected_text": "documentation examples"
+      }
+    },
+    {
+      "name": "iana",
+      "url": "https://www.iana.org/help/example-domains",
+      "source": {
+        "path": ".review/status-followup-2026-12-01/public/iana/report.json",
+        "sha256": "f3f8da2b8fc5ba663ed42a0d131a4c46257c4d5f3159216b94aacd1869f82c02"
+      },
+      "status": "passed",
+      "terminal": "verified",
+      "reason": null,
+      "calls": 0,
+      "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+      "artifact": {
+        "bytes": 985,
+        "chunks": 1,
+        "sha256": "849ec4525e72ca3a22b2d57b08d90b8e6c12af43ddff5da831468719e9705415",
+        "title": "Example Domains",
+        "content_verified": true,
+        "expected_text": "not available for registration or transfer"
+      }
+    },
+    {
+      "name": "w3c",
+      "url": "https://www.w3.org/History/19921103-hypertext/hypertext/WWW/TheProject.html",
+      "source": {
+        "path": ".review/status-followup-2026-12-01/public/w3c/report.json",
+        "sha256": "29be47abd5520bcd6221631ff6ef800af839092da5ce59e789bc02521619c409"
+      },
+      "status": "passed",
+      "terminal": "verified",
+      "reason": null,
+      "calls": 0,
+      "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+      "artifact": {
+        "bytes": 1248,
+        "chunks": 2,
+        "sha256": "992029fe102c187ae9b9c94c3d5ec0b44b188f1e4a88638ec15a434445ab8a4b",
+        "title": "The World Wide Web project",
+        "content_verified": true,
+        "expected_text": "universal access to a large universe of documents"
+      }
+    },
+    {
+      "name": "cern",
+      "url": "https://info.cern.ch/hypertext/WWW/TheProject.html",
+      "source": {
+        "path": ".review/status-followup-2026-12-01/public/cern/report.json",
+        "sha256": "dc87647b47833b741342455ac437b12b4d47edc0b51461539336581556593dda"
+      },
+      "status": "failed",
+      "terminal": "failed",
+      "reason": "document_changed",
+      "calls": 0,
+      "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+      "separate_http_probe": {
+        "method": "HEAD",
+        "client": "curl",
+        "exit_code": 60,
+        "tls_observation": "certificate expired",
+        "causal_connection": "not established",
+        "source_sha256": "6433c9dd5b168d3c9515a7d087896a648eeb1a53af946d3f93d8d0f42e424133"
+      }
+    }
+  ],
+  "client_acceptance": {
+    "source": {
+      "path": ".review/status-followup-2026-12-01/clients/verification.json",
+      "sha256": "994397fbf8d952035a2cca719c981162bb6068eb0a039557a8cb00aca56c0959"
+    },
+    "codex_app_server": [
+      {
+        "case": "codex-default",
+        "status": "PASS",
+        "terminal": "verified",
+        "forms": 0,
+        "counter": 3,
+        "artifact_sha256_verified": true
+      },
+      {
+        "case": "codex-form-accept",
+        "status": "PASS",
+        "terminal": "verified",
+        "forms": 1,
+        "counter": 3,
+        "artifact_sha256_verified": true
+      },
+      {
+        "case": "codex-form-decline",
+        "status": "PASS",
+        "terminal": "blocked",
+        "forms": 1,
+        "counter": 0,
+        "artifact_sha256_verified": null
+      },
+      {
+        "case": "existing-confirmation/codex-existing",
+        "status": "PASS",
+        "terminal": "verified",
+        "forms": 0,
+        "counter": 3,
+        "artifact_sha256_verified": true
+      }
+    ],
+    "headed_existing_chrome": {
+      "status": "PASS",
+      "sample_count": 37,
+      "unchanged_tab_inventory": true,
+      "task_tab_observed": true,
+      "task_tab_closed": true,
+      "selected_tab_preserved": true,
+      "same_window": true
+    },
+    "cleanup": {
+      "profile_removed": true,
+      "chrome_exit_code": 0,
+      "chrome_signal": null
+    },
+    "claude_cli": {
+      "status": "PASS",
+      "client": "2.1.314 (Claude Code)",
+      "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+      "provider": "local deterministic System One",
+      "host_model": "local deterministic Anthropic protocol adapter",
+      "external_model_calls": 0,
+      "counter": 3,
+      "provider_calls": 3,
+      "artifact_verified": true,
+      "native_human": "NOT_RUN"
+    },
+    "native_codex": [
+      {
+        "source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-accept/summary.json",
+          "sha256": "b7e1f2e9506b7153a873c9b058100bb776b6ab08f8553c33c50fd4cf2e2899a3"
+        },
+        "status": "PASS",
+        "client": "codex-cli 0.172.0",
+        "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+        "provider": "local deterministic System One",
+        "host_model": "local deterministic Responses adapter",
+        "external_model_calls": 0,
+        "counter": 3,
+        "provider_calls": 3,
+        "artifact_verified": true,
+        "native_form_response_observed": true,
+        "expected_form_action": "accept",
+        "exit_code": -15,
+        "scratch_removed": true
+      },
+      {
+        "source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline/summary.json",
+          "sha256": "dcd5fd82d5f54f0f43741bc5afc9f5221f3a5c2fbb2a08ebe355f51b66cb1c75"
+        },
+        "status": "PASS",
+        "client": "codex-cli 0.172.0",
+        "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+        "provider": "local deterministic System One",
+        "host_model": "local deterministic Responses adapter",
+        "external_model_calls": 0,
+        "counter": 0,
+        "provider_calls": 0,
+        "artifact_verified": false,
+        "native_form_response_observed": true,
+        "expected_form_action": "decline",
+        "exit_code": -15,
+        "scratch_removed": true,
+        "terminal": "blocked",
+        "reason": "admission_declined"
+      }
+    ],
+    "codex_exec": {
+      "source": {
+        "path": ".review/status-followup-2026-12-01/clients/codex-exec-local/summary.json",
+        "sha256": "68c6b94a5fba9b79a0560d7418694e34f0e957f8491307c8ee64bf6ff95efd08"
+      },
+      "status": "PASS",
+      "client": "codex-cli 0.172.0",
+      "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+      "external_model_calls": 0,
+      "counter": 3,
+      "provider_calls": 3,
+      "artifact_verified": true,
+      "exit_code": 0
+    },
+    "native_codex_decline_attempts": [
+      {
+        "attempt": 1,
+        "source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-unresolved-attempt1/summary.json",
+          "sha256": "730274f36f3a611648fa70eed477661e4d182b6924462922e0eb3d6bf64aff33"
+        },
+        "oracle_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-unresolved-attempt1/oracle.json",
+          "sha256": "870428953d5bc4d4bac761ceca26feb8ae017a6d43f2d7c1f12f1baa0db2fa20"
+        },
+        "expected": "decline",
+        "observed": "unresolved",
+        "counter": 0,
+        "provider_calls": 0,
+        "external_model_calls": 0
+      },
+      {
+        "attempt": 2,
+        "source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-accepted-attempt2/summary.json",
+          "sha256": "afbace444c21851235e97d7a7d61f536aa5037f487b05c5045ecf022f806a6d9"
+        },
+        "oracle_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-accepted-attempt2/oracle.json",
+          "sha256": "4dd049c7d15004b084ad895eadaf479c3c43b7c6a63cf2f51543c8edf9ad9bdd"
+        },
+        "expected": "decline",
+        "observed": "accepted",
+        "counter": 3,
+        "provider_calls": 3,
+        "external_model_calls": 0,
+        "terminal": "verified",
+        "observation_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-accepted-attempt2/observed-outcome.json",
+          "sha256": "6654dc367e89c35b48ed493f000e2b82e68347ed495ebd1d3c39c6ae855fe245"
+        }
+      },
+      {
+        "attempt": 3,
+        "source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-accepted-attempt3/summary.json",
+          "sha256": "4a193f1a407022f4b47474c4f264bd472c9ad4f97eab8d924a224ca1df7ac739"
+        },
+        "oracle_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-accepted-attempt3/oracle.json",
+          "sha256": "8ea31c60087ff6ae571bf9a2b7077b0d82d169fdc90c2c01bd7050d3bd102833"
+        },
+        "expected": "decline",
+        "observed": "accepted",
+        "counter": 3,
+        "provider_calls": 3,
+        "external_model_calls": 0,
+        "terminal": "verified",
+        "observation_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-accepted-attempt3/observed-outcome.json",
+          "sha256": "a412e148c170c477bbaa8430a261564a954c2e125da6195002dcebf3fae2611e"
+        },
+        "wire_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-accepted-attempt3/mcp-stdio.jsonl",
+          "sha256": "cb574463a6d64b9ccf55d7086a59ddd2d96d428f691ff020c48e791a2f37f44a"
+        },
+        "form_response": {
+          "action": "accept",
+          "content": {
+            "reviewed": true
+          }
+        }
+      },
+      {
+        "attempt": 4,
+        "source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-expired-attempt4/summary.json",
+          "sha256": "7bc556109f7ef9c88767cc21eb7cfdea053ec3903f154526d8f4f55b13b85f11"
+        },
+        "oracle_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-expired-attempt4/oracle.json",
+          "sha256": "870428953d5bc4d4bac761ceca26feb8ae017a6d43f2d7c1f12f1baa0db2fa20"
+        },
+        "wire_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline-expired-attempt4/mcp-stdio.jsonl",
+          "sha256": "6ff6f894590a789a108b84d24334e258497e61b729899aac804b04849a70d645"
+        },
+        "expected": "decline",
+        "observed": "expired",
+        "terminal": "blocked",
+        "reason": "admission_expired",
+        "seconds_to_blocked": 118.979,
+        "late_form_response": {
+          "action": "cancel"
+        },
+        "counter": 0,
+        "provider_calls": 0,
+        "external_model_calls": 0
+      },
+      {
+        "attempt": 5,
+        "source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline/summary.json",
+          "sha256": "dcd5fd82d5f54f0f43741bc5afc9f5221f3a5c2fbb2a08ebe355f51b66cb1c75"
+        },
+        "oracle_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline/oracle.json",
+          "sha256": "870428953d5bc4d4bac761ceca26feb8ae017a6d43f2d7c1f12f1baa0db2fa20"
+        },
+        "wire_source": {
+          "path": ".review/status-followup-2026-12-01/clients/codex-human-decline/mcp-stdio.jsonl",
+          "sha256": "2e6c8f35b60ce5ec67b2308d6ffac84750df3bc5cf3ad4e41175dd62d39b969e"
+        },
+        "expected": "decline",
+        "observed": "declined",
+        "terminal": "blocked",
+        "reason": "admission_declined",
+        "form_response": {
+          "action": "accept",
+          "content": {
+            "reviewed": false
+          }
+        },
+        "seconds_to_reply": 41.352,
+        "browser_steps": 0,
+        "counter": 0,
+        "fixture_events": 0,
+        "provider_calls": 0,
+        "external_model_calls": 0
+      }
+    ],
+    "codex_app_server_reviewed_false": {
+      "source": {
+        "path": ".review/status-followup-2026-12-01/clients/codex-form-reviewed-false/summary.json",
+        "sha256": "4018e63a9618ae9ba16a8da290a53f625c912f9e05db36bebb1ea81d83ffe58a"
+      },
+      "terminal_source": {
+        "path": ".review/status-followup-2026-12-01/clients/codex-form-reviewed-false/terminal.json",
+        "sha256": "f2a01ffafa5c42b901cb09bf207da37726914a363f2f6a706b007009b69d0706"
+      },
+      "oracle_source": {
+        "path": ".review/status-followup-2026-12-01/clients/codex-form-reviewed-false/oracle.json",
+        "sha256": "ad169f5ada857f0d76134664b779c8b96ea7a9f0229a938bf6042b58b4187a55"
+      },
+      "protocol_source": {
+        "path": ".review/status-followup-2026-12-01/clients/codex-form-reviewed-false/app-server.jsonl",
+        "sha256": "cf79c8c2f7039b2eb711ae52880b355f086f61dc00d3daa91b8b0867116f8493"
+      },
+      "binary_sha256": "f3282683483d16b9d6db028a17f92bae3fa4a456d76ba0ba3058c34fe475c114",
+      "interaction": "scripted",
+      "form_response": {
+        "action": "accept",
+        "content": {
+          "reviewed": false
+        }
+      },
+      "terminal": "blocked",
+      "reason": "admission_declined",
+      "counter": 0,
+      "provider_calls": 0,
+      "forms": 1
+    }
+  },
+  "execution_metadata": {
+    "record_source": {
+      "path": ".review/status-followup-2026-12-01/live/run-metadata.json",
+      "sha256": "6c34777a8a01d7dbf0684d30977df9a5680828dae609067eb6e86246011a38d8"
+    },
+    "source": "Exit codes reported by wait() in the two local matrix supervisors. A matrix writes its complete result before exiting nonzero when any case fails. Times are omitted.",
+    "product": {
+      "jev": 1,
+      "luna": 1,
+      "gemini": 1
+    },
+    "standalone": {
+      "luna": 0,
+      "gemini": 0,
+      "jev": 0
+    }
+  }
+}

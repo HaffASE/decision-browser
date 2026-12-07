@@ -1,0 +1,4192 @@
+use crate::browser::{
+    BrowserResult, ExistingTabPresentation, MatrixPage, NetworkGuardCommandError,
+    browser_diagnostics, run_existing_task_scenario_with_presentation, run_extraction_scenario,
+    run_task_scenario,
+};
+use crate::native_policy::{Classification, classify, validate_url};
+use crate::provider::Provider;
+use crate::tool_contracts::EXTRACT_DEFAULT_MAX_BYTES;
+use serde_json::{Value, json};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+mod preparation;
+
+pub trait RunControl {
+    fn cancelled(&self) -> bool;
+    fn approve(&self, proposal: Value) -> Result<(), &'static str>;
+    fn approve_step(&self, proposal: Value) -> Result<Option<Instant>, &'static str> {
+        self.approve(proposal)?;
+        Ok(None)
+    }
+    fn proposal_correlation(&self) -> Option<String> {
+        None
+    }
+}
+
+#[derive(Clone)]
+struct ActionTrace {
+    ordinal: u64,
+    snapshot: u64,
+    proposal: String,
+}
+
+impl ActionTrace {
+    fn new(ordinal: u64, snapshot: u64) -> Self {
+        Self {
+            ordinal,
+            snapshot,
+            proposal: format!("local-{ordinal}"),
+        }
+    }
+
+    fn admitted(&mut self, control: &dyn RunControl) {
+        if let Some(correlation) = control.proposal_correlation().filter(|value| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }) {
+            self.proposal = correlation;
+        }
+    }
+
+    fn record(&self, evidence: &mut Vec<String>, stage: &'static str, status: &'static str) {
+        evidence.push(format!(
+            "action_trace:decision={} snapshot={} ordinal={} proposal={} stage={stage} status={status}",
+            self.ordinal, self.snapshot, self.ordinal, self.proposal,
+        ));
+    }
+}
+
+pub(crate) enum TaskExecution {
+    Model(Provider),
+    Extract,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryDispatch {
+    NotDispatched,
+    MayHaveBeenDispatched,
+    Completed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryReconciliation {
+    NotAttempted,
+    Confirmed,
+    Unresolved,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryNextAction {
+    InspectResult,
+    ContinueSameRun,
+    ObserveAndRepropose,
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionRecovery {
+    pub action_ordinal: Option<u64>,
+    pub dispatch: RecoveryDispatch,
+    pub reconciliation: RecoveryReconciliation,
+    pub continuation_available: bool,
+    pub next_action: RecoveryNextAction,
+}
+
+impl ActionRecovery {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "version":1,
+            "action_ordinal":self.action_ordinal,
+            "dispatch":match self.dispatch {
+                RecoveryDispatch::NotDispatched => "not_dispatched",
+                RecoveryDispatch::MayHaveBeenDispatched => "may_have_been_dispatched",
+                RecoveryDispatch::Completed => "completed",
+            },
+            "reconciliation":match self.reconciliation {
+                RecoveryReconciliation::NotAttempted => "not_attempted",
+                RecoveryReconciliation::Confirmed => "confirmed",
+                RecoveryReconciliation::Unresolved => "unresolved",
+                RecoveryReconciliation::Unsupported => "unsupported",
+            },
+            "continuation_available":self.continuation_available,
+            "next_action":match self.next_action {
+                RecoveryNextAction::InspectResult => "inspect_result",
+                RecoveryNextAction::ContinueSameRun => "continue_same_run",
+                RecoveryNextAction::ObserveAndRepropose => "observe_and_repropose",
+                RecoveryNextAction::Stop => "stop",
+            },
+        })
+    }
+}
+
+pub struct TaskOutcome {
+    pub terminal: String,
+    pub functional: String,
+    pub visual_diagnostic: String,
+    pub reason: Option<String>,
+    pub last_url: Option<String>,
+    pub usage: Value,
+    pub timings: Value,
+    pub evidence: Vec<String>,
+    pub recovery: Option<ActionRecovery>,
+    pub artifacts: Vec<(String, Vec<u8>)>,
+}
+
+impl TaskOutcome {
+    fn note_browser_diagnostic(&mut self, stage: &'static str, code: &'static str) {
+        self.evidence
+            .push(format!("browser:stage={stage} code={code}"));
+    }
+
+    fn note_browser_error(&mut self, error: &(dyn std::error::Error + 'static)) {
+        for diagnostic in browser_diagnostics(error) {
+            self.note_browser_diagnostic(diagnostic.stage, diagnostic.code);
+        }
+        let mut source = Some(error);
+        while let Some(error) = source {
+            if let Some(error) = error.downcast_ref::<NetworkGuardCommandError>() {
+                self.evidence.push(format!(
+                    "browser:network_guard command={} code={}",
+                    error.command, error.code
+                ));
+            }
+            source = error.source();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Action {
+    operation: String,
+    target: String,
+    value: Option<String>,
+    description: String,
+    preparation_label: Option<String>,
+}
+
+struct Budget {
+    deadline: Instant,
+    steps: u64,
+    calls: u64,
+    input_bytes: usize,
+    output_bytes: usize,
+    max_steps: u64,
+    max_calls: u64,
+    max_input: usize,
+    max_output: usize,
+    max_stored: usize,
+}
+
+impl Budget {
+    fn decision_limit(&self) -> Option<&'static str> {
+        match (self.steps >= self.max_steps, self.calls >= self.max_calls) {
+            (true, true) => Some("steps+provider_calls"),
+            (true, false) => Some("steps"),
+            (false, true) => Some("provider_calls"),
+            (false, false) => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct BrowserStepCounts {
+    wait: u64,
+    scroll: u64,
+    submit: u64,
+    enter: u64,
+    click: u64,
+    fill: u64,
+    select: u64,
+}
+
+#[derive(Clone, Copy)]
+enum BrowserStep {
+    Wait,
+    Scroll,
+    Submit,
+    Enter,
+    Click,
+    Fill,
+    Select,
+}
+
+impl BrowserStepCounts {
+    fn count(&mut self, step: BrowserStep) {
+        match step {
+            BrowserStep::Wait => self.wait += 1,
+            BrowserStep::Scroll => self.scroll += 1,
+            BrowserStep::Submit => self.submit += 1,
+            BrowserStep::Enter => self.enter += 1,
+            BrowserStep::Click => self.click += 1,
+            BrowserStep::Fill => self.fill += 1,
+            BrowserStep::Select => self.select += 1,
+        }
+    }
+
+    fn input_total(&self) -> u64 {
+        self.submit + self.enter + self.click + self.fill + self.select
+    }
+}
+
+#[derive(Default)]
+struct BudgetProgress {
+    steps: BrowserStepCounts,
+    more_controls: u64,
+    unchanged: u64,
+    repeated: BrowserStepCounts,
+    streak: u64,
+    unchanged_wait_streak: u64,
+    longest_unchanged: u64,
+    omitted_invalid_submits: u64,
+    // Keys are local to one run and never included in evidence or model input.
+    state: Option<String>,
+    pending: Option<(BrowserStep, String)>,
+    unchanged_actions: HashMap<String, u64>,
+}
+
+impl BudgetProgress {
+    fn observe(&mut self, snapshot: &Value, context: Option<(i64, &str)>) -> BrowserResult<()> {
+        let complete = context.is_some()
+            && snapshot["textTruncated"] == false
+            && snapshot["depthTruncated"] == false
+            && snapshot["oversized"] == false
+            && snapshot["scroll"]["x"].is_number()
+            && snapshot["scroll"]["y"].is_number();
+        let state = if complete {
+            // Includes URL, visible text, controls and their state, and scroll position.
+            Some(crate::sha256_hex(&serde_json::to_vec(&(
+                context, snapshot,
+            ))?))
+        } else {
+            None
+        };
+        let pending = self.pending.take();
+        let unchanged = state.is_some() && state == self.state;
+        let waited = matches!(pending, Some((BrowserStep::Wait, _)));
+        // A click can start a delayed change while the page still looks the same.
+        self.unchanged_wait_streak = if unchanged && waited {
+            self.unchanged_wait_streak + 1
+        } else {
+            0
+        };
+        if !unchanged {
+            self.streak = 0;
+            self.unchanged_actions.clear();
+        } else if let Some((step, key)) = pending {
+            self.unchanged += 1;
+            self.streak += 1;
+            self.longest_unchanged = self.longest_unchanged.max(self.streak);
+            let count = self.unchanged_actions.entry(key).or_default();
+            *count += 1;
+            if *count > 1 {
+                self.repeated.count(step);
+            }
+        }
+        self.state = state;
+        Ok(())
+    }
+
+    fn start_browser_step(&mut self, action: &Action) -> BrowserResult<()> {
+        let step = match action.operation.as_str() {
+            "wait" => BrowserStep::Wait,
+            "scroll" => BrowserStep::Scroll,
+            "submit" => BrowserStep::Submit,
+            "enter" => BrowserStep::Enter,
+            "click" => BrowserStep::Click,
+            "fill" => BrowserStep::Fill,
+            "select" => BrowserStep::Select,
+            _ => return reject("unsupported_operation"),
+        };
+        self.steps.count(step);
+        if self.state.is_some() {
+            let key = Self::action_key(&action.operation, &action.target, action.value.as_deref())?;
+            self.pending = Some((step, key));
+        }
+        Ok(())
+    }
+
+    fn action_key(operation: &str, target: &str, value: Option<&str>) -> BrowserResult<String> {
+        Ok(crate::sha256_hex(&serde_json::to_vec(&(
+            operation, target, value,
+        ))?))
+    }
+
+    fn omit_repeated_invalid_submits(
+        &mut self,
+        snapshot: &Value,
+        available: &mut Vec<Action>,
+    ) -> BrowserResult<()> {
+        if !self.unchanged_actions.values().any(|count| *count >= 2) {
+            return Ok(());
+        }
+        let choices = snapshot["choices"].as_array().ok_or("observation_failed")?;
+        let repair_targets: HashSet<_> = available
+            .iter()
+            .filter(|a| {
+                matches!(a.operation.as_str(), "fill" | "select")
+                    && a.value.as_deref().is_some_and(|v| !v.is_empty())
+            })
+            .map(|a| a.target.as_str())
+            .collect();
+        let repair_forms: HashSet<_> = choices
+            .iter()
+            .filter(|choice| {
+                choice["nativeInvalid"] == true
+                    && choice["id"]
+                        .as_str()
+                        .is_some_and(|id| repair_targets.contains(id))
+            })
+            .filter_map(|choice| choice["formOwner"].as_u64())
+            .collect();
+
+        let mut omitted = HashSet::new();
+        for choice in choices {
+            let Some(id) = choice["id"].as_str() else {
+                continue;
+            };
+            if choice["validatingSubmit"] == true
+                && choice["formOwner"]
+                    .as_u64()
+                    .is_some_and(|owner| repair_forms.contains(&owner))
+                && self
+                    .unchanged_actions
+                    .get(&Self::action_key("submit", id, None)?)
+                    .is_some_and(|count| *count >= 2)
+            {
+                omitted.insert(id);
+            }
+        }
+        let before = available.len();
+        available.retain(|a| a.operation != "submit" || !omitted.contains(a.target.as_str()));
+        self.omitted_invalid_submits += (before - available.len()) as u64;
+        Ok(())
+    }
+
+    fn evidence(&self, exhausted: &'static str) -> Vec<String> {
+        let repeated = &self.repeated;
+        let mut evidence = vec![
+            format!("budget:exhausted={exhausted}"),
+            format!(
+                "budget:steps wait={} scroll={} more_controls={} browser_input={}",
+                self.steps.wait,
+                self.steps.scroll,
+                self.more_controls,
+                self.steps.input_total()
+            ),
+            format!(
+                "budget:progress unchanged={} repeated_wait={} repeated_scroll={} repeated_browser_input={} longest_unchanged={}",
+                self.unchanged,
+                repeated.wait,
+                repeated.scroll,
+                repeated.input_total(),
+                self.longest_unchanged
+            ),
+        ];
+        if repeated.input_total() > 0 {
+            evidence.push(format!(
+                "budget:repeated_input submit={} enter={} click={} fill={} select={}",
+                repeated.submit, repeated.enter, repeated.click, repeated.fill, repeated.select
+            ));
+        }
+        evidence
+    }
+}
+
+fn bounded(request: &Value, key: &str, default: u64, upper: u64) -> BrowserResult<u64> {
+    match request["limits"].get(key) {
+        Some(value) => value
+            .as_u64()
+            .filter(|v| (1..=upper).contains(v))
+            .ok_or_else(|| key.into()),
+        None => Ok(default),
+    }
+}
+
+fn reject<T>(reason: &'static str) -> BrowserResult<T> {
+    Err(reason.into())
+}
+
+fn recoverable_undispatched_target(error: &(dyn std::error::Error + 'static)) -> bool {
+    let diagnostics = browser_diagnostics(error);
+    diagnostics.iter().any(|diagnostic| {
+        matches!(diagnostic.stage, "action_approval" | "action_dispatch")
+            && matches!(
+                diagnostic.code,
+                "document_changed" | "target_unavailable" | "target_semantics_changed"
+            )
+    }) || matches!(
+        error.to_string().as_str(),
+        "document changed before input"
+            | "target was not offered in the snapshot"
+            | "target became stale, obscured or offscreen"
+            | "target semantics changed after snapshot"
+    )
+}
+
+fn private_text(value: &Value, blocked: &[String]) -> BrowserResult<()> {
+    let contains = |text: &str| blocked.iter().any(|literal| text.contains(literal));
+    match value {
+        Value::String(text) if contains(text) => reject("privacy_blocked"),
+        Value::Array(items) => items
+            .iter()
+            .try_for_each(|item| private_text(item, blocked)),
+        Value::Object(items) => {
+            for (key, item) in items {
+                if contains(key) {
+                    return reject("privacy_blocked");
+                }
+                private_text(item, blocked)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[derive(PartialEq)]
+enum DoneRecovery {
+    Available,
+    Pending,
+    Used,
+    VerifyFinal,
+}
+
+impl DoneRecovery {
+    fn request(&mut self, operation: &str, model_with_checks: bool, budget: &Budget) -> bool {
+        if *self == Self::Available
+            && operation == "done"
+            && model_with_checks
+            && budget.calls < budget.max_calls
+            && budget.steps < budget.max_steps
+            && budget.input_bytes < budget.max_input
+            && budget.output_bytes < budget.max_output
+        {
+            *self = Self::Pending;
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+struct PageHistory {
+    pages: Vec<(String, String)>,
+}
+
+impl PageHistory {
+    fn decision_state(
+        &mut self,
+        snapshot: &Value,
+        actions: &[String],
+        blocked: &[String],
+        reconsidering_done: bool,
+        fits: impl Fn(&Value) -> BrowserResult<bool>,
+    ) -> BrowserResult<Value> {
+        let url = snapshot["url"].as_str().ok_or("observation_failed")?;
+        let text = snapshot["text"].as_str().ok_or("observation_failed")?;
+        private_text(&snapshot["text"], blocked)?;
+        let mut state = json!({
+            "page": {"url": url, "text": text},
+            "recent_actions": actions.iter().rev().take(8).collect::<Vec<_>>(),
+        });
+        if reconsidering_done {
+            state["completion_feedback"] = json!(
+                "The previous DONE did not pass the independent completion checks. Choose an offered action that advances the goal, or choose UNABLE if you cannot proceed."
+            );
+        }
+        let choices = snapshot["choices"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let checkbox_forms: HashSet<_> = choices
+            .iter()
+            .filter(|choice| native_checkbox_state(choice).is_some())
+            .filter_map(|choice| choice["formOwner"].as_u64())
+            .collect();
+        if !checkbox_forms.is_empty() {
+            let mixed_form = choices.iter().any(|choice| {
+                choice["tag"] == "SELECT"
+                    && choice["operation"] == "select"
+                    && choice["multiple"] != true
+                    && choice["formOwner"]
+                        .as_u64()
+                        .is_some_and(|owner| checkbox_forms.contains(&owner))
+            });
+            for instruction in [
+                mixed_form.then_some("Compare the available options for each requested field against its conditions and ordering in the goal. Keep matching selections and unrelated settings as they are. Change only what is needed before submitting."),
+                Some("Match the requested checkbox settings before submitting. Keep unrelated settings as they are."),
+            ].into_iter().flatten() {
+                state["form_instruction"] = json!(instruction);
+                if private_text(&state, blocked).is_ok() && fits(&state)? {
+                    break;
+                }
+                state.as_object_mut().unwrap().remove("form_instruction");
+            }
+        }
+        let excerpt = &text[..text.floor_char_boundary(800)];
+        // Revisiting a page replaces its old observation; repeated visible text adds no context.
+        self.pages
+            .retain(|(page, old)| page != url && old != excerpt);
+        for count in (1..=self.pages.len()).rev() {
+            state["earlier_page_observations"] = json!(
+                self.pages[..count]
+                    .iter()
+                    .map(|(_, text)| text)
+                    .collect::<Vec<_>>()
+            );
+            if fits(&state)? {
+                break;
+            }
+            state
+                .as_object_mut()
+                .unwrap()
+                .remove("earlier_page_observations");
+        }
+        if !excerpt.trim().is_empty() {
+            self.pages.insert(0, (url.to_owned(), excerpt.to_owned()));
+            self.pages.truncate(4);
+        }
+        Ok(state)
+    }
+}
+
+fn native_checkbox_state(choice: &Value) -> Option<bool> {
+    if choice["operation"] == "click"
+        && choice["tag"] == "INPUT"
+        && choice["inputType"] == "checkbox"
+    {
+        choice["current"].as_str()?.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn selected_option_label(choice: &Value) -> Option<&str> {
+    if choice["tag"] != "SELECT" || choice["operation"] != "select" || choice["multiple"] == true {
+        return None;
+    }
+    let current = choice["current"].as_str().filter(|v| !v.is_empty())?;
+    let mut matching = choice["options"]
+        .as_array()?
+        .iter()
+        .filter(|opt| opt["value"] == current);
+    let selected = matching.next()?;
+    if matching.next().is_some() || selected["disabled"] == true {
+        return None;
+    }
+    selected["label"]
+        .as_str()
+        .filter(|label| !label.trim().is_empty())
+}
+
+fn supplied_field_value<'a>(
+    choice: &Value,
+    values: &'a serde_json::Map<String, Value>,
+) -> Option<&'a Value> {
+    values
+        .get(choice["label"].as_str().unwrap_or_default())
+        .or_else(|| {
+            choice["aliases"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .find_map(|alias| values.get(alias))
+        })
+}
+
+fn submit_caption(
+    base: &str,
+    control: &Value,
+    choices: &[Value],
+    values: &serde_json::Map<String, Value>,
+) -> String {
+    let Some(owner) = control["formOwner"].as_u64() else {
+        return base.to_owned();
+    };
+    // Use only named controls the browser offered on this snapshot. Form
+    // fingerprints also contain hidden data and are not decision input.
+    let mut settings = Vec::new();
+    let mut bytes = 0;
+    let mut omitted = 0;
+    let mut includes_select = false;
+    let mut includes_checkbox = false;
+    let mut includes_empty_field = false;
+    for choice in choices
+        .iter()
+        .filter(|choice| choice["formOwner"].as_u64() == Some(owner))
+    {
+        let Some(label) = choice["label"]
+            .as_str()
+            .filter(|label| !label.trim().is_empty())
+        else {
+            continue;
+        };
+        let setting = if let Some(checked) = native_checkbox_state(choice) {
+            includes_checkbox = true;
+            let status = if checked { "checked" } else { "unchecked" };
+            format!("{label:?} {status}")
+        } else if let Some(option_label) = selected_option_label(choice) {
+            includes_select = true;
+            format!("{label:?} selected {option_label:?}")
+        } else if choice["operation"] == "fill"
+            && matches!(choice["tag"].as_str(), Some("INPUT" | "TEXTAREA"))
+            && choice["inputType"] != "hidden"
+            && choice["current"] == ""
+            && supplied_field_value(choice, values)
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.is_empty())
+        {
+            includes_empty_field = true;
+            format!("{label:?} still empty")
+        } else {
+            continue;
+        };
+        if settings.len() < 6 && bytes + setting.len() <= 384 {
+            bytes += setting.len();
+            settings.push(setting);
+        } else {
+            omitted += 1;
+        }
+    }
+    if omitted > 0 {
+        settings.push(format!("{omitted} more"));
+    }
+    if settings.is_empty() {
+        return base.to_owned();
+    }
+    let settings = settings.join(", ");
+    if includes_empty_field && !includes_select && !includes_checkbox {
+        return match base.strip_prefix("Click ") {
+            Some(button) => format!("Submit {button} with {settings}"),
+            None => format!("{base} with {settings}"),
+        };
+    }
+    if let Some(button) = base.strip_prefix("Click ") {
+        return format!("Submit {button} to apply these settings and continue: {settings}");
+    }
+    let kind = if includes_select || includes_empty_field {
+        "current form settings"
+    } else {
+        "checkbox settings"
+    };
+    format!("{base} with {kind}: {settings}")
+}
+
+fn base_labels(offered: &[Action], reconsidering_done: bool) -> Vec<String> {
+    offered
+        .iter()
+        .map(|action| {
+            if reconsidering_done && action.operation == "done" {
+                "DONE".to_owned()
+            } else {
+                action.description.clone()
+            }
+        })
+        .collect()
+}
+
+fn decision_labels(
+    offered: &[Action],
+    choices: &[Value],
+    values: &serde_json::Map<String, Value>,
+    reconsidering_done: bool,
+    repeated_wait: bool,
+    consecutive_unchanged_waits: bool,
+) -> Vec<String> {
+    let repair = if repeated_wait {
+        offered.iter().find_map(|action| {
+            if !matches!(action.operation.as_str(), "fill" | "select")
+                || !action
+                    .value
+                    .as_deref()
+                    .is_some_and(|value| !value.is_empty())
+            {
+                return None;
+            }
+            let field = choices.iter().find(|choice| {
+                choice["id"] == action.target
+                    && choice["nativeInvalid"] == true
+                    && choice["formOwner"].is_u64()
+                    && matches!(
+                        choice["tag"].as_str(),
+                        Some("INPUT" | "SELECT" | "TEXTAREA")
+                    )
+            })?;
+            Some((action.operation.as_str(), field["label"].as_str()?))
+        })
+    } else {
+        None
+    };
+    let click_is_only_control = if consecutive_unchanged_waits && repair.is_none() {
+        let mut controls = offered.iter().filter(|action| {
+            !matches!(
+                action.operation.as_str(),
+                "wait" | "scroll" | "done" | "unable"
+            )
+        });
+        controls
+            .next()
+            .is_some_and(|action| action.operation == "click")
+            && controls.next().is_none()
+    } else {
+        false
+    };
+    offered
+        .iter()
+        .map(|action| {
+            if let Some(label) = &action.preparation_label {
+                return label.clone();
+            }
+            if reconsidering_done && action.operation == "done" {
+                return "DONE — stop now even though the latest completion checks failed".to_owned();
+            }
+            if action.operation == "wait" && let Some((operation, field)) = repair {
+                return format!("Wait again — two waits left the page unchanged. Field {field:?} is invalid; an offered {operation} action can change its value.");
+            }
+            if action.operation == "wait" && click_is_only_control {
+                return "Wait again. Two waits left the observed page unchanged. If an offered control can advance the goal, choose it to initiate the next change.".to_owned();
+            }
+            if action.operation == "fill"
+                && action.value.as_deref().is_some_and(|value| !value.is_empty())
+                && choices.iter().any(|choice| {
+                    choice["id"] == action.target
+                        && choice["tag"] == "INPUT"
+                        && choice["role"] == "combobox"
+                        && choice["current"] == ""
+                        && choice["effect"]["ariaState"]["expanded"] == "false"
+                })
+            {
+                return format!(
+                    "{} to request suggestions. Inspect the matching option after suggestions appear.",
+                    action.description
+                );
+            }
+            if matches!(action.operation.as_str(), "enter" | "submit")
+                && let Some(control) = choices.iter().find(|choice| choice["id"] == action.target)
+            {
+                return submit_caption(&action.description, control, choices, values);
+            }
+            action.description.clone()
+        })
+        .collect()
+}
+
+fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserResult<Vec<Action>> {
+    let mut actions = Vec::new();
+    let mut first_required_fill = HashMap::new();
+    let mut validating_submits = Vec::new();
+    let choices = snapshot["choices"].as_array().ok_or("observation_failed")?;
+    let values = values.as_object().ok_or("invalid_request")?;
+    for choice in choices {
+        let Some(operation) = choice["operation"].as_str() else {
+            continue;
+        };
+        let Some(target) = choice["id"].as_str() else {
+            continue;
+        };
+        let label = choice["label"].as_str().unwrap_or_default();
+        let current = choice["current"].as_str().unwrap_or_default();
+        match operation {
+            "fill" => {
+                let provided = supplied_field_value(choice, values);
+                if let Some(value) = provided.and_then(Value::as_str).filter(|v| *v != current) {
+                    if !value.is_empty()
+                        && current.is_empty()
+                        && choice["missingRequiredValue"] == true
+                        && let Some(owner) = choice["formOwner"].as_u64()
+                    {
+                        first_required_fill
+                            .entry(owner)
+                            .or_insert((actions.len(), label));
+                    }
+                    actions.push(Action {
+                        operation: operation.to_owned(),
+                        target: target.to_owned(),
+                        value: Some(value.to_owned()),
+                        preparation_label: None,
+                        description: format!("Fill {label:?} with its provided value"),
+                    });
+                } else if provided.is_none() && current.is_empty() && helper_available {
+                    actions.push(Action {
+                        operation: operation.to_owned(),
+                        target: target.to_owned(),
+                        value: None,
+                        preparation_label: None,
+                        description: format!("Fill {label:?} with a value generated for the task"),
+                    });
+                }
+                if choice["effect"]["destination"].is_array()
+                    && !current.is_empty()
+                    && choice["tag"] == "INPUT"
+                    && !actions
+                        .iter()
+                        .any(|action| action.target == target && action.operation == "fill")
+                {
+                    actions.push(Action {
+                        operation: "enter".to_owned(),
+                        target: target.to_owned(),
+                        value: None,
+                        preparation_label: None,
+                        description: format!("Press Enter in {label:?}"),
+                    });
+                }
+            }
+            "select" => {
+                let selected_label = choice["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|option| option["value"] == current)
+                    .and_then(|option| option["label"].as_str())
+                    .unwrap_or("");
+                for option in choice["options"].as_array().into_iter().flatten() {
+                    let Some(value) = option["value"].as_str() else {
+                        continue;
+                    };
+                    if option["disabled"] == true || value == current || value.is_empty() {
+                        continue;
+                    }
+                    actions.push(Action {
+                        operation: operation.to_owned(),
+                        target: target.to_owned(),
+                        value: Some(value.to_owned()),
+                        preparation_label: None,
+                        description: format!(
+                            "Select {:?} for {label:?}; selected {selected_label:?}",
+                            option["label"].as_str().unwrap_or("")
+                        ),
+                    });
+                }
+            }
+            "click" => {
+                let submits = choice["effect"]["destination"].is_array()
+                    && matches!(choice["inputType"].as_str(), Some("submit" | "image"));
+                if submits
+                    && choice["validatingSubmit"] == true
+                    && let Some(owner) = choice["formOwner"].as_u64()
+                {
+                    validating_submits.push((actions.len(), owner, label));
+                }
+                let description = if let Some(checked) = native_checkbox_state(choice) {
+                    if checked {
+                        format!("Uncheck {label:?} (currently checked)")
+                    } else {
+                        format!("Check {label:?} (currently unchecked)")
+                    }
+                } else {
+                    let path = choice["effect"]["href"]
+                        .as_str()
+                        .and_then(|url| validate_url(url).ok())
+                        .map(|url| url.path().to_owned());
+                    let state = if choice["tag"] == "INPUT" && choice["inputType"] == "radio" {
+                        match current {
+                            "true" | "false" => format!("; checked {current}"),
+                            _ => String::new(),
+                        }
+                    } else {
+                        let field = match choice["role"].as_str() {
+                            Some("checkbox" | "radio" | "switch") => "checked",
+                            Some("tab" | "option") => "selected",
+                            Some("combobox") => "expanded",
+                            _ => "",
+                        };
+                        choice["effect"]["ariaState"][field]
+                            .as_str()
+                            .filter(|value| matches!(*value, "true" | "false" | "mixed"))
+                            .map(|value| format!("; {field} {value}"))
+                            .unwrap_or_default()
+                    };
+                    format!(
+                        "Click {label:?}{state}{}",
+                        path.map(|path| format!("; path {path:?}"))
+                            .unwrap_or_default()
+                    )
+                };
+                actions.push(Action {
+                    operation: if submits { "submit" } else { operation }.to_owned(),
+                    target: target.to_owned(),
+                    value: None,
+                    preparation_label: None,
+                    description,
+                });
+            }
+            _ => {}
+        }
+    }
+    // A blocked native submit can offer one real field edit toward that button's goal.
+    // A later observation and decision are needed before any submission.
+    for (submit_index, owner, button_label) in validating_submits {
+        let Some(&(fill_index, field_label)) = first_required_fill.get(&owner) else {
+            continue;
+        };
+        if [submit_index, fill_index].into_iter().all(|i| {
+            proposal(snapshot, &actions[i]).is_ok_and(|p| p["classification"] == "ordinary")
+        }) {
+            let mut preparation = actions[fill_index].clone();
+            preparation.preparation_label = Some(format!(
+                "Prepare {button_label:?} — fill {field_label:?} with its supplied value (this step fills one field)"
+            ));
+            actions[submit_index] = preparation;
+        }
+    }
+    for direction in ["down", "up"] {
+        if snapshot["scroll"][direction] == true {
+            actions.push(Action {
+                operation: "scroll".to_owned(),
+                target: String::new(),
+                value: Some(direction.to_owned()),
+                preparation_label: None,
+                description: format!("Scroll {direction}"),
+            });
+        }
+    }
+    actions.push(Action {
+        operation: "wait".to_owned(),
+        target: String::new(),
+        value: None,
+        preparation_label: None,
+        description: "Wait for a changing page".to_owned(),
+    });
+    for (operation, description) in [
+        ("done", "DONE — the requested goal is complete"),
+        (
+            "unable",
+            "UNABLE — the requested goal cannot be completed with available controls",
+        ),
+    ] {
+        actions.push(Action {
+            operation: operation.to_owned(),
+            target: String::new(),
+            value: None,
+            preparation_label: None,
+            description: description.to_owned(),
+        });
+    }
+    Ok(actions)
+}
+
+fn batch(actions: Vec<Action>, offset: usize, maximum: usize) -> Vec<Action> {
+    if actions.len() <= maximum {
+        return actions;
+    }
+    let (stops, controls): (Vec<_>, Vec<_>) = actions
+        .into_iter()
+        .partition(|action| maximum >= 4 && matches!(action.operation.as_str(), "done" | "unable"));
+    let width = maximum.saturating_sub(stops.len() + 1).max(1);
+    let start = offset % controls.len();
+    let mut offered = controls
+        .iter()
+        .skip(start)
+        .take(width)
+        .cloned()
+        .collect::<Vec<_>>();
+    offered.push(Action {
+        operation: "more_controls".to_owned(),
+        target: String::new(),
+        value: None,
+        preparation_label: None,
+        description: format!(
+            "Show the next group of controls on this page ({} total)",
+            controls.len()
+        ),
+    });
+    offered.extend(stops);
+    offered
+}
+
+fn proposal(snapshot: &Value, action: &Action) -> BrowserResult<Value> {
+    let document_url = snapshot["url"].as_str().ok_or("observation_failed")?;
+    let document = validate_url(document_url)?;
+    let choice = snapshot["choices"]
+        .as_array()
+        .and_then(|choices| choices.iter().find(|choice| choice["id"] == action.target));
+    let mut signals = Vec::new();
+    let mut destination = document_url;
+    let mut semantics = json!([action.operation, action.target]);
+    if let Some(choice) = choice {
+        signals.push(choice["label"].as_str().unwrap_or_default().to_owned());
+        let effect = &choice["effect"];
+        if effect["download"] == true {
+            return reject("unsupported_operation");
+        }
+        if effect["sensitiveForm"] == true {
+            return reject("privacy_blocked");
+        }
+        signals.extend(
+            effect["signals"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+        destination = effect["href"]
+            .as_str()
+            .or_else(|| effect["destination"][0].as_str())
+            .unwrap_or(document_url);
+        semantics = json!([
+            choice["label"],
+            choice["operation"],
+            choice["tag"],
+            choice["inputType"],
+            effect
+        ]);
+    }
+    let destination = validate_url(destination)?;
+    let opaque = choice.is_some_and(|choice| {
+        (action.operation == "fill" && choice["editable"] == true)
+            || (action.operation == "click"
+                && choice["effect"]["href"].is_null()
+                && !(choice["tag"] == "INPUT"
+                    && matches!(choice["inputType"].as_str(), Some("checkbox" | "radio"))))
+    });
+    let classification = classify(destination.as_str(), &signals, opaque);
+    match classification {
+        Classification::Consequential => return reject("consequential_action_blocked"),
+        Classification::Unresolved => {}
+        Classification::Ordinary => {}
+    }
+    let origin = document.origin().ascii_serialization();
+    let destination_origin = destination.origin().ascii_serialization();
+    if origin != destination_origin {
+        return reject("task_scope_expansion_required");
+    }
+    Ok(
+        json!({"kind":"beta","url":document_url,"document_origin":origin,
+        "destination_origin":destination_origin,"destination_url":destination.as_str(),
+        "operation":action.operation,"target":action.target,"description":action.description,
+        "input_value":action.value,
+        "classification":if classification==Classification::Ordinary {"ordinary"}else{"unresolved"},
+        "residual_risk":if opaque {"The control invokes page-defined behavior. Its exact browser-side effect is unknown."}else{"The page can run its own handlers during this native interaction."},
+        "semantic_fingerprint":crate::sha256_hex(&serde_json::to_vec(&json!([semantics, action.value]))?)}),
+    )
+}
+
+fn checks(page: &mut MatrixPage, requested: &[Value]) -> BrowserResult<bool> {
+    page.read_public_checks(requested)
+}
+
+fn finish(outcome: &mut TaskOutcome, has_checks: bool, unable: bool) {
+    outcome.terminal = if has_checks {
+        "verification_failed"
+    } else if unable {
+        "blocked"
+    } else {
+        "completed_unverified"
+    }
+    .to_owned();
+    outcome.functional = if has_checks { "failed" } else { "unverified" }.to_owned();
+    outcome.reason = Some(
+        if has_checks {
+            "verification_failed"
+        } else if unable {
+            "model_unable"
+        } else {
+            "completed_unverified"
+        }
+        .to_owned(),
+    );
+}
+
+pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) -> TaskOutcome {
+    execute_with_existing_tab(
+        request,
+        TaskExecution::Model(provider),
+        control,
+        ExistingTabPresentation::Foreground,
+    )
+}
+
+pub(crate) fn execute_with_existing_tab(
+    request: &Value,
+    execution: TaskExecution,
+    control: &dyn RunControl,
+    presentation: ExistingTabPresentation,
+) -> TaskOutcome {
+    let mut normalized = request.clone();
+    if let Some(fields) = normalized.as_object_mut() {
+        for (field, default) in [
+            ("mode", json!("isolated")),
+            ("checks", json!([])),
+            ("values", json!({})),
+            ("privacy", json!({})),
+            ("limits", json!({})),
+        ] {
+            fields.entry(field.to_owned()).or_insert(default);
+        }
+        if let Some(goal) = fields.get("goal").and_then(Value::as_str).map(str::trim) {
+            fields.insert("goal".to_owned(), json!(goal));
+        }
+    }
+    let request = &normalized;
+    let started = Instant::now();
+    let mut outcome = TaskOutcome {
+        terminal: "failed".to_owned(),
+        functional: "not_run".to_owned(),
+        visual_diagnostic: if request["visual"] == true {
+            "not_run"
+        } else {
+            "not_requested"
+        }
+        .to_owned(),
+        reason: None,
+        last_url: None,
+        usage: json!({"calls":0,"steps":0,"input_bytes":0,"output_bytes":0,"stored_bytes":0}),
+        timings: json!({}),
+        evidence: Vec::new(),
+        recovery: None,
+        artifacts: Vec::new(),
+    };
+    let mut counters = None;
+    let mut unobserved_input = false;
+    let active_action_ordinal = Cell::new(None);
+    let last_dispatch = Cell::new(RecoveryDispatch::NotDispatched);
+    let mut progress = BudgetProgress::default();
+    let exhausted = Cell::new("unknown");
+    let note_provider_failure = |error: &crate::provider::ProviderError| {
+        if error.to_string() == "budget_limit" {
+            exhausted.set("provider_timeout");
+        }
+    };
+    let alive = |deadline: Instant| -> BrowserResult<()> {
+        if control.cancelled() {
+            return reject("cancelled");
+        }
+        if Instant::now() >= deadline {
+            exhausted.set("deadline");
+            return reject("budget_limit");
+        }
+        Ok(())
+    };
+    let result = (|| -> BrowserResult<()> {
+        let mode = request["mode"].as_str().unwrap_or("isolated");
+        if !matches!(mode, "isolated" | "existing_chrome") {
+            return reject("unsupported_mode");
+        }
+
+        let goal = request["goal"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.chars().count() <= 4000)
+            .ok_or("invalid_request")?;
+        let url = request["start_url"].as_str().ok_or("invalid_request")?;
+        let parsed = validate_url(url)?;
+        if classify(url, &[], false) == Classification::Consequential {
+            return reject("consequential_action_blocked");
+        }
+        let requested = request["checks"]
+            .as_array()
+            .filter(|a| a.len() <= 32)
+            .ok_or("invalid_request")?;
+        let values = request["values"]
+            .as_object()
+            .filter(|v| {
+                v.len() <= 32
+                    && v.iter().all(|(k, v)| {
+                        k.chars().count() <= 128
+                            && v.as_str().is_some_and(|s| s.chars().count() <= 4000)
+                    })
+            })
+            .ok_or("invalid_request")?;
+        if !request["privacy"].is_object() || !request["limits"].is_object() {
+            return reject("invalid_request");
+        }
+        let mut blocked = Vec::new();
+        if let Some(items) = request["privacy"].get("blocked_literals") {
+            for literal in items
+                .as_array()
+                .filter(|a| a.len() <= 32)
+                .ok_or("invalid_request")?
+            {
+                blocked.push(
+                    literal
+                        .as_str()
+                        .filter(|s| !s.is_empty() && s.chars().count() <= 256)
+                        .ok_or("invalid_request")?
+                        .to_owned(),
+                );
+            }
+        }
+        private_text(
+            &json!({"goal":goal,"values":values,"start_url":url}),
+            &blocked,
+        )?;
+        let seconds = request["limits"]
+            .get("max_seconds")
+            .map_or(Some(120.0), Value::as_f64)
+            .filter(|s| s.is_finite() && *s > 0.0 && *s <= 600.0)
+            .ok_or("invalid_request")?;
+        let mut budget = Budget {
+            deadline: started + Duration::from_secs_f64(seconds),
+            steps: 0,
+            calls: 0,
+            input_bytes: 0,
+            output_bytes: 0,
+            max_steps: bounded(request, "max_steps", 12, 1000)?,
+            max_calls: bounded(request, "max_provider_calls", 12, 1000)?,
+            max_input: bounded(request, "max_input_bytes", 262144, 16777216)? as usize,
+            max_output: bounded(request, "max_output_bytes", 262144, 16777216)? as usize,
+            max_stored: bounded(request, "max_stored_bytes", 10485760, 104857600)? as usize,
+        };
+        let (provider_name, operations): (_, &[&str]) = match &execution {
+            TaskExecution::Model(provider) => (
+                provider.name(),
+                &[
+                    "navigate", "click", "fill", "select", "enter", "submit", "scroll", "wait",
+                ],
+            ),
+            TaskExecution::Extract => ("none", &["navigate", "read"]),
+        };
+        alive(budget.deadline)?;
+        control.approve(json!({
+            "kind": "alpha",
+            "mode": mode,
+            "goal": goal,
+            "start_url": url,
+            "origin": parsed.origin().ascii_serialization(),
+            "provider": provider_name,
+            "operations": operations,
+            "budgets": {
+                "max_seconds": seconds,
+                "max_steps": budget.max_steps,
+                "max_provider_calls": budget.max_calls,
+                "max_input_bytes": budget.max_input,
+                "max_output_bytes": budget.max_output,
+                "max_stored_bytes": budget.max_stored
+            }
+        }))?;
+        alive(budget.deadline)?;
+        let provider = match execution {
+            TaskExecution::Model(provider) => provider,
+            TaskExecution::Extract => {
+                let extract_mode = request["extract"]["mode"]
+                    .as_str()
+                    .ok_or("invalid_request")?;
+                let max_bytes = request["extract"]["max_bytes"]
+                    .as_u64()
+                    .unwrap_or(EXTRACT_DEFAULT_MAX_BYTES) as usize;
+                let max_bytes = max_bytes.min(budget.max_stored);
+                let deadline = budget.deadline;
+                let guard = || alive(deadline);
+                let existing = (mode == "existing_chrome").then_some(presentation);
+                counters = Some(budget);
+                let captured = run_extraction_scenario(
+                    parsed.as_str(),
+                    deadline.saturating_duration_since(Instant::now()),
+                    &guard,
+                    existing,
+                    |page| {
+                        let raw = page.capture_extraction(extract_mode, &guard)?;
+                        private_text(&raw, &blocked)?;
+                        let verified = !requested.is_empty() && checks(page, requested)?;
+                        page.check_extraction_document(&guard)?;
+                        if !requested.is_empty() && !verified {
+                            return Ok(None);
+                        }
+                        let artifact =
+                            crate::page_extraction::encode(&raw, extract_mode, max_bytes)?;
+                        let published: Value = serde_json::from_slice(&artifact)?;
+                        private_text(&published, &blocked)?;
+                        let exported_url = published["url"].as_str().ok_or("observation_failed")?;
+                        page.check_extraction_document(&guard)?;
+                        Ok(Some((artifact, exported_url.to_owned(), verified)))
+                    },
+                )?;
+                guard()?;
+                finish(&mut outcome, !requested.is_empty(), false);
+                if let Some((artifact, exported_url, verified)) = captured {
+                    outcome.last_url = Some(exported_url);
+                    outcome
+                        .artifacts
+                        .push(("application/json".to_owned(), artifact));
+                    if verified {
+                        outcome.functional = "verified".to_owned();
+                        outcome.reason = None;
+                        outcome
+                            .evidence
+                            .push("All independent completion checks passed.".to_owned());
+                    }
+                }
+                return Ok(());
+            }
+        };
+        let session = if matches!(provider, Provider::Fixture) {
+            None
+        } else {
+            Some(provider.session()?)
+        };
+        let can_verify_large_destination = !requested.is_empty()
+            && requested.iter().all(|check| check["kind"] == "route")
+            && request["visual"] != true
+            && blocked.is_empty();
+        alive(budget.deadline)?;
+        let deadline = budget.deadline;
+        let run = {
+            let run_page = |page: &mut MatrixPage| {
+                if page.background_focus_emulation_unavailable() {
+                    outcome
+                        .evidence
+                        .push("browser:background_focus_emulation_unavailable".to_owned());
+                }
+                let mut history = Vec::<String>::new();
+                let mut page_history = PageHistory::default();
+                let mut done_recovery = DoneRecovery::Available;
+                let mut previous_url = parsed.clone();
+                let mut approved_destination = (parsed.clone(), false);
+                let mut control_offset = 0usize;
+                let mut control_state = String::new();
+                let mut reobserve_available = true;
+                let mut action_attempt = 0u64;
+                let mut snapshot_sequence = 0u64;
+                let mut pending_trace: Option<ActionTrace> = None;
+                let mut preparation = preparation::Preparation::new(goal, values);
+                loop {
+                    alive(budget.deadline)?;
+                    let snapshot = page.snapshot()?;
+                    snapshot_sequence += 1;
+                    let oversized = snapshot["oversized"] == true;
+                    if oversized && !(can_verify_large_destination && unobserved_input) {
+                        if unobserved_input {
+                            outcome
+                                .note_browser_diagnostic("action_observation", "observation_limit");
+                        } else if outcome.last_url.is_none() {
+                            outcome
+                                .note_browser_diagnostic("first_observation", "observation_limit");
+                        }
+                        return reject("observation_limit");
+                    }
+                    private_text(&snapshot, &blocked)?;
+                    if let Some(mut trace) = pending_trace.take() {
+                        trace.snapshot = snapshot_sequence;
+                        trace.record(&mut outcome.evidence, "observation", "received");
+                    }
+                    preparation.observe(&snapshot, page.observation_context());
+                    let observed =
+                        validate_url(snapshot["url"].as_str().ok_or("observation_failed")?)?;
+                    let (destination, query_allowed) = &approved_destination;
+                    // A route check needs the live URL, even when the new page
+                    // cannot fit in a snapshot for model decisions.
+                    if oversized
+                        && (observed == previous_url
+                            || &observed != destination
+                            || observed.origin() != previous_url.origin())
+                    {
+                        let code = if observed == previous_url {
+                            "observation_limit"
+                        } else {
+                            "unexpected_url"
+                        };
+                        outcome.note_browser_diagnostic("action_observation", code);
+                        return reject("observation_limit");
+                    }
+                    if observed != previous_url {
+                        let matches = if *query_allowed {
+                            observed.origin() == destination.origin()
+                                && observed.path() == destination.path()
+                                && observed.fragment() == destination.fragment()
+                        } else {
+                            observed == *destination
+                        };
+                        if !matches {
+                            let stage = if outcome.last_url.is_none() {
+                                "first_observation"
+                            } else {
+                                "action_observation"
+                            };
+                            outcome.note_browser_diagnostic(stage, "unexpected_url");
+                            return reject("action_outcome_unknown");
+                        }
+                    }
+                    previous_url = observed;
+                    outcome.last_url = snapshot["url"].as_str().map(str::to_owned);
+                    let verified = checks(page, requested)?;
+                    alive(budget.deadline)?;
+                    if oversized && !verified {
+                        outcome.note_browser_diagnostic("action_observation", "observation_limit");
+                        return reject("observation_limit");
+                    }
+                    unobserved_input = false;
+                    progress.observe(&snapshot, page.observation_context())?;
+                    active_action_ordinal.set(None);
+                    if verified {
+                        let report = serde_json::to_vec(&json!({"checks_passed":requested.len()}))?;
+                        if report.len() > budget.max_stored {
+                            return reject("storage_limit");
+                        }
+                        outcome
+                            .artifacts
+                            .push(("application/json".to_owned(), report));
+                        if request["visual"] == true {
+                            outcome.visual_diagnostic = "incomplete".to_owned();
+                            outcome.evidence.push("visual:unsafe_capture".to_owned());
+                            let defaults = json!([{"width":390,"height":844},{"width":768,"height":1024},{"width":1440,"height":900}]);
+                            let viewports = request
+                                .get("viewports")
+                                .unwrap_or(&defaults)
+                                .as_array()
+                                .filter(|v| !v.is_empty() && v.len() <= 3)
+                                .ok_or("invalid_request")?;
+                            for viewport in viewports {
+                                alive(budget.deadline)?;
+                                let geometry = page.inspect_geometry(
+                                    viewport["width"].as_u64().ok_or("invalid_request")?,
+                                    viewport["height"].as_u64().ok_or("invalid_request")?,
+                                )?;
+                                let bytes = serde_json::to_vec(&geometry)?;
+                                let stored = outcome
+                                    .artifacts
+                                    .iter()
+                                    .map(|(_, b)| b.len())
+                                    .sum::<usize>();
+                                if stored + bytes.len() > budget.max_stored {
+                                    break;
+                                }
+                                outcome
+                                    .artifacts
+                                    .push(("application/json".to_owned(), bytes));
+                            }
+                        }
+                        alive(budget.deadline)?;
+                        outcome.functional = "verified".to_owned();
+                        alive(budget.deadline)?;
+                        outcome
+                            .evidence
+                            .push("All independent completion checks passed.".to_owned());
+                        return Ok(());
+                    }
+                    if done_recovery == DoneRecovery::VerifyFinal {
+                        finish(&mut outcome, true, false);
+                        return Ok(());
+                    }
+                    if let Some(limit) = budget.decision_limit() {
+                        exhausted.set(limit);
+                        return reject("budget_limit");
+                    }
+                    let mut available = actions(
+                        &snapshot,
+                        &request["values"],
+                        session
+                            .as_ref()
+                            .is_some_and(|session| session.text_helper_available()),
+                    )?;
+                    progress.omit_repeated_invalid_submits(&snapshot, &mut available)?;
+                    let prepared_selection = preparation.select(&snapshot, values, &mut available);
+                    let state_key = crate::sha256_hex(&serde_json::to_vec(&json!([
+                        snapshot["text"],
+                        available
+                            .iter()
+                            .map(|action| action
+                                .preparation_label
+                                .as_ref()
+                                .unwrap_or(&action.description))
+                            .collect::<Vec<_>>()
+                    ]))?);
+                    if state_key != control_state {
+                        control_offset = 0;
+                        control_state = state_key;
+                    }
+                    let offered = batch(
+                        available,
+                        control_offset,
+                        session
+                            .as_ref()
+                            .map_or(255, |session| session.max_choices()),
+                    );
+                    let reconsidering_done = done_recovery == DoneRecovery::Pending;
+                    let base_labels = base_labels(&offered, reconsidering_done);
+                    private_text(&json!(base_labels), &blocked)?;
+                    let mut selected = if let Some(action) = prepared_selection {
+                        action
+                    } else if let Some(session) = &session {
+                        let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
+                        let calls_left = (budget.max_calls - budget.calls) as usize;
+                        let mut labels = decision_labels(
+                            &offered,
+                            snapshot["choices"].as_array().ok_or("observation_failed")?,
+                            values,
+                            reconsidering_done,
+                            progress
+                                .unchanged_actions
+                                .get(&BudgetProgress::action_key("wait", "", None)?)
+                                .is_some_and(|n| *n >= 2),
+                            progress.unchanged_wait_streak >= 2,
+                        );
+                        if labels != base_labels && private_text(&json!(labels), &blocked).is_err()
+                        {
+                            labels.clone_from(&base_labels);
+                        }
+                        // Optional context shares the remaining budget with later decisions.
+                        let state = page_history.decision_state(
+                            &snapshot,
+                            &history,
+                            &blocked,
+                            reconsidering_done,
+                            |state| {
+                                Ok(session.decision_request_bytes(goal, state, &labels)?.len()
+                                    <= remaining_input / calls_left)
+                            },
+                        )?;
+                        if labels != base_labels
+                            && session.decision_request_bytes(goal, &state, &labels)?.len()
+                                > remaining_input / calls_left
+                        {
+                            labels = base_labels;
+                        }
+                        if done_recovery == DoneRecovery::Pending {
+                            if private_text(&state, &blocked).is_err()
+                                || session.decision_request_bytes(goal, &state, &labels)?.len()
+                                    > remaining_input
+                            {
+                                alive(budget.deadline)?;
+                                outcome.evidence.push("model:done".to_owned());
+                                finish(&mut outcome, true, false);
+                                return Ok(());
+                            }
+                            alive(budget.deadline)?;
+                            done_recovery = DoneRecovery::Used;
+                            outcome.evidence.push("model:done_reconsidered".to_owned());
+                        }
+                        budget.calls += 1;
+                        let answer = session
+                            .decide_with_timeout(
+                                goal,
+                                &state,
+                                &labels,
+                                remaining_input,
+                                budget.max_output.saturating_sub(budget.output_bytes),
+                                budget.deadline.saturating_duration_since(Instant::now()),
+                            )
+                            .inspect_err(note_provider_failure);
+                        if let Ok(answer) = &answer {
+                            budget.input_bytes += answer.request_bytes;
+                            budget.output_bytes += answer.response_bytes;
+                        }
+                        alive(budget.deadline)?;
+                        let answer = answer?;
+                        let mut action =
+                            offered.get(answer.choice).ok_or("invalid_choice")?.clone();
+                        if action.preparation_label.is_some() {
+                            action.description.clone_from(&labels[answer.choice]);
+                        }
+                        action
+                    } else {
+                        offered
+                            .iter()
+                            .find(|a| a.operation != "wait")
+                            .ok_or("no_choices")?
+                            .clone()
+                    };
+                    alive(budget.deadline)?;
+                    if selected.operation == "more_controls" {
+                        control_offset += offered
+                            .iter()
+                            .filter(|action| {
+                                !matches!(
+                                    action.operation.as_str(),
+                                    "done" | "unable" | "more_controls"
+                                )
+                            })
+                            .count();
+                        budget.steps += 1;
+                        progress.more_controls += 1;
+                        continue;
+                    }
+                    if matches!(selected.operation.as_str(), "done" | "unable") {
+                        let model_with_checks = session.is_some() && !requested.is_empty();
+                        if done_recovery.request(&selected.operation, model_with_checks, &budget) {
+                            continue;
+                        }
+                        if model_with_checks {
+                            outcome
+                                .evidence
+                                .push(format!("model:{}", selected.operation));
+                            if selected.operation == "done" {
+                                // The page may have changed while the provider was responding.
+                                done_recovery = DoneRecovery::VerifyFinal;
+                                continue;
+                            }
+                        }
+                        finish(
+                            &mut outcome,
+                            !requested.is_empty(),
+                            selected.operation == "unable",
+                        );
+                        return Ok(());
+                    }
+                    let scope = proposal(&snapshot, &selected)?;
+                    private_text(&scope, &blocked)?;
+                    if selected.operation == "fill" && selected.value.is_none() {
+                        if budget.calls >= budget.max_calls {
+                            exhausted.set("provider_calls");
+                            return reject("budget_limit");
+                        }
+                        let choice = snapshot["choices"]
+                            .as_array()
+                            .and_then(|choices| {
+                                choices
+                                    .iter()
+                                    .find(|choice| choice["id"] == selected.target)
+                            })
+                            .ok_or("observation_failed")?;
+                        let session = session.as_ref().ok_or("text_helper_unavailable")?;
+                        budget.calls += 1;
+                        let generated = session
+                            .generate_text_with_timeout(
+                                goal,
+                                choice["label"].as_str().unwrap_or_default(),
+                                snapshot["text"].as_str().unwrap_or_default(),
+                                &blocked,
+                                (
+                                    budget.max_input.saturating_sub(budget.input_bytes),
+                                    budget.max_output.saturating_sub(budget.output_bytes),
+                                ),
+                                budget.deadline.saturating_duration_since(Instant::now()),
+                            )
+                            .inspect_err(note_provider_failure);
+                        if let Ok(generated) = &generated {
+                            budget.input_bytes += generated.request_bytes;
+                            budget.output_bytes += generated.response_bytes;
+                        }
+                        alive(budget.deadline)?;
+                        let generated = generated?;
+                        selected.value = Some(generated.value);
+                        alive(budget.deadline)?;
+                    }
+                    action_attempt += 1;
+                    let action_ordinal = action_attempt;
+                    let action_precondition = preparation.precondition(&snapshot, &selected);
+                    let mut action_trace = None;
+                    if let Some(evidence) =
+                        preparation.evidence(action_ordinal, snapshot_sequence, &selected)
+                    {
+                        outcome.evidence.push(evidence);
+                        action_trace = Some(ActionTrace::new(action_ordinal, snapshot_sequence));
+                    }
+                    active_action_ordinal.set(Some(action_ordinal));
+                    last_dispatch.set(RecoveryDispatch::NotDispatched);
+                    let mut scope = proposal(&snapshot, &selected)?;
+                    scope["action_ordinal"] = json!(action_ordinal);
+                    private_text(&scope, &blocked)?;
+                    let check_action_permit = |expires: Option<Instant>| -> BrowserResult<()> {
+                        alive(budget.deadline)?;
+                        if expires.is_some_and(|expires| Instant::now() >= expires) {
+                            return reject("admission_expired");
+                        }
+                        Ok(())
+                    };
+                    let mut prepared_expires = None;
+                    let prepared: BrowserResult<Option<Instant>> = (|| {
+                        let approval = if scope["classification"] == "unresolved" {
+                            page.capture_action_approval(
+                                &selected.operation,
+                                &selected.target,
+                                selected.value.as_deref(),
+                                &|| alive(budget.deadline),
+                            )?
+                        } else {
+                            None
+                        };
+                        if mode == "isolated" && approval.is_some() {
+                            scope["action_confirmation_eligible"] = json!(true);
+                        }
+                        alive(budget.deadline)?;
+                        let admission = control.approve_step(scope.clone());
+                        if let Some(trace) = &mut action_trace {
+                            trace.admitted(control);
+                            trace.record(
+                                &mut outcome.evidence,
+                                "proposal",
+                                if admission.is_ok() {
+                                    "admitted"
+                                } else {
+                                    "rejected"
+                                },
+                            );
+                        }
+                        let expires = admission?;
+                        prepared_expires = expires;
+                        let guard = || check_action_permit(expires);
+                        guard()?;
+                        if let Some(approval) = &approval {
+                            if let Some(trace) = &action_trace {
+                                trace.record(&mut outcome.evidence, "revalidation", "started");
+                            }
+                            let revalidated = page.revalidate_action_approval(approval, &guard);
+                            if let Some(trace) = &action_trace {
+                                trace.record(
+                                    &mut outcome.evidence,
+                                    "revalidation",
+                                    if revalidated.is_ok() {
+                                        "passed"
+                                    } else {
+                                        "rejected"
+                                    },
+                                );
+                            }
+                            revalidated?;
+                        } else if let Some(trace) = &action_trace {
+                            trace.record(
+                                &mut outcome.evidence,
+                                "revalidation",
+                                "live_guard_required",
+                            );
+                        }
+                        Ok(expires)
+                    })();
+                    let action_expires = match prepared {
+                        Ok(expires) => expires,
+                        Err(error) => {
+                            if let Some(trace) = &action_trace {
+                                trace.record(
+                                    &mut outcome.evidence,
+                                    "preparation",
+                                    "not_dispatched",
+                                );
+                            }
+                            outcome.recovery = Some(ActionRecovery {
+                                action_ordinal: Some(action_ordinal),
+                                dispatch: RecoveryDispatch::NotDispatched,
+                                reconciliation: RecoveryReconciliation::NotAttempted,
+                                continuation_available: false,
+                                next_action: RecoveryNextAction::Stop,
+                            });
+                            if mode == "isolated"
+                                && reobserve_available
+                                && recoverable_undispatched_target(error.as_ref())
+                            {
+                                check_action_permit(prepared_expires)?;
+                                outcome.note_browser_error(error.as_ref());
+                                outcome
+                                    .evidence
+                                    .push("recovery:observe_and_repropose".to_owned());
+                                reobserve_available = false;
+                                active_action_ordinal.set(None);
+                                continue;
+                            }
+                            return Err(error);
+                        }
+                    };
+                    let action_guard = || check_action_permit(action_expires);
+                    action_guard()?;
+                    let mut settlement_route = None;
+                    if !matches!(selected.operation.as_str(), "wait" | "scroll") {
+                        let choice = snapshot["choices"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|choice| choice["id"] == selected.target);
+                        let query_allowed =
+                            matches!(selected.operation.as_str(), "submit" | "enter")
+                                && choice
+                                    .and_then(|choice| choice["effect"]["destination"][1].as_str())
+                                    .is_some_and(|method| method.eq_ignore_ascii_case("get"));
+                        approved_destination = (
+                            validate_url(
+                                scope["destination_url"]
+                                    .as_str()
+                                    .ok_or("invalid_destination")?,
+                            )?,
+                            query_allowed,
+                        );
+                        let destination = approved_destination.0.as_str();
+                        if mode == "isolated"
+                            && can_verify_large_destination
+                            && selected.operation == "click"
+                            && scope["classification"] == "ordinary"
+                            && approved_destination.0 != previous_url
+                            && choice.is_some_and(|choice| {
+                                choice["tag"] == "A" && choice["effect"]["href"] == destination
+                            })
+                            && requested
+                                .iter()
+                                .all(|check| check["expected"] == destination)
+                        {
+                            settlement_route = Some(destination);
+                        }
+                    }
+                    budget.steps += 1;
+                    unobserved_input = !matches!(selected.operation.as_str(), "wait" | "scroll");
+                    if let Some(trace) = &action_trace {
+                        trace.record(&mut outcome.evidence, "dispatch", "started");
+                    }
+                    if let Err(error) = page.act_guarded_with_precondition(
+                        &selected.operation,
+                        &selected.target,
+                        selected.value.as_deref(),
+                        settlement_route,
+                        action_precondition.as_ref(),
+                        &action_guard,
+                    ) {
+                        if matches!(selected.operation.as_str(), "scroll" | "wait") {
+                            return Err(error);
+                        }
+                        let dispatch = if page.input_phase() == "completed" {
+                            RecoveryDispatch::Completed
+                        } else if page.input_started() {
+                            RecoveryDispatch::MayHaveBeenDispatched
+                        } else {
+                            RecoveryDispatch::NotDispatched
+                        };
+                        last_dispatch.set(dispatch);
+                        if let Some(trace) = &action_trace {
+                            if dispatch == RecoveryDispatch::NotDispatched
+                                && recoverable_undispatched_target(error.as_ref())
+                            {
+                                trace.record(&mut outcome.evidence, "revalidation", "stale");
+                            }
+                            trace.record(
+                                &mut outcome.evidence,
+                                "dispatch",
+                                match dispatch {
+                                    RecoveryDispatch::NotDispatched => "not_dispatched",
+                                    RecoveryDispatch::MayHaveBeenDispatched => "outcome_unknown",
+                                    RecoveryDispatch::Completed => "completed_with_error",
+                                },
+                            );
+                        }
+                        if page.input_started() {
+                            preparation.dispatched(
+                                &snapshot,
+                                &selected,
+                                dispatch == RecoveryDispatch::Completed,
+                            );
+                            progress.start_browser_step(&selected)?;
+                        } else {
+                            budget.steps -= 1;
+                            unobserved_input = false;
+                        }
+                        outcome.note_browser_error(error.as_ref());
+                        outcome
+                            .evidence
+                            .push(format!("browser:input_phase={}", page.input_phase()));
+                        outcome.evidence.push(
+                            if page.input_started() {
+                                "browser:input_may_have_been_dispatched"
+                            } else {
+                                "browser:input_not_dispatched"
+                            }
+                            .to_owned(),
+                        );
+                        outcome.recovery = Some(ActionRecovery {
+                            action_ordinal: Some(action_ordinal),
+                            dispatch,
+                            reconciliation: RecoveryReconciliation::Unsupported,
+                            continuation_available: false,
+                            next_action: RecoveryNextAction::InspectResult,
+                        });
+                        if !page.input_started() {
+                            if mode == "isolated"
+                                && reobserve_available
+                                && recoverable_undispatched_target(error.as_ref())
+                            {
+                                action_guard()?;
+                                outcome
+                                    .evidence
+                                    .push("recovery:observe_and_repropose".to_owned());
+                                reobserve_available = false;
+                                active_action_ordinal.set(None);
+                                continue;
+                            }
+                            return Err(error);
+                        }
+                        if dispatch == RecoveryDispatch::Completed
+                            && let Some(expected) = settlement_route
+                            && browser_diagnostics(error.as_ref())
+                                .iter()
+                                .any(|diagnostic| {
+                                    diagnostic.stage == "action_settlement"
+                                        && diagnostic.code == "network_settlement_timeout"
+                                })
+                        {
+                            outcome
+                                .recovery
+                                .as_mut()
+                                .expect("action recovery")
+                                .reconciliation = RecoveryReconciliation::Unresolved;
+                            let reconciled = page.reconcile_completed_route(
+                                error.as_ref(),
+                                expected,
+                                &action_guard,
+                            );
+                            match reconciled {
+                                Ok(true) => {
+                                    outcome
+                                        .recovery
+                                        .as_mut()
+                                        .expect("action recovery")
+                                        .reconciliation = RecoveryReconciliation::Confirmed;
+                                    outcome
+                                        .evidence
+                                        .push("recovery:confirmed_exact_route".to_owned());
+                                    history.push(selected.description.clone());
+                                    continue;
+                                }
+                                Ok(false) => {}
+                                Err(recovery_error) => {
+                                    outcome.note_browser_error(recovery_error.as_ref());
+                                }
+                            }
+                        }
+                        return reject("action_outcome_unknown");
+                    }
+                    last_dispatch.set(RecoveryDispatch::Completed);
+                    if let Some(trace) = action_trace {
+                        trace.record(&mut outcome.evidence, "dispatch", "completed");
+                        pending_trace = Some(trace);
+                    }
+                    preparation.dispatched(&snapshot, &selected, true);
+                    progress.start_browser_step(&selected)?;
+                    history.push(selected.description.clone());
+                }
+            };
+            let timeout = deadline.saturating_duration_since(Instant::now());
+            let guard = || alive(deadline);
+            if mode == "existing_chrome" {
+                run_existing_task_scenario_with_presentation(
+                    url,
+                    timeout,
+                    &guard,
+                    presentation,
+                    run_page,
+                )
+            } else {
+                run_task_scenario(url, timeout, &guard, run_page)
+            }
+        };
+        counters = Some(budget);
+        run
+    })();
+    if let Some(budget) = counters {
+        outcome.usage = json!({"calls":budget.calls,"steps":budget.steps,"input_bytes":budget.input_bytes,"output_bytes":budget.output_bytes,"stored_bytes":outcome.artifacts.iter().map(|(_,b)|b.len()).sum::<usize>()});
+    }
+    match result {
+        Ok(()) if outcome.functional == "verified" => outcome.terminal = "verified".to_owned(),
+        Ok(()) => {}
+        Err(error) => {
+            if let Some(ordinal) = active_action_ordinal.get() {
+                outcome
+                    .evidence
+                    .push(format!("browser:action_ordinal={ordinal}"));
+                if outcome
+                    .recovery
+                    .is_none_or(|recovery| recovery.action_ordinal != Some(ordinal))
+                {
+                    outcome.recovery = Some(ActionRecovery {
+                        action_ordinal: Some(ordinal),
+                        dispatch: last_dispatch.get(),
+                        reconciliation: RecoveryReconciliation::NotAttempted,
+                        continuation_available: false,
+                        next_action: RecoveryNextAction::InspectResult,
+                    });
+                }
+            }
+            outcome.note_browser_error(error.as_ref());
+            let text = error.to_string();
+            let reason = match text.as_str() {
+                "cancelled" => "cancelled",
+                "budget_limit" | "provider_input_budget_exhausted" => "budget_limit",
+                "privacy_blocked" => "privacy_blocked",
+                "consequential_action_blocked" => "consequential_action_blocked",
+                "unresolved_action_scope" => "unresolved_action_scope",
+                "unsupported_operation" => "unsupported_operation",
+                "observation_limit" => "observation_limit",
+                "document_changed" => "document_changed",
+                "unsupported_mode" => "unsupported_mode",
+                "unsupported_origin" => "unsupported_origin",
+                "visual_unsupported" => "visual_unsupported",
+                "invalid_request" => "invalid_request",
+                "invalid_destination" => "invalid_destination",
+                "devtools_port_unreadable" => "devtools_port_unreadable",
+                "devtools_port_malformed" => "devtools_port_malformed",
+                "endpoint_rejected" => "endpoint_rejected",
+                "existing_chrome_unsupported" => "existing_chrome_unsupported",
+                "existing_chrome_background_unsupported" => {
+                    "existing_chrome_background_unsupported"
+                }
+                "declined" => "declined",
+                "admission_declined" => "admission_declined",
+                "admission_expired" => "admission_expired",
+                "no_supported_human_grant_channel" => "no_supported_human_grant_channel",
+                "action_outcome_unknown" => "action_outcome_unknown",
+                "output_limit" | "provider_output_budget_exhausted" => "output_limit",
+                "task_scope_expansion_required" => "task_scope_expansion_required",
+                "storage_limit" => "storage_limit",
+                _ => "execution_failed",
+            };
+            let cleanup_unknown = text == "cleanup_unknown"
+                || text.contains("cleanup failed")
+                || text.contains("process group is still present");
+            let blocked = matches!(
+                reason,
+                "task_scope_expansion_required"
+                    | "declined"
+                    | "admission_declined"
+                    | "admission_expired"
+                    | "no_supported_human_grant_channel"
+                    | "unsupported_mode"
+                    | "unsupported_origin"
+                    | "privacy_blocked"
+                    | "consequential_action_blocked"
+                    | "unresolved_action_scope"
+                    | "unsupported_operation"
+                    | "invalid_destination"
+                    | "devtools_port_unreadable"
+                    | "devtools_port_malformed"
+                    | "endpoint_rejected"
+                    | "existing_chrome_unsupported"
+                    | "existing_chrome_background_unsupported"
+            );
+            outcome.terminal =
+                if cleanup_unknown || unobserved_input || reason == "action_outcome_unknown" {
+                    "outcome_unknown"
+                } else if blocked {
+                    "blocked"
+                } else if reason == "cancelled" {
+                    "cancelled"
+                } else if ["budget_limit", "output_limit", "storage_limit"].contains(&reason) {
+                    "limit_exceeded"
+                } else {
+                    "failed"
+                }
+                .to_owned();
+            if !blocked {
+                outcome.functional = "failed".to_owned();
+            }
+            outcome.artifacts.clear();
+            outcome.reason = Some(
+                if cleanup_unknown {
+                    "cleanup_unknown"
+                } else if unobserved_input {
+                    "action_outcome_unknown"
+                } else {
+                    reason
+                }
+                .to_owned(),
+            );
+            if matches!(
+                outcome.reason.as_deref(),
+                Some("budget_limit" | "output_limit")
+            ) {
+                let limit = match text.as_str() {
+                    "provider_input_budget_exhausted" => "input_bytes",
+                    "output_limit" | "provider_output_budget_exhausted" => "output_bytes",
+                    _ => exhausted.get(),
+                };
+                outcome.evidence.extend(progress.evidence(limit));
+            }
+        }
+    }
+    if matches!(
+        outcome.terminal.as_str(),
+        "verified" | "completed_unverified"
+    ) && let Some(recovery) = &mut outcome.recovery
+    {
+        recovery.next_action = RecoveryNextAction::InspectResult;
+    }
+    if progress.omitted_invalid_submits > 0 {
+        outcome.evidence.push(format!(
+            "guard:repeated_invalid_submit={}",
+            progress.omitted_invalid_submits
+        ));
+    }
+    outcome.timings = json!({"total":started.elapsed().as_secs_f64()});
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t15_trace_accepts_only_safe_correlation() {
+        struct TraceControl(&'static str);
+        impl RunControl for TraceControl {
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn approve(&self, _: Value) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn proposal_correlation(&self) -> Option<String> {
+                Some(self.0.to_owned())
+            }
+        }
+        let mut trace = ActionTrace::new(4, 2);
+        trace.admitted(&TraceControl("private field text"));
+        assert_eq!(trace.proposal, "local-4");
+        let safe = "a".repeat(64);
+        let mut evidence = Vec::new();
+        trace.proposal = safe.clone();
+        trace.record(&mut evidence, "proposal", "admitted");
+        trace.record(&mut evidence, "revalidation", "passed");
+        trace.record(&mut evidence, "dispatch", "completed");
+        trace.snapshot = 3;
+        trace.record(&mut evidence, "observation", "received");
+        assert!(
+            evidence
+                .iter()
+                .all(|line| line.contains("decision=4") && line.contains(&safe))
+        );
+        assert!(evidence[0].contains("snapshot=2"));
+        assert!(evidence[3].contains("snapshot=3"));
+        assert!(
+            !evidence
+                .iter()
+                .any(|line| line.contains("private field text"))
+        );
+    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Control {
+        cancelled: bool,
+        calls: AtomicUsize,
+    }
+    impl RunControl for Control {
+        fn cancelled(&self) -> bool {
+            self.cancelled
+        }
+        fn approve(&self, _: Value) -> Result<(), &'static str> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err("declined")
+        }
+    }
+    fn request() -> Value {
+        json!({"goal":"Increment counter","start_url":"http://127.0.0.1:1/","mode":"isolated","checks":[],"values":{},"privacy":{},"limits":{}})
+    }
+    #[test]
+    fn cancellation_prevents_approval_and_browser() {
+        let c = Control {
+            cancelled: true,
+            calls: AtomicUsize::new(0),
+        };
+        assert_eq!(
+            execute(&request(), Provider::Fixture, &c).terminal,
+            "cancelled"
+        );
+        assert_eq!(c.calls.load(Ordering::SeqCst), 0);
+    }
+    #[test]
+    fn declined_scope_prevents_browser() {
+        let c = Control {
+            cancelled: false,
+            calls: AtomicUsize::new(0),
+        };
+        let outcome = execute(&request(), Provider::Fixture, &c);
+        assert_eq!(outcome.reason.as_deref(), Some("declined"));
+        assert!(
+            !outcome
+                .evidence
+                .iter()
+                .any(|entry| entry.starts_with("browser:action_ordinal="))
+        );
+        assert_eq!(c.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn network_guard_evidence_preserves_command_through_cleanup_without_raw_details() {
+        use crate::browser::{OwnedChromeCleanupError, OwnedChromeCleanupFailure};
+
+        let control = Control {
+            cancelled: false,
+            calls: AtomicUsize::new(0),
+        };
+        let mut outcome = execute(&request(), Provider::Fixture, &control);
+        outcome.evidence.clear();
+        for command in ["Fetch.continueRequest", "Fetch.failRequest"] {
+            let error = OwnedChromeCleanupFailure {
+                during_run: Some(Box::new(NetworkGuardCommandError {
+                    command,
+                    code: "invalid_interception_id",
+                })),
+                cleanup: OwnedChromeCleanupError::ProfileRemoveFailed,
+            };
+            outcome.note_browser_error(&error);
+        }
+        assert_eq!(
+            outcome.evidence,
+            vec![
+                "browser:stage=cleanup_profile code=remove_failed",
+                "browser:network_guard command=Fetch.continueRequest code=invalid_interception_id",
+                "browser:stage=cleanup_profile code=remove_failed",
+                "browser:network_guard command=Fetch.failRequest code=invalid_interception_id",
+            ]
+        );
+    }
+
+    #[test]
+    fn undispatched_recovery_excludes_cancellation_expiry_and_network_failures() {
+        for reason in [
+            "document changed before input",
+            "target was not offered in the snapshot",
+            "target became stale, obscured or offscreen",
+            "target semantics changed after snapshot",
+        ] {
+            let error: Box<dyn std::error::Error + Send + Sync> = reason.into();
+            assert!(recoverable_undispatched_target(error.as_ref()));
+        }
+        for reason in [
+            "cancelled",
+            "admission_expired",
+            "budget_limit",
+            "target changed after hover",
+            "network guard command failed",
+            "CDP command timed out: Input.dispatchMouseEvent",
+        ] {
+            let error: Box<dyn std::error::Error + Send + Sync> = reason.into();
+            assert!(!recoverable_undispatched_target(error.as_ref()));
+        }
+        assert!(!recoverable_undispatched_target(
+            &NetworkGuardCommandError {
+                command: "Fetch.continueRequest",
+                code: "invalid_interception_id",
+            }
+        ));
+    }
+
+    #[test]
+    fn action_recovery_uses_fixed_fields_without_page_content() {
+        let recovery = ActionRecovery {
+            action_ordinal: Some(2),
+            dispatch: RecoveryDispatch::MayHaveBeenDispatched,
+            reconciliation: RecoveryReconciliation::Unsupported,
+            continuation_available: false,
+            next_action: RecoveryNextAction::InspectResult,
+        };
+        assert_eq!(
+            recovery.to_value(),
+            json!({
+                "version":1,"action_ordinal":2,"dispatch":"may_have_been_dispatched",
+                "reconciliation":"unsupported","continuation_available":false,
+                "next_action":"inspect_result"
+            })
+        );
+    }
+    #[test]
+    fn omitted_request_defaults_are_applied_before_admission() {
+        let c = Control {
+            cancelled: false,
+            calls: AtomicUsize::new(0),
+        };
+        let result = execute(
+            &json!({"goal":" Read a page ","start_url":"https://example.org/"}),
+            Provider::Fixture,
+            &c,
+        );
+        assert_eq!(result.reason.as_deref(), Some("declined"));
+        assert_eq!(c.calls.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    fn unsupported_attachment_and_privacy_fail_before_approval() {
+        let c = Control {
+            cancelled: false,
+            calls: AtomicUsize::new(0),
+        };
+        let mut r = request();
+        r["mode"] = json!("unsupported");
+        assert_eq!(
+            execute(&r, Provider::Fixture, &c).reason.as_deref(),
+            Some("unsupported_mode")
+        );
+        r["mode"] = json!("isolated");
+        r["start_url"] = json!("https://example.org/checkout");
+        assert_eq!(
+            execute(&r, Provider::Fixture, &c).reason.as_deref(),
+            Some("consequential_action_blocked")
+        );
+        r["start_url"] = request()["start_url"].clone();
+        r["privacy"] = json!({"blocked_literals":["Increment"]});
+        assert_eq!(
+            execute(&r, Provider::Fixture, &c).reason.as_deref(),
+            Some("privacy_blocked")
+        );
+        assert_eq!(c.calls.load(Ordering::SeqCst), 0);
+    }
+    #[test]
+    fn blocked_literals_match_unescaped_strings_and_keys() {
+        let blocked = vec!["a\"b".to_owned()];
+        assert!(private_text(&json!({"text":"a\"b"}), &blocked).is_err());
+        assert!(private_text(&json!({"a\"b":"value"}), &blocked).is_err());
+        assert!(private_text(&json!(["ordinary"]), &blocked).is_ok());
+    }
+
+    fn progress_snapshot() -> Value {
+        json!({"url":"https://example.test/private-route","text":"private page text",
+               "choices":[{"id":"e1","current":"private value"}], "textTruncated":false,
+               "depthTruncated":false, "oversized":false, "scroll":{"x":0,"y":0}})
+    }
+
+    fn progress_action(operation: &str, target: &str, value: Option<&str>) -> Action {
+        Action {
+            operation: operation.into(),
+            target: target.into(),
+            value: value.map(str::to_owned),
+            preparation_label: None,
+            description: "private description".into(),
+        }
+    }
+
+    #[test]
+    fn budget_progress_counts_only_reobserved_unchanged_actions_and_exports_only_totals() {
+        let mut progress = BudgetProgress::default();
+        let page = progress_snapshot();
+        assert_eq!(progress.evidence("steps").len(), 3);
+        progress.observe(&page, Some((1, "first-loader"))).unwrap();
+        for step in [
+            progress_action("wait", "", None),
+            progress_action("scroll", "", Some("down")),
+            progress_action("wait", "", None),
+            progress_action("scroll", "", Some("up")),
+            progress_action("scroll", "", Some("down")),
+            progress_action("select", "e1", Some("private option")),
+            progress_action("select", "e2", Some("private option")),
+            progress_action("select", "e1", Some("different option")),
+            progress_action("select", "e1", Some("private option")),
+        ] {
+            progress.start_browser_step(&step).unwrap();
+            progress.observe(&page, Some((1, "first-loader"))).unwrap();
+        }
+        for (operation, dispatches) in [("submit", 2), ("enter", 3), ("click", 4), ("fill", 5)] {
+            let step = progress_action(
+                operation,
+                "private target",
+                (operation == "fill").then_some("private value"),
+            );
+            for _ in 0..dispatches {
+                progress.start_browser_step(&step).unwrap();
+                progress.observe(&page, Some((1, "first-loader"))).unwrap();
+            }
+        }
+        // An input with no post-action observation counts toward steps only.
+        progress
+            .start_browser_step(&progress_action("click", "e1", None))
+            .unwrap();
+        progress.more_controls += 2;
+        assert_eq!(
+            progress.evidence("steps+provider_calls"),
+            [
+                "budget:exhausted=steps+provider_calls",
+                "budget:steps wait=2 scroll=3 more_controls=2 browser_input=19",
+                "budget:progress unchanged=23 repeated_wait=1 repeated_scroll=1 repeated_browser_input=11 longest_unchanged=23",
+                "budget:repeated_input submit=1 enter=2 click=3 fill=4 select=1",
+            ]
+        );
+    }
+
+    fn invalid_form_snapshot() -> Value {
+        let mut page = progress_snapshot();
+        page["choices"] = json!([
+            {"id":"s","operation":"click","tag":"BUTTON","inputType":"submit","label":"Apply",
+             "formOwner":1,"validatingSubmit":true,"effect":{"destination":[]}},
+            {"id":"another","operation":"click","tag":"BUTTON","inputType":"submit","label":"Apply",
+             "formOwner":1,"validatingSubmit":true,"effect":{"destination":[]}},
+            {"id":"plain","operation":"click","tag":"BUTTON","inputType":"button","label":"Other",
+             "formOwner":1},
+            {"id":"field","operation":"select","label":"Seat","tag":"SELECT","current":"",
+             "formOwner":1,"nativeInvalid":true,"options":[{"value":"","label":"Pick"},{"value":"window","label":"Window","disabled":false}]}
+        ]);
+        page
+    }
+
+    fn form_menu(progress: &mut BudgetProgress, snapshot: &Value) -> Vec<Action> {
+        let mut menu = actions(snapshot, &json!({}), true).unwrap();
+        progress
+            .omit_repeated_invalid_submits(snapshot, &mut menu)
+            .unwrap();
+        menu
+    }
+
+    #[test]
+    fn validating_submit_offers_one_supplied_fill_on_its_own_form() {
+        let mut page = progress_snapshot();
+        page["choices"] = json!([
+            {"id":"first","operation":"fill","tag":"INPUT","formOwner":1,"label":"First",
+             "current":"","missingRequiredValue":true,"effect":{"destination":[]}},
+            {"id":"second","operation":"fill","tag":"INPUT","formOwner":1,"label":"Second",
+             "aliases":["second-code"],"current":"","missingRequiredValue":true,"effect":{"destination":[]}},
+            {"id":"save","operation":"click","tag":"BUTTON","inputType":"submit","label":"Save",
+             "formOwner":1,"validatingSubmit":true,"effect":{"destination":[]}},
+            {"id":"preview","operation":"click","tag":"BUTTON","inputType":"submit","label":"Preview",
+             "formOwner":1,"effect":{"destination":[]}},
+            {"id":"other","operation":"click","tag":"BUTTON","inputType":"submit","label":"Save",
+             "formOwner":2,"validatingSubmit":true,"effect":{"destination":[]}}
+        ]);
+        let supplied = json!({"First":"alpha", "second-code":"bravo"});
+        let menu = |page: &Value, values: &Value| actions(page, values, true).unwrap();
+        let has = |menu: &[Action], target: &str| menu.iter().any(|a| a.target == target);
+        let first = menu(&page, &supplied);
+        for target in ["first", "second", "preview", "other"] {
+            assert!(has(&first, target));
+        }
+        assert!(!has(&first, "save"));
+        let prepared = &first[2];
+        assert_eq!(prepared.operation, "fill");
+        assert_eq!(prepared.target, "first");
+        assert_eq!(prepared.value.as_deref(), Some("alpha"));
+        let labels = decision_labels(
+            &first,
+            page["choices"].as_array().unwrap(),
+            supplied.as_object().unwrap(),
+            false,
+            false,
+            false,
+        );
+        assert_eq!(
+            labels[2],
+            r#"Prepare "Save" — fill "First" with its supplied value (this step fills one field)"#
+        );
+        assert!(private_text(&json!(labels), &["this step".into()]).is_err());
+        assert_eq!(
+            base_labels(&first, false)[2],
+            r#"Fill "First" with its provided value"#
+        );
+        let granted = proposal(&page, prepared).unwrap();
+        assert_eq!(granted["operation"], "fill");
+        assert_eq!(granted["target"], "first");
+        assert_eq!(
+            granted["semantic_fingerprint"],
+            proposal(&page, &first[0]).unwrap()["semantic_fingerprint"]
+        );
+        assert!(
+            first
+                .iter()
+                .all(|a| !a.description.contains("alpha") && !a.description.contains("bravo"))
+        );
+        assert!(has(&menu(&page, &json!({})), "save")); // Only generated fills are available.
+        assert!(has(&menu(&page, &json!({"First":""})), "save"));
+        page["choices"][0]["current"] = json!("alpha");
+        page["choices"][0]["missingRequiredValue"] = json!(false);
+        let next = menu(&page, &supplied);
+        assert!(!has(&next, "save"));
+        assert_eq!(
+            next.iter()
+                .find(|a| a.preparation_label.is_some())
+                .unwrap()
+                .target,
+            "second"
+        );
+        page["choices"][1]["current"] = json!("bravo");
+        page["choices"][1]["missingRequiredValue"] = json!(false);
+        assert!(has(&menu(&page, &supplied), "save"));
+        page["choices"][0]["current"] = json!("");
+        page["choices"][0]["nativeInvalid"] = json!(true);
+        assert!(has(&menu(&page, &supplied), "save")); // Another validity error, not valueMissing.
+        page["choices"][0]["missingRequiredValue"] = json!(true);
+        page["choices"][2]["effect"]["destination"] =
+            json!(["https://another.test/search", "post", ""]);
+        assert!(has(&menu(&page, &supplied), "save")); // The submit must retain its scope rejection.
+        page["choices"][2]["effect"]["destination"] = json!([]);
+        page["choices"][2]["label"] = json!("Delete account");
+        assert!(has(&menu(&page, &supplied), "save"));
+    }
+
+    #[test]
+    fn repeated_invalid_submit_leaves_repairs_other_buttons_and_wait_reachable() {
+        let mut page = invalid_form_snapshot();
+        let mut progress = BudgetProgress::default();
+        progress.observe(&page, Some((1, "first-loader"))).unwrap();
+        for _ in 0..2 {
+            let menu = form_menu(&mut progress, &page);
+            let submit = menu.iter().find(|a| a.target == "s").unwrap();
+            progress.start_browser_step(submit).unwrap();
+            progress.observe(&page, Some((1, "first-loader"))).unwrap();
+        }
+        let menu = form_menu(&mut progress, &page);
+        assert_eq!(progress.omitted_invalid_submits, 1);
+        assert!(!menu.iter().any(|a| a.target == "s"));
+        assert!(menu.iter().any(|a| a.target == "another"));
+        assert!(menu.iter().any(|a| a.target == "plain"));
+        assert!(menu.iter().any(|a| a.operation == "wait"));
+        let paged: Vec<_> = (0..menu.len())
+            .flat_map(|offset| batch(menu.clone(), offset, 4))
+            .collect();
+        assert!(paged.iter().any(|a| a.operation == "more_controls"));
+        assert!(
+            paged
+                .iter()
+                .any(|a| a.target == "field" && a.value.as_deref() == Some("window"))
+        );
+
+        page["choices"][3]["current"] = json!("window");
+        page["choices"][3]["nativeInvalid"] = json!(false);
+        progress.observe(&page, Some((1, "first-loader"))).unwrap();
+        assert!(
+            form_menu(&mut progress, &page)
+                .iter()
+                .any(|a| a.target == "s")
+        );
+        assert_eq!(progress.omitted_invalid_submits, 1);
+    }
+
+    #[test]
+    fn repeated_invalid_submit_requires_validation_and_concrete_repair_on_its_own_form() {
+        for (pointer, value) in [
+            ("/choices/0/validatingSubmit", json!(false)),
+            ("/choices/3/nativeInvalid", json!(false)),
+            ("/choices/3/formOwner", json!(2)),
+            ("/choices/3/formOwner", Value::Null),
+            ("/choices/3/options/1/disabled", json!(true)),
+            ("/choices/3/operation", json!("fill")), // Only a generated value is on offer.
+            ("/textTruncated", json!(true)),
+        ] {
+            let mut page = invalid_form_snapshot();
+            *page.pointer_mut(pointer).unwrap() = value;
+            let mut progress = BudgetProgress::default();
+            progress.observe(&page, Some((1, "first-loader"))).unwrap();
+            for _ in 0..2 {
+                progress
+                    .start_browser_step(&progress_action("submit", "s", None))
+                    .unwrap();
+                progress.observe(&page, Some((1, "first-loader"))).unwrap();
+            }
+            assert!(
+                form_menu(&mut progress, &page)
+                    .iter()
+                    .any(|a| a.target == "s"),
+                "{pointer}"
+            );
+            assert_eq!(progress.omitted_invalid_submits, 0, "{pointer}");
+        }
+    }
+
+    #[test]
+    fn decision_labels_explain_failed_done_and_repeated_wait_without_removing_choices() {
+        let page = invalid_form_snapshot();
+        let choices = page["choices"].as_array().unwrap();
+        let menu = actions(&page, &json!({}), false).unwrap();
+        let label = |labels: &[String], op: &str| {
+            labels[menu.iter().position(|a| a.operation == op).unwrap()].clone()
+        };
+        let ordinary = decision_labels(&menu, choices, &Default::default(), false, false, false);
+        assert_eq!(
+            label(&ordinary, "select"),
+            r#"Select "Window" for "Seat"; selected "Pick""#
+        );
+        assert_eq!(label(&ordinary, "wait"), "Wait for a changing page");
+        assert_eq!(
+            label(&ordinary, "done"),
+            "DONE — the requested goal is complete"
+        );
+        let guidance = decision_labels(&menu, choices, &Default::default(), true, true, false);
+        assert_eq!(guidance.len(), ordinary.len());
+        assert_eq!(
+            label(&guidance, "done"),
+            "DONE — stop now even though the latest completion checks failed"
+        );
+        assert!(
+            label(&guidance, "wait")
+                .contains(r#"Field "Seat" is invalid; an offered select action"#)
+        );
+        assert_eq!(label(&guidance, "unable"), label(&ordinary, "unable"));
+        let base = base_labels(&menu, true);
+        assert_eq!(label(&base, "done"), "DONE");
+        assert_eq!(label(&base, "wait"), label(&ordinary, "wait"));
+        let blocked = ["two waits".to_owned()];
+        assert!(private_text(&json!(guidance), &blocked).is_err());
+        assert!(private_text(&json!(base), &blocked).is_ok());
+        let mut valid = page.clone();
+        valid["choices"][3]["nativeInvalid"] = json!(false);
+        assert_eq!(
+            label(
+                &decision_labels(
+                    &menu,
+                    valid["choices"].as_array().unwrap(),
+                    &Default::default(),
+                    false,
+                    true,
+                    false,
+                ),
+                "wait"
+            ),
+            label(&ordinary, "wait")
+        );
+        let paged: Vec<_> = menu
+            .iter()
+            .filter(|a| a.operation != "select")
+            .cloned()
+            .collect();
+        let paged_labels = decision_labels(&paged, choices, &Default::default(), false, true, true);
+        assert!(paged_labels.iter().any(|s| s == "Wait for a changing page"));
+    }
+
+    #[test]
+    fn unchanged_waits_explain_how_to_activate_the_only_offered_control() {
+        let mut page = progress_snapshot();
+        page["choices"] = json!([{
+            "id":"sections", "operation":"click", "label":"Sections", "tag":"BUTTON",
+            "effect":{}
+        }]);
+        page["scroll"]["down"] = json!(true);
+        let values = json!({});
+        let menu = actions(&page, &values, false).unwrap();
+        let choices = page["choices"].as_array().unwrap();
+        let wait_key = BudgetProgress::action_key("wait", "", None).unwrap();
+        let labels = |offered: &[Action], progress: &BudgetProgress| {
+            decision_labels(
+                offered,
+                choices,
+                values.as_object().unwrap(),
+                false,
+                progress
+                    .unchanged_actions
+                    .get(&wait_key)
+                    .is_some_and(|count| *count >= 2),
+                progress.unchanged_wait_streak >= 2,
+            )
+        };
+        let mut progress = BudgetProgress::default();
+        let context = Some((1, "first-loader"));
+        progress.observe(&page, context).unwrap();
+        let wait = menu.iter().position(|a| a.operation == "wait").unwrap();
+        let base = base_labels(&menu, false);
+        assert_eq!(labels(&menu, &progress), base);
+
+        for _ in 0..2 {
+            progress.start_browser_step(&menu[wait]).unwrap();
+            progress.observe(&page, context).unwrap();
+        }
+        let mut expected = base.clone();
+        expected[wait] = "Wait again. Two waits left the observed page unchanged. If an offered control can advance the goal, choose it to initiate the next change.".to_owned();
+        assert_eq!(labels(&menu, &progress), expected);
+
+        let click = menu.iter().position(|a| a.operation == "click").unwrap();
+        let mut without_click = menu.clone();
+        without_click.remove(click);
+        assert_eq!(
+            labels(&without_click, &progress),
+            base_labels(&without_click, false)
+        );
+
+        for operation in ["click", "more_controls"] {
+            let mut other_controls = menu.clone();
+            other_controls.push(progress_action(operation, "other", None));
+            assert_eq!(
+                labels(&other_controls, &progress),
+                base_labels(&other_controls, false)
+            );
+        }
+
+        // A click can start a delayed change before it affects the observation.
+        progress.start_browser_step(&menu[click]).unwrap();
+        progress.observe(&page, context).unwrap();
+        assert_eq!(progress.unchanged_actions.get(&wait_key), Some(&2));
+        assert_eq!(labels(&menu, &progress), base);
+
+        progress.start_browser_step(&menu[wait]).unwrap();
+        progress.observe(&page, context).unwrap();
+        assert_eq!(labels(&menu, &progress), base);
+    }
+
+    #[test]
+    fn closed_combobox_fill_with_a_provided_value_explains_suggestions() {
+        let snapshot = json!({"choices":[{
+            "id":"origin", "label":"Origin", "tag":"INPUT", "inputType":"text",
+            "role":"combobox", "operation":"fill", "current":"",
+            "effect":{"ariaState":{"expanded":"false"}}
+        }]});
+        let supplied = json!({"Origin":"Zurich"});
+        let menu = actions(&snapshot, &supplied, true).unwrap();
+        let base = base_labels(&menu, false);
+        let labels = |page: &Value, menu: &[Action], values: &Value| {
+            decision_labels(
+                menu,
+                page["choices"].as_array().unwrap(),
+                values.as_object().unwrap(),
+                false,
+                false,
+                false,
+            )
+        };
+        let suggested = labels(&snapshot, &menu, &supplied);
+        assert_eq!(
+            suggested[0],
+            r#"Fill "Origin" with its provided value to request suggestions. Inspect the matching option after suggestions appear."#
+        );
+        assert_eq!(suggested[1..], base[1..]);
+        assert_eq!(menu[0].value.as_deref(), Some("Zurich"));
+
+        for (field, replacement) in [
+            ("/tag", json!("TEXTAREA")),
+            ("/role", json!("textbox")),
+            ("/current", json!("London")),
+            ("/effect/ariaState/expanded", json!("true")),
+            ("/effect/ariaState/expanded", Value::Null),
+        ] {
+            let mut other = snapshot.clone();
+            *other.pointer_mut(&format!("/choices/0{field}")).unwrap() = replacement;
+            assert_eq!(labels(&other, &menu, &supplied), base, "{field}");
+        }
+        let missing = json!({});
+        let generated = actions(&snapshot, &missing, true).unwrap();
+        assert_eq!(
+            labels(&snapshot, &generated, &missing),
+            base_labels(&generated, false)
+        );
+    }
+
+    #[test]
+    fn budget_progress_breaks_streaks_on_change_or_incomplete_observations() {
+        let page = progress_snapshot();
+        let wait = progress_action("wait", "", None);
+        for (pointer, value, context) in [
+            (
+                "/url",
+                json!("https://example.test/new"),
+                Some((1, "first-loader")),
+            ),
+            ("/text", json!("loaded"), Some((1, "first-loader"))),
+            (
+                "/choices/0/current",
+                json!("changed"),
+                Some((1, "first-loader")),
+            ),
+            ("/scroll/y", json!(120), Some((1, "first-loader"))),
+            ("/textTruncated", json!(true), Some((1, "first-loader"))),
+            ("/depthTruncated", json!(true), Some((1, "first-loader"))),
+            ("/scroll/x", Value::Null, Some((1, "first-loader"))),
+            ("/oversized", json!(true), Some((1, "first-loader"))),
+            ("/scroll/x", json!(0), Some((2, "first-loader"))),
+            ("/scroll/x", json!(0), Some((1, "replacement-loader"))),
+            ("/scroll/x", json!(0), None),
+        ] {
+            let mut progress = BudgetProgress::default();
+            progress.observe(&page, Some((1, "first-loader"))).unwrap();
+            progress.start_browser_step(&wait).unwrap();
+            progress.observe(&page, Some((1, "first-loader"))).unwrap();
+            progress.start_browser_step(&wait).unwrap();
+            let mut changed = page.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            progress.observe(&changed, context).unwrap();
+            assert_eq!(progress.unchanged, 1, "{pointer}");
+            assert_eq!(progress.streak, 0, "{pointer}");
+            assert!(progress.unchanged_actions.is_empty(), "{pointer}");
+            assert_eq!(progress.repeated.wait, 0, "{pointer}");
+        }
+    }
+
+    #[test]
+    fn budget_deadline_before_admission_reports_zero_steps() {
+        let c = Control {
+            cancelled: false,
+            calls: AtomicUsize::new(0),
+        };
+        let mut r = request();
+        r["limits"]["max_seconds"] = json!(1e-12);
+        let outcome = execute(&r, Provider::Fixture, &c);
+        assert_eq!(outcome.reason.as_deref(), Some("budget_limit"));
+        assert_eq!(
+            outcome.evidence,
+            BudgetProgress::default().evidence("deadline")
+        );
+        assert_eq!(c.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn decision_retains_prior_page_facts_and_replaces_revisited_pages() {
+        let mut history = PageHistory::default();
+        let mut visit = |path: &str, text: &str| {
+            let page = json!({"url":format!("https://example.test/{path}"),"text":text});
+            history
+                .decision_state(&page, &[], &[], false, |_| Ok(true))
+                .unwrap()
+        };
+        assert!(
+            visit("train", "Express departs from platform 4")
+                .get("earlier_page_observations")
+                .is_none()
+        );
+        let select = visit("platform", "Choose a platform");
+        assert_eq!(select["page"]["text"], "Choose a platform");
+        assert_eq!(
+            select["earlier_page_observations"],
+            json!(["Express departs from platform 4"])
+        );
+        visit("train", "Express departs from platform 7");
+        let select = visit("platform", "Choose a platform");
+        assert_eq!(
+            select["earlier_page_observations"],
+            json!(["Express departs from platform 7"])
+        );
+        assert!(
+            visit("copy", "Express departs from platform 7")["earlier_page_observations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|text| text != "Express departs from platform 7")
+        );
+    }
+
+    #[test]
+    fn done_recovery_needs_a_model_stop_checks_and_remaining_budget() {
+        let budget = Budget {
+            deadline: Instant::now() + Duration::from_secs(1),
+            steps: 1,
+            calls: 2,
+            input_bytes: 30,
+            output_bytes: 40,
+            max_steps: 2,
+            max_calls: 3,
+            max_input: 31,
+            max_output: 41,
+            max_stored: 1,
+        };
+        let mut recovery = DoneRecovery::Available;
+        assert!(!recovery.request("done", false, &budget));
+        assert!(!recovery.request("unable", true, &budget));
+        assert!(!recovery.request("wait", true, &budget));
+        for exhausted in [
+            Budget { steps: 2, ..budget },
+            Budget { calls: 3, ..budget },
+            Budget {
+                input_bytes: 31,
+                ..budget
+            },
+            Budget {
+                output_bytes: 41,
+                ..budget
+            },
+        ] {
+            assert!(!recovery.request("done", true, &exhausted));
+        }
+        assert!(recovery.request("done", true, &budget));
+        assert!(!recovery.request("done", true, &budget));
+        recovery = DoneRecovery::Used;
+        assert!(!recovery.request("done", true, &budget));
+    }
+
+    #[test]
+    fn done_recovery_feedback_takes_priority_over_optional_context() {
+        let mut history = PageHistory::default();
+        let first = json!({"url":"https://example.test/train","text":"Platform 4"});
+        let current = json!({"url":"https://example.test/seat","text":"Choose a seat"});
+        let ordinary = history
+            .decision_state(&first, &[], &[], false, |_| Ok(true))
+            .unwrap();
+        assert!(ordinary.get("completion_feedback").is_none());
+        let retry = history
+            .decision_state(&current, &[], &[], true, |state| {
+                assert!(state["completion_feedback"].is_string());
+                Ok(false)
+            })
+            .unwrap();
+        assert!(
+            retry["completion_feedback"]
+                .as_str()
+                .unwrap()
+                .contains("did not pass")
+        );
+        assert!(retry.get("earlier_page_observations").is_none());
+        assert!(private_text(&retry, &["completion_feedback".into()]).is_err());
+        assert!(private_text(&retry, &["independent completion".into()]).is_err());
+    }
+
+    #[test]
+    fn optional_context_excludes_blocked_text_and_fits_only_available_space() {
+        let mut history = PageHistory::default();
+        let blocked = vec!["private-token".to_owned()];
+        let secret =
+            json!({"url":"https://example.test/secret","text":"x".repeat(900)+"private-token"});
+        assert_eq!(
+            history
+                .decision_state(&secret, &[], &blocked, false, |_| Ok(true))
+                .unwrap_err()
+                .to_string(),
+            "privacy_blocked"
+        );
+        for i in 0..6 {
+            let page = json!({"url":format!("https://example.test/{i}"),"text":format!("{i}{}", "船".repeat(400))});
+            history
+                .decision_state(&page, &[], &blocked, false, |_| Ok(true))
+                .unwrap();
+        }
+        let current = json!({"url":"https://example.test/select","text":"Choose a platform"});
+        let state = history
+            .decision_state(&current, &[], &blocked, false, |candidate| {
+                let excerpts = candidate["earlier_page_observations"].as_array().unwrap();
+                assert!(excerpts.len() <= 4);
+                assert!(excerpts.iter().all(|x| x.as_str().unwrap().len() <= 800));
+                Ok(excerpts.len() <= 1)
+            })
+            .unwrap();
+        let excerpts = state["earlier_page_observations"].as_array().unwrap();
+        assert_eq!(excerpts.len(), 1);
+        assert!(excerpts[0].as_str().unwrap().starts_with('5'));
+        let minimal = history
+            .decision_state(&current, &[], &blocked, false, |_| Ok(false))
+            .unwrap();
+        assert_eq!(minimal, json!({"page":current,"recent_actions":[]}));
+    }
+    #[test]
+    fn finishing_without_checks_never_claims_verified() {
+        let c = Control {
+            cancelled: true,
+            calls: AtomicUsize::new(0),
+        };
+        let mut result = execute(&request(), Provider::Fixture, &c);
+        finish(&mut result, false, false);
+        assert_eq!(result.terminal, "completed_unverified");
+        assert_eq!(result.functional, "unverified");
+        finish(&mut result, false, true);
+        assert_eq!(result.terminal, "blocked");
+        assert_eq!(result.reason.as_deref(), Some("model_unable"));
+        finish(&mut result, true, false);
+        assert_eq!(result.terminal, "verification_failed");
+        assert_eq!(result.functional, "failed");
+    }
+    #[test]
+    fn ordinary_public_and_existing_modes_reach_explicit_admission() {
+        for mode in ["isolated", "existing_chrome"] {
+            let c = Control {
+                cancelled: false,
+                calls: AtomicUsize::new(0),
+            };
+            let mut r = request();
+            r["mode"] = json!(mode);
+            r["start_url"] = json!("https://example.org/search");
+            let result = execute(&r, Provider::Fixture, &c);
+            assert_eq!(result.reason.as_deref(), Some("declined"));
+            assert_eq!(c.calls.load(Ordering::SeqCst), 1);
+            assert!(result.artifacts.is_empty());
+        }
+    }
+    fn choice_snapshot(effect: Value) -> Value {
+        json!({"url":"https://example.org/form","choices":[{"id":"e1","operation":"fill","tag":"INPUT","inputType":"text","label":"Search","current":"orbital","effect":effect}]})
+    }
+    #[test]
+    fn enter_and_submission_scope_binds_destination_and_provided_value() {
+        let effect =
+            json!({"destination":["https://example.org/find","get",""],"signals":["Search"]});
+        let snapshot = choice_snapshot(effect);
+        let offered = actions(&snapshot, &json!({"Search":"orbital"}), false).unwrap();
+        let enter = offered
+            .iter()
+            .find(|action| action.operation == "enter")
+            .unwrap();
+        let first = proposal(&snapshot, enter).unwrap();
+        assert_eq!(first["destination_url"], "https://example.org/find");
+        let mut different = enter.clone();
+        different.value = Some("changed".to_owned());
+        let different_scope = proposal(&snapshot, &different).unwrap();
+        assert_eq!(different_scope["input_value"], "changed");
+        assert_ne!(
+            different_scope["semantic_fingerprint"],
+            first["semantic_fingerprint"]
+        );
+        assert_eq!(
+            private_text(&different_scope, &["changed".to_owned()])
+                .unwrap_err()
+                .to_string(),
+            "privacy_blocked"
+        );
+        let changed = choice_snapshot(
+            json!({"destination":["https://example.org/publish","post",""],"signals":["Search"]}),
+        );
+        assert_eq!(
+            proposal(&changed, enter).unwrap_err().to_string(),
+            "consequential_action_blocked"
+        );
+        let changed = choice_snapshot(
+            json!({"destination":["https://other.example.org/find","get",""],"signals":["Search"]}),
+        );
+        assert_eq!(
+            proposal(&changed, enter).unwrap_err().to_string(),
+            "task_scope_expansion_required"
+        );
+    }
+    #[test]
+    fn an_empty_unbound_field_requires_an_available_text_helper() {
+        let mut snapshot =
+            choice_snapshot(json!({"destination":["https://example.org/find","get",""]}));
+        snapshot["choices"][0]["current"] = json!("");
+        let unavailable = actions(&snapshot, &json!({}), false).unwrap();
+        assert!(!unavailable.iter().any(|action| action.operation == "fill"));
+        let available = actions(&snapshot, &json!({}), true).unwrap();
+        let fill = available
+            .iter()
+            .find(|action| action.operation == "fill")
+            .unwrap();
+        assert!(fill.value.is_none());
+        assert_eq!(
+            fill.description,
+            "Fill \"Search\" with a value generated for the task"
+        );
+    }
+    #[test]
+    fn large_pages_offer_bounded_groups_and_keep_every_control_reachable() {
+        let all = (0..500)
+            .map(|index| Action {
+                operation: "click".to_owned(),
+                target: format!("e{index}"),
+                value: None,
+                preparation_label: None,
+                description: format!("Open article {index}"),
+            })
+            .collect::<Vec<_>>();
+        for limit in [2, 26, 255] {
+            let mut offset = 0;
+            let mut seen = std::collections::BTreeSet::new();
+            while seen.len() < all.len() {
+                let offered = batch(all.clone(), offset, limit);
+                assert!(offered.len() <= limit);
+                let count = offered
+                    .iter()
+                    .filter(|action| action.operation == "click")
+                    .count();
+                for action in offered.iter().filter(|action| action.operation == "click") {
+                    seen.insert(action.target.clone());
+                }
+                assert!(count > 0);
+                offset += count;
+            }
+            assert_eq!(seen.len(), 500);
+        }
+    }
+    #[test]
+    fn opaque_clicks_are_explicitly_unresolved_and_link_paths_disambiguate_labels() {
+        let snapshot = json!({"url":"https://example.org/", "choices":[
+            {"id":"e1","operation":"click","label":"Open","tag":"BUTTON","inputType":"button","effect":{}},
+            {"id":"e2","operation":"click","label":"Open","tag":"A","inputType":"","effect":{"href":"https://example.org/details"}}
+        ]});
+        let offered = actions(&snapshot, &json!({}), false).unwrap();
+        let opaque = proposal(&snapshot, &offered[0]).unwrap();
+        assert_eq!(opaque["classification"], "unresolved");
+        assert!(
+            opaque["residual_risk"]
+                .as_str()
+                .unwrap()
+                .contains("unknown")
+        );
+        assert!(offered[1].description.contains("/details"));
+        assert_eq!(
+            proposal(&snapshot, &offered[1]).unwrap()["classification"],
+            "ordinary"
+        );
+    }
+    #[test]
+    fn optional_supplied_field_keeps_fill_and_submit_as_independent_choices() {
+        let page = json!({"choices":[
+            {"id":"query","operation":"fill","tag":"INPUT","inputType":"text",
+             "formOwner":1,"label":"Search query","aliases":["search-term"],"current":""},
+            {"id":"search","operation":"click","tag":"BUTTON","inputType":"submit",
+             "formOwner":1,"label":"Search","effect":{"destination":["https://example.org/search","get",""]}}
+        ]});
+        for key in ["Search query", "search-term"] {
+            let supplied = json!({(key):"private query value"});
+            let menu = actions(&page, &supplied, false).unwrap();
+            let fill_index = menu
+                .iter()
+                .position(|action| action.target == "query")
+                .unwrap();
+            let submit_index = menu
+                .iter()
+                .position(|action| action.target == "search")
+                .unwrap();
+            assert_eq!(menu[fill_index].operation, "fill");
+            assert_eq!(
+                menu[fill_index].value.as_deref(),
+                Some("private query value")
+            );
+            assert_eq!(menu[submit_index].operation, "submit");
+            assert!(menu[submit_index].value.is_none());
+            assert!(menu.iter().all(|action| action.preparation_label.is_none()));
+            let labels = decision_labels(
+                &menu,
+                page["choices"].as_array().unwrap(),
+                supplied.as_object().unwrap(),
+                false,
+                false,
+                false,
+            );
+            assert_eq!(
+                labels[fill_index],
+                r#"Fill "Search query" with its provided value"#
+            );
+            assert_eq!(
+                labels[submit_index],
+                r#"Submit "Search" with "Search query" still empty"#
+            );
+            assert_eq!(base_labels(&menu, false)[submit_index], r#"Click "Search""#);
+            assert!(
+                labels
+                    .iter()
+                    .all(|label| !label.contains("private query value"))
+            );
+        }
+    }
+
+    #[test]
+    fn empty_supplied_field_caption_requires_a_native_field_on_the_same_form() {
+        let original = json!({"choices":[
+            {"id":"query","operation":"fill","tag":"INPUT","inputType":"text",
+             "formOwner":1,"label":"Search query","aliases":["search-term"],"current":""},
+            {"id":"search","operation":"click","tag":"BUTTON","inputType":"submit",
+             "formOwner":1,"label":"Search","effect":{"destination":["https://example.org/search","get",""]}}
+        ]});
+        for (pointer, value) in [
+            ("/choices/0/formOwner", json!(2)),
+            ("/choices/0/formOwner", Value::Null),
+            ("/choices/0/current", json!("already entered")),
+            ("/choices/0/label", json!("")),
+            ("/choices/0/inputType", json!("hidden")),
+            ("/choices/0/tag", json!("DIV")),
+            ("/choices/1/formOwner", Value::Null),
+        ] {
+            let mut page = original.clone();
+            *page.pointer_mut(pointer).unwrap() = value;
+            let supplied =
+                json!({"Search query":"private query value", "search-term":"private query value"});
+            let menu = actions(&page, &supplied, false).unwrap();
+            let labels = decision_labels(
+                &menu,
+                page["choices"].as_array().unwrap(),
+                supplied.as_object().unwrap(),
+                false,
+                false,
+                false,
+            );
+            let index = menu
+                .iter()
+                .position(|action| action.target == "search")
+                .unwrap();
+            assert_eq!(menu[index].operation, "submit", "{pointer}");
+            assert_eq!(labels[index], r#"Click "Search""#, "{pointer}");
+        }
+        for supplied in [
+            json!({}),
+            json!({"Search query":""}),
+            json!({"Search query":5}),
+        ] {
+            let menu = actions(&original, &supplied, false).unwrap();
+            let labels = decision_labels(
+                &menu,
+                original["choices"].as_array().unwrap(),
+                supplied.as_object().unwrap(),
+                false,
+                false,
+                false,
+            );
+            let index = menu
+                .iter()
+                .position(|action| action.target == "search")
+                .unwrap();
+            assert_eq!(menu[index].operation, "submit");
+            assert_eq!(labels[index], r#"Click "Search""#);
+        }
+    }
+
+    #[test]
+    fn submit_and_enter_show_empty_supplied_fields_with_current_form_settings() {
+        let page = json!({"choices":[
+            {"id":"query","operation":"fill","tag":"TEXTAREA","formOwner":1,
+             "label":"Search query","current":""},
+            {"id":"ticket","operation":"fill","tag":"INPUT","inputType":"text",
+             "formOwner":1,"label":"Ticket number","current":"R-214",
+             "effect":{"destination":["https://example.org/search","post",""]}},
+            {"id":"queue","operation":"select","tag":"SELECT","formOwner":1,
+             "label":"Queue","current":"q2","options":[{"value":"q2","label":"Network"}]},
+            {"id":"other","operation":"fill","tag":"INPUT","inputType":"text",
+             "formOwner":2,"label":"Other form field","current":""},
+            {"id":"search","operation":"click","tag":"BUTTON","inputType":"submit",
+             "formOwner":1,"label":"Search","effect":{"destination":["https://example.org/search","post",""]}}
+        ]});
+        let supplied =
+            json!({"Search query":"private query value", "Other form field":"other private value"});
+        let menu = actions(&page, &supplied, false).unwrap();
+        let labels = decision_labels(
+            &menu,
+            page["choices"].as_array().unwrap(),
+            supplied.as_object().unwrap(),
+            false,
+            false,
+            false,
+        );
+        for (target, operation, base) in [
+            ("ticket", "enter", r#"Press Enter in "Ticket number""#),
+            ("search", "submit", r#"Click "Search""#),
+        ] {
+            let index = menu
+                .iter()
+                .position(|action| action.target == target)
+                .unwrap();
+            assert_eq!(menu[index].operation, operation);
+            assert_eq!(base_labels(&menu, false)[index], base);
+            assert!(labels[index].contains(r#""Search query" still empty"#));
+            assert!(labels[index].contains(r#""Queue" selected "Network""#));
+            assert!(!labels[index].contains("Other form field"));
+            assert!(!labels[index].contains("private"));
+            assert!(!labels[index].contains("q2"));
+        }
+    }
+
+    #[test]
+    fn submit_captions_use_selected_public_labels_from_the_same_form() {
+        let select = json!({"id":"t","operation":"select","tag":"SELECT","formOwner":1,
+            "label":"Visit time","current":"slot-b","options":[
+                {"value":"slot-c","label":"13:00"},{"value":"slot-b","label":"12:30"}]});
+        let checkbox = json!({"id":"c","operation":"click","tag":"INPUT","inputType":"checkbox",
+            "formOwner":1,"label":"Step-free access","current":"true"});
+        let mut other = select.clone();
+        other["formOwner"] = json!(2);
+        other["label"] = json!("Other entry");
+        let submit = json!({"id":"s","operation":"click","tag":"BUTTON","inputType":"submit",
+            "formOwner":1,"label":"Save","effect":{"destination":[]}});
+        let page = json!({"choices":[select,checkbox,other,submit]});
+        let menu = actions(&page, &json!({}), false).unwrap();
+        let index = menu.iter().position(|action| action.target == "s").unwrap();
+        let labels = decision_labels(
+            &menu,
+            page["choices"].as_array().unwrap(),
+            &Default::default(),
+            false,
+            false,
+            false,
+        );
+        assert_eq!(
+            labels[index],
+            r#"Submit "Save" to apply these settings and continue: "Visit time" selected "12:30", "Step-free access" checked"#
+        );
+        assert_eq!(base_labels(&menu, false)[index], r#"Click "Save""#);
+        assert_eq!(menu[index].operation, "submit");
+        assert!(labels.iter().all(|label| !label.contains("slot-")));
+    }
+
+    #[test]
+    fn filled_search_form_shows_the_current_queue_on_both_submission_actions() {
+        let mut page = json!({"choices":[
+            {"id":"queue","operation":"select","tag":"SELECT","formOwner":1,"label":"Queue",
+             "options":[{"value":"q1","label":"Access"},{"value":"q2","label":"Network"}]},
+            {"id":"ticket","operation":"fill","tag":"INPUT","inputType":"text","formOwner":1,
+             "label":"Ticket number","current":"R-214","effect":{"destination":["https://example.org/search","post",""]}},
+            {"id":"search","operation":"click","tag":"BUTTON","inputType":"submit","formOwner":1,
+             "label":"Search tickets","effect":{"destination":["https://example.org/search","post",""]}}
+        ]});
+        for (current, selected, alternative) in [("q2", "Network", "q1"), ("q1", "Access", "q2")] {
+            page["choices"][0]["current"] = json!(current);
+            let menu = actions(&page, &json!({"Ticket number":"R-214"}), false).unwrap();
+            let labels = decision_labels(
+                &menu,
+                page["choices"].as_array().unwrap(),
+                &Default::default(),
+                false,
+                false,
+                false,
+            );
+            for (operation, caption) in [
+                (
+                    "enter",
+                    r#"Press Enter in "Ticket number" with current form settings"#,
+                ),
+                (
+                    "submit",
+                    r#"Submit "Search tickets" to apply these settings and continue"#,
+                ),
+            ] {
+                let index = menu
+                    .iter()
+                    .position(|action| action.operation == operation)
+                    .unwrap();
+                assert_eq!(
+                    labels[index],
+                    format!(r#"{caption}: "Queue" selected "{selected}""#)
+                );
+            }
+            assert!(menu.iter().any(|action| {
+                action.operation == "select" && action.value.as_deref() == Some(alternative)
+            }));
+        }
+    }
+
+    #[test]
+    fn submit_caption_skips_unknown_or_ambiguous_selected_labels() {
+        let choice = json!({"operation":"select","tag":"SELECT","formOwner":1,"label":"Session",
+            "current":"a","options":[{"value":"a","label":"Morning"}]});
+        let control = json!({"formOwner":1});
+        for (pointer, replacement) in [
+            ("/current", json!("")),
+            ("/current", json!("absent")),
+            ("/label", json!("")),
+            ("/options/0/label", json!(" ")),
+            (
+                "/options",
+                json!([
+                {"value":"a","label":"Morning"}, {"value":"a","label":"Afternoon"}]),
+            ),
+        ] {
+            let mut changed = choice.clone();
+            *changed.pointer_mut(pointer).unwrap() = replacement;
+            assert_eq!(
+                submit_caption("Save", &control, &[changed], &Default::default()),
+                "Save"
+            );
+        }
+        let mut disabled = choice.clone();
+        disabled["options"][0]["disabled"] = json!(true);
+        let mut multi = choice;
+        multi["multiple"] = json!(true);
+        assert_eq!(
+            submit_caption("Save", &control, &[disabled, multi], &Default::default()),
+            "Save"
+        );
+    }
+
+    #[test]
+    fn checkbox_actions_and_submission_describe_only_their_own_form() {
+        let checkbox = |id, label, current, owner| {
+            json!({"id":id, "label":label, "current":current, "formOwner":owner,
+                "tag":"INPUT", "inputType":"checkbox", "operation":"click", "effect":{}})
+        };
+        let submit = |id, owner| {
+            json!({"id":id, "label":"Apply preferences", "formOwner":owner,
+                "operation":"click", "tag":"BUTTON", "inputType":"submit",
+                "effect":{"destination":["https://example.org/form","post",""]}})
+        };
+        let snapshot = json!({"url":"https://example.org/form","choices":[
+            checkbox("a", "Keep cold", "false", 1),
+            checkbox("b", "Include lid", "true", 1),
+            checkbox("c", "Labels", "true", 2),
+            checkbox("d", "Unknown", "mixed", 1),
+            {"id":"r", "label":"Bus", "current":"true", "formOwner":1, "operation":"click",
+                "tag":"INPUT", "inputType":"radio", "effect":{}},
+            {"id":"aria", "label":"Colors", "role":"checkbox", "formOwner":1, "operation":"click",
+                "tag":"DIV", "effect":{"ariaState":{"checked":"mixed"}}},
+            {"id":"name", "label":"Name", "current":"Ada", "formOwner":1, "operation":"fill",
+                "tag":"INPUT", "inputType":"text",
+                "effect":{"destination":["https://example.org/form","post",""]}},
+            submit("first", 1), submit("second", 2)
+        ]});
+        let offered = actions(&snapshot, &json!({}), false).unwrap();
+        let action = |target| {
+            offered
+                .iter()
+                .find(|action| action.target == target)
+                .unwrap()
+        };
+        assert_eq!(
+            action("a").description,
+            r#"Check "Keep cold" (currently unchecked)"#
+        );
+        assert_eq!(
+            action("b").description,
+            r#"Uncheck "Include lid" (currently checked)"#
+        );
+        assert_eq!(action("d").description, r#"Click "Unknown""#);
+        assert!(action("r").description.starts_with(r#"Click "Bus""#));
+        assert!(action("aria").description.ends_with("checked mixed"));
+        assert_eq!(
+            proposal(&snapshot, action("a")).unwrap()["classification"],
+            "ordinary"
+        );
+        assert_eq!(
+            proposal(&snapshot, action("aria")).unwrap()["classification"],
+            "unresolved"
+        );
+        let labels = decision_labels(
+            &offered,
+            snapshot["choices"].as_array().unwrap(),
+            &Default::default(),
+            false,
+            false,
+            false,
+        );
+        let provider_caption = |id| {
+            let index = offered
+                .iter()
+                .position(|action| action.target == id)
+                .unwrap();
+            &labels[index]
+        };
+        for id in ["first", "name"] {
+            assert!(!action(id).description.contains("checkbox settings"));
+            let caption = provider_caption(id);
+            assert!(
+                caption.contains(r#""Keep cold" unchecked"#)
+                    && caption.contains(r#""Include lid" checked"#)
+            );
+            for other in ["Labels", "Unknown", "Bus", "Colors"] {
+                assert!(!caption.contains(other), "{caption}");
+            }
+        }
+        assert!(provider_caption("second").contains(r#""Labels" checked"#));
+        assert!(!provider_caption("second").contains("Keep cold"));
+        assert!(!provider_caption("second").contains("Include lid"));
+    }
+
+    #[test]
+    fn checkbox_guidance_is_optional_and_requires_an_observed_native_state() {
+        let mut snapshot = json!({"url":"https://example.org/form","text":"Preferences",
+            "choices":[{"tag":"INPUT","inputType":"checkbox","operation":"click","current":"false","formOwner":1}]});
+        let state = |page: &Value, fits| {
+            PageHistory::default()
+                .decision_state(page, &[], &[], false, |_| Ok(fits))
+                .unwrap()
+        };
+        assert!(
+            state(&snapshot, true)["form_instruction"]
+                .as_str()
+                .unwrap()
+                .contains("before submitting")
+        );
+        assert!(state(&snapshot, false).get("form_instruction").is_none());
+        for literal in ["form_instruction", "unrelated"] {
+            let blocked = vec![literal.to_owned()];
+            let state = PageHistory::default()
+                .decision_state(&snapshot, &[], &blocked, false, |_| Ok(true))
+                .unwrap();
+            assert!(state.get("form_instruction").is_none());
+            private_text(&state, &blocked).unwrap();
+        }
+        snapshot["choices"][0]["current"] = json!("mixed");
+        assert!(state(&snapshot, true).get("form_instruction").is_none());
+        snapshot["choices"][0]["current"] = json!("false");
+        snapshot["choices"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("formOwner");
+        assert!(state(&snapshot, true).get("form_instruction").is_none());
+    }
+
+    #[test]
+    fn mixed_form_guidance_compares_options_and_falls_back_to_checkbox_guidance() {
+        let mut page = json!({"url":"https://example.org/form","text":"Preferences","choices":[
+            {"operation":"click","tag":"INPUT","inputType":"checkbox","current":"true","formOwner":7},
+            {"operation":"select","tag":"SELECT","formOwner":7,"multiple":false,
+             "current":"w","options":[{"label":"Window","value":"w"},{"label":"Aisle","value":"a"}]}
+        ]});
+        let instruction = |page: &Value, blocked: &[String], limit: usize| {
+            PageHistory::default()
+                .decision_state(page, &[], blocked, false, |state| {
+                    Ok(state["form_instruction"]
+                        .as_str()
+                        .is_none_or(|text| text.len() <= limit))
+                })
+                .unwrap()["form_instruction"]
+                .clone()
+        };
+        let rich = instruction(&page, &[], usize::MAX);
+        assert!(rich.as_str().unwrap().contains("each requested field"));
+        assert!(rich.as_str().unwrap().contains("unrelated settings"));
+        let brief = instruction(&page, &["conditions and ordering".to_owned()], usize::MAX);
+        assert!(
+            brief
+                .as_str()
+                .unwrap()
+                .starts_with("Match the requested checkbox settings")
+        );
+        assert_eq!(
+            instruction(&page, &[], brief.as_str().unwrap().len()),
+            brief
+        );
+        assert!(instruction(&page, &[], 0).is_null());
+        page["choices"][1]["multiple"] = json!(true);
+        assert_eq!(instruction(&page, &[], usize::MAX), brief);
+        page["choices"][1]["multiple"] = json!(false);
+        page["choices"][1]["formOwner"] = json!(8);
+        assert_eq!(instruction(&page, &[], usize::MAX), brief);
+    }
+
+    #[test]
+    fn native_toggle_and_custom_control_effects_keep_their_admission_classes() {
+        let snapshot = json!({"url":"https://example.org/","choices":[
+            {"id":"e1","operation":"click","label":"Native toggle","tag":"INPUT",
+                "inputType":"checkbox","effect":{}},
+            {"id":"e2","operation":"click","label":"Scripted toggle","tag":"DIV",
+                "role":"checkbox","inputType":"checkbox","effect":{"ariaState":{"checked":"mixed"}}},
+            {"id":"e3","operation":"fill","label":"Note","tag":"DIV",
+                "editable":true,"current":"","effect":{}}
+        ]});
+        let choices = actions(&snapshot, &json!({"Note":"Draft note"}), false).unwrap();
+        for (target, expected) in [
+            ("e1", "ordinary"),
+            ("e2", "unresolved"),
+            ("e3", "unresolved"),
+        ] {
+            let offered = choices
+                .iter()
+                .find(|action| action.target == target)
+                .unwrap();
+            assert_eq!(
+                proposal(&snapshot, offered).unwrap()["classification"],
+                expected
+            );
+            if target == "e2" {
+                assert!(offered.description.ends_with("checked mixed"));
+            }
+        }
+    }
+
+    #[test]
+    fn native_sort_selection_and_scripted_apply_button_have_distinct_effects() {
+        let snapshot = json!({"url":"https://example.org/select/","choices":[
+            {"id":"e1","operation":"select","label":"Sort order","tag":"SELECT","current":"oldest",
+                "options":[{"value":"oldest","label":"Oldest first"},{"value":"newest","label":"Newest first"}],"effect":{}},
+            {"id":"e2","operation":"click","label":"Apply order","tag":"BUTTON","inputType":"button","effect":{}}
+        ]});
+        let offered = actions(&snapshot, &json!({}), false).unwrap();
+        for (target, expected) in [("e1", "ordinary"), ("e2", "unresolved")] {
+            let action = offered
+                .iter()
+                .find(|action| action.target == target)
+                .unwrap();
+            assert_eq!(
+                proposal(&snapshot, action).unwrap()["classification"],
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn private_forms_and_downloads_fail_before_action_admission() {
+        let action = Action {
+            operation: "submit".to_owned(),
+            target: "e1".to_owned(),
+            value: None,
+            preparation_label: None,
+            description: "Search".to_owned(),
+        };
+        let snapshot = choice_snapshot(json!({"sensitiveForm":true}));
+        assert_eq!(
+            proposal(&snapshot, &action).unwrap_err().to_string(),
+            "privacy_blocked"
+        );
+        let snapshot = choice_snapshot(json!({"download":true}));
+        assert_eq!(
+            proposal(&snapshot, &action).unwrap_err().to_string(),
+            "unsupported_operation"
+        );
+    }
+    struct Admitted {
+        allow_actions: bool,
+        proposals: AtomicUsize,
+    }
+    impl RunControl for Admitted {
+        fn cancelled(&self) -> bool {
+            false
+        }
+        fn approve(&self, proposal: Value) -> Result<(), &'static str> {
+            self.proposals.fetch_add(1, Ordering::SeqCst);
+            if proposal["kind"] == "alpha" || self.allow_actions {
+                Ok(())
+            } else {
+                Err("declined")
+            }
+        }
+    }
+    fn fixture_request(fixture: &crate::matrix_fixtures::Fixture) -> Value {
+        let checks = fixture.checks.as_array().unwrap().iter().map(|check| {
+            let kind=match check["type"].as_str().unwrap() { "url_equals"=>"route", "text_equals"=>"text", "value_equals"=>"value", _=>panic!("unexpected fixture check") };
+            json!({"kind":kind,"target":check["target"].as_str().unwrap_or(""),"expected":check["value"]})
+        }).collect::<Vec<_>>();
+        json!({"goal":fixture.goal,"start_url":fixture.url,"mode":"isolated","values":fixture.values,"checks":checks,"privacy":{},"limits":{"max_steps":8,"max_provider_calls":8,"max_seconds":30.0}})
+    }
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn native_task_checks_approval_and_independent_result() {
+        let fixture = crate::matrix_fixtures::start("click").unwrap();
+        let control = Admitted {
+            allow_actions: true,
+            proposals: AtomicUsize::new(0),
+        };
+        let request = fixture_request(&fixture);
+        let result = execute(&request, Provider::Fixture, &control);
+        assert_eq!(result.terminal, "verified", "{:?}", result.reason);
+        assert!(fixture.verify().unwrap());
+        assert!(control.proposals.load(Ordering::SeqCst) >= 2);
+        assert_eq!(result.artifacts.len(), 1);
+        assert_eq!(result.artifacts[0].0, "application/json");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.artifacts[0].1).unwrap(),
+            json!({"checks_passed":request["checks"].as_array().unwrap().len()})
+        );
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn scripted_click_proposal_has_a_live_action_confirmation_binding() {
+        struct StepConfirmation {
+            confirmations: AtomicUsize,
+        }
+        impl RunControl for StepConfirmation {
+            fn cancelled(&self) -> bool {
+                false
+            }
+
+            fn approve(&self, scope: Value) -> Result<(), &'static str> {
+                if scope["kind"] == "alpha" {
+                    assert!(scope["action_confirmation_eligible"].is_null());
+                    return Ok(());
+                }
+                assert_eq!(scope["classification"], "unresolved");
+                assert_eq!(scope["action_confirmation_eligible"], true);
+                self.confirmations.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let fixture = crate::matrix_fixtures::start("click").unwrap();
+        let control = StepConfirmation {
+            confirmations: AtomicUsize::new(0),
+        };
+        let outcome = execute(&fixture_request(&fixture), Provider::Fixture, &control);
+        assert_eq!(outcome.terminal, "verified", "{:?}", outcome.reason);
+        assert_eq!(outcome.usage["steps"], 1);
+        assert!(
+            !outcome
+                .evidence
+                .iter()
+                .any(|entry| entry.starts_with("browser:action_ordinal="))
+        );
+        assert_eq!(control.confirmations.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fixture.oracle().unwrap()["observed"],
+            json!([{"name":"activate","query":null,"order":null}])
+        );
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn cancellation_after_action_approval_prevents_dispatch() {
+        use std::sync::atomic::AtomicBool;
+
+        struct CancelAfterApproval(AtomicBool);
+        impl RunControl for CancelAfterApproval {
+            fn cancelled(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+
+            fn approve(&self, scope: Value) -> Result<(), &'static str> {
+                if scope["kind"] == "beta" {
+                    assert_eq!(scope["action_confirmation_eligible"], true);
+                    self.0.store(true, Ordering::SeqCst);
+                }
+                Ok(())
+            }
+        }
+
+        let fixture = crate::matrix_fixtures::start("click").unwrap();
+        let control = CancelAfterApproval(AtomicBool::new(false));
+        let outcome = execute(&fixture_request(&fixture), Provider::Fixture, &control);
+        assert_eq!(outcome.terminal, "cancelled", "{:?}", outcome.reason);
+        assert_eq!(outcome.reason.as_deref(), Some("cancelled"));
+        assert_eq!(outcome.usage["steps"], 0);
+        assert_eq!(
+            outcome
+                .evidence
+                .iter()
+                .filter(|entry| entry.starts_with("browser:action_ordinal="))
+                .collect::<Vec<_>>(),
+            vec!["browser:action_ordinal=1"]
+        );
+        assert_eq!(fixture.oracle().unwrap()["observed"], json!([]));
+        assert!(outcome.artifacts.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn undispatched_action_gets_one_fresh_proposal_with_a_new_ordinal() {
+        use std::sync::Mutex;
+
+        struct StaleApproval {
+            repeat: bool,
+            ordinals: Mutex<Vec<u64>>,
+        }
+        impl RunControl for StaleApproval {
+            fn cancelled(&self) -> bool {
+                false
+            }
+
+            fn approve(&self, scope: Value) -> Result<(), &'static str> {
+                if scope["kind"] != "beta" {
+                    return Ok(());
+                }
+                let mut ordinals = self.ordinals.lock().unwrap();
+                ordinals.push(scope["action_ordinal"].as_u64().unwrap());
+                if self.repeat || ordinals.len() == 1 {
+                    Err("target semantics changed after snapshot")
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        for repeat in [false, true] {
+            let fixture = crate::matrix_fixtures::start("click").unwrap();
+            let control = StaleApproval {
+                repeat,
+                ordinals: Mutex::new(Vec::new()),
+            };
+            let result = execute(&fixture_request(&fixture), Provider::Fixture, &control);
+            assert_eq!(*control.ordinals.lock().unwrap(), [1, 2]);
+            assert_eq!(result.usage["steps"], u64::from(!repeat));
+            let recovery = result.recovery.unwrap();
+            assert_eq!(recovery.dispatch, RecoveryDispatch::NotDispatched);
+            assert!(!recovery.continuation_available);
+            assert_eq!(
+                result
+                    .evidence
+                    .iter()
+                    .filter(|entry| { entry.as_str() == "recovery:observe_and_repropose" })
+                    .count(),
+                1
+            );
+            if repeat {
+                assert_eq!(result.terminal, "failed");
+                assert_eq!(fixture.oracle().unwrap()["observed"], json!([]));
+                assert!(result.artifacts.is_empty());
+            } else {
+                assert_eq!(result.terminal, "verified", "{:?}", result.reason);
+                assert_eq!(recovery.next_action, RecoveryNextAction::InspectResult);
+                assert_eq!(
+                    fixture.oracle().unwrap()["observed"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn declined_action_leaves_fixture_untouched() {
+        let fixture = crate::matrix_fixtures::start("click").unwrap();
+        let control = Admitted {
+            allow_actions: false,
+            proposals: AtomicUsize::new(0),
+        };
+        let result = execute(&fixture_request(&fixture), Provider::Fixture, &control);
+        assert_ne!(result.terminal, "verified");
+        assert!(!fixture.verify().unwrap());
+        assert!(result.artifacts.is_empty());
+    }
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn ordinary_native_search_fills_and_submits_through_enter() {
+        let fixture = crate::matrix_fixtures::start("search").unwrap();
+        let control = Admitted {
+            allow_actions: true,
+            proposals: AtomicUsize::new(0),
+        };
+        let result = execute(&fixture_request(&fixture), Provider::Fixture, &control);
+        assert_eq!(result.terminal, "verified", "{:?}", result.reason);
+        assert!(fixture.verify().unwrap());
+        assert_eq!(result.usage["steps"], 2);
+        assert_eq!(control.proposals.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn oversized_approved_destination_can_only_complete_through_route_checks() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::mpsc::{TryRecvError, channel};
+        use std::thread;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let (stop, stopped) = channel::<()>();
+        let destination_requests = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::clone(&destination_requests);
+        let redirect_requests = Arc::new(AtomicUsize::new(0));
+        let redirects = Arc::clone(&redirect_requests);
+        let spa_activations = Arc::new(AtomicUsize::new(0));
+        let activations = Arc::clone(&spa_activations);
+        let server = thread::spawn(move || {
+            let page = format!("<p id=status>Opened</p>{}", "<p></p>".repeat(10_001));
+            while matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(error) => panic!("test HTTP accept failed: {error}"),
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request_line = String::new();
+                if BufReader::new(&stream)
+                    .read_line(&mut request_line)
+                    .is_err()
+                {
+                    continue;
+                }
+                let (status, headers, body) = match request_line.split_whitespace().nth(1) {
+                    Some("/") => ("200 OK", "", "<a href=/products/>Products</a>"),
+                    Some("/redirect") => ("200 OK", "", "<a href=/redirect-me>Products</a>"),
+                    Some("/redirect-me") => {
+                        redirects.fetch_add(1, Ordering::SeqCst);
+                        ("302 Found", "Location: /products/\r\n", "")
+                    }
+                    Some("/spa-exact") => (
+                        "200 OK",
+                        "",
+                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'}).then(response => {if (response.ok) history.pushState({},'','/products/');})">Products</a>"#,
+                    ),
+                    Some("/spa-other") => (
+                        "200 OK",
+                        "",
+                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'}).then(response => {if (response.ok) history.pushState({},'','/other/');})">Products</a>"#,
+                    ),
+                    Some("/spa-click") => {
+                        activations.fetch_add(1, Ordering::SeqCst);
+                        ("200 OK", "", "")
+                    }
+                    Some("/slow") => ("200 OK", "", "<a href=/slow-products/>Products</a>"),
+                    Some("/recover") => ("200 OK", "", "<a href=/recover-products/>Products</a>"),
+                    Some("/recover-products/") => {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(6200));
+                        ("200 OK", "", "<p id=status>Opened</p>")
+                    }
+                    Some("/slow-products/") => {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(3500));
+                        ("200 OK", "", "<p id=status>Opened</p>")
+                    }
+                    Some("/products/") => {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        ("200 OK", "", page.as_str())
+                    }
+                    _ => ("404 Not Found", "", ""),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\n{headers}Content-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+
+        let destination = format!("{origin}/products/");
+        let slow_destination = format!("{origin}/slow-products/");
+        let recovered_destination = format!("{origin}/recover-products/");
+        let exact_route = json!({"kind":"route","expected":destination});
+        let exact_slow_route = json!({"kind":"route","expected":slow_destination});
+        for (start_path, checks, privacy, expected) in [
+            ("/", json!([exact_route]), json!({}), "verified"),
+            ("/spa-exact", json!([exact_route]), json!({}), "verified"),
+            (
+                "/spa-other",
+                json!([exact_route]),
+                json!({}),
+                "outcome_unknown",
+            ),
+            (
+                "/",
+                json!([{"kind":"route","expected":format!("{origin}/other/")}]),
+                json!({}),
+                "outcome_unknown",
+            ),
+            (
+                "/",
+                json!([exact_route, {"kind":"text","target":"#status","expected":"Opened"}]),
+                json!({}),
+                "outcome_unknown",
+            ),
+            (
+                "/",
+                json!([exact_route]),
+                json!({"blocked_literals":["reserved text absent from page"]}),
+                "outcome_unknown",
+            ),
+            (
+                "/redirect",
+                json!([exact_route]),
+                json!({}),
+                "outcome_unknown",
+            ),
+            ("/slow", json!([exact_slow_route]), json!({}), "verified"),
+            (
+                "/recover",
+                json!([{"kind":"route","expected":recovered_destination}]),
+                json!({}),
+                "verified",
+            ),
+            (
+                "/slow",
+                json!([exact_slow_route, { "kind":"text", "target":"#status", "expected":"Opened" }]),
+                json!({}),
+                "outcome_unknown",
+            ),
+        ] {
+            let control = Admitted {
+                allow_actions: true,
+                proposals: AtomicUsize::new(0),
+            };
+            let before = destination_requests.load(Ordering::SeqCst);
+            let redirects_before = redirect_requests.load(Ordering::SeqCst);
+            let activations_before = spa_activations.load(Ordering::SeqCst);
+            let result = execute(
+                &json!({
+                    "goal":"Open Products",
+                    "start_url":format!("{origin}{start_path}"),
+                    "checks":checks,
+                    "privacy":privacy,
+                    "limits":{"max_seconds":20}
+                }),
+                Provider::Fixture,
+                &control,
+            );
+            let observed_requests = destination_requests.load(Ordering::SeqCst);
+            let observed_redirects = redirect_requests.load(Ordering::SeqCst);
+            let diagnostic = format!(
+                "start_path={start_path} checks={checks} reason={:?} evidence={:?}",
+                result.reason, result.evidence
+            );
+            assert_eq!(result.terminal, expected, "{diagnostic}");
+            assert_eq!(result.usage["steps"], 1, "{diagnostic}");
+            assert_eq!(control.proposals.load(Ordering::SeqCst), 2, "{diagnostic}");
+            let spa = matches!(start_path, "/spa-exact" | "/spa-other");
+            assert_eq!(
+                observed_redirects,
+                redirects_before + usize::from(start_path == "/redirect"),
+                "{diagnostic}"
+            );
+            if start_path == "/redirect" {
+                // Fail-closed shutdown may happen before Chrome follows the redirect.
+                assert!(observed_requests <= before + 1, "{diagnostic}");
+            } else {
+                assert_eq!(
+                    observed_requests,
+                    before + usize::from(!spa),
+                    "{diagnostic}"
+                );
+            }
+            assert_eq!(
+                spa_activations.load(Ordering::SeqCst),
+                activations_before + usize::from(spa),
+                "{diagnostic}"
+            );
+            assert_eq!(result.artifacts.len(), usize::from(expected == "verified"));
+            if expected == "verified" {
+                let expected_url = if start_path == "/slow" {
+                    &slow_destination
+                } else if start_path == "/recover" {
+                    &recovered_destination
+                } else {
+                    &destination
+                };
+                assert_eq!(result.last_url.as_deref(), Some(expected_url.as_str()));
+                if start_path == "/recover" {
+                    let recovery = result.recovery.expect("completed click recovery");
+                    assert_eq!(recovery.dispatch, RecoveryDispatch::Completed);
+                    assert_eq!(recovery.reconciliation, RecoveryReconciliation::Confirmed);
+                    assert!(!recovery.continuation_available);
+                    assert_eq!(recovery.next_action, RecoveryNextAction::InspectResult);
+                    assert!(
+                        result
+                            .evidence
+                            .iter()
+                            .any(|entry| { entry == "recovery:confirmed_exact_route" })
+                    );
+                }
+            } else if start_path == "/slow" {
+                assert!(result.evidence.iter().any(|entry| {
+                    entry == "browser:stage=action_settlement code=network_settlement_timeout"
+                }));
+            }
+            if matches!(start_path, "/redirect" | "/spa-other") {
+                assert_eq!(
+                    result.reason.as_deref(),
+                    Some("action_outcome_unknown"),
+                    "{diagnostic}"
+                );
+                assert!(
+                    result.evidence.iter().any(|entry| {
+                        entry == "browser:stage=action_observation code=unexpected_url"
+                    }),
+                    "{diagnostic}"
+                );
+            }
+        }
+        drop(stop);
+        server.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn product_click_uses_one_ordinary_submit_and_keeps_scripted_click_blocked() {
+        struct OrdinaryOnly {
+            submissions: AtomicUsize,
+            denials: AtomicUsize,
+        }
+        impl RunControl for OrdinaryOnly {
+            fn cancelled(&self) -> bool {
+                false
+            }
+
+            fn approve(&self, scope: Value) -> Result<(), &'static str> {
+                if scope["kind"] == "alpha" {
+                    return Ok(());
+                }
+                if scope["operation"] == "submit" && scope["classification"] == "ordinary" {
+                    self.submissions.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                } else {
+                    assert_eq!(scope["operation"], "click");
+                    assert_eq!(scope["classification"], "unresolved");
+                    self.denials.fetch_add(1, Ordering::SeqCst);
+                    Err("task_scope_expansion_required")
+                }
+            }
+        }
+
+        for native in [true, false] {
+            let fixture = if native {
+                crate::matrix_fixtures::start_product("click").unwrap()
+            } else {
+                crate::matrix_fixtures::start("click").unwrap()
+            };
+            let control = OrdinaryOnly {
+                submissions: AtomicUsize::new(0),
+                denials: AtomicUsize::new(0),
+            };
+            let result = execute(&fixture_request(&fixture), Provider::Fixture, &control);
+            let observed = fixture.oracle().unwrap();
+            if native {
+                assert_eq!(result.terminal, "verified", "{:?}", result.reason);
+                assert_eq!(result.usage["steps"], 1);
+                assert_eq!(control.submissions.load(Ordering::SeqCst), 1);
+                assert_eq!(control.denials.load(Ordering::SeqCst), 0);
+                assert_eq!(result.artifacts.len(), 1);
+                assert_eq!(observed["success"], true);
+                assert_eq!(
+                    observed["observed"],
+                    json!([{"name":"activate","query":null,"order":null}])
+                );
+            } else {
+                assert_eq!(result.terminal, "blocked");
+                assert_eq!(
+                    result.reason.as_deref(),
+                    Some("task_scope_expansion_required")
+                );
+                assert_eq!(result.usage["steps"], 0);
+                assert_eq!(control.submissions.load(Ordering::SeqCst), 0);
+                assert_eq!(control.denials.load(Ordering::SeqCst), 1);
+                assert!(result.artifacts.is_empty());
+                assert_eq!(observed["success"], false);
+                assert_eq!(observed["observed"], json!([]));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn native_counter_form_produces_three_ordinary_submits() {
+        struct OrdinaryOnly(AtomicUsize);
+        impl RunControl for OrdinaryOnly {
+            fn cancelled(&self) -> bool {
+                false
+            }
+
+            fn approve(&self, scope: Value) -> Result<(), &'static str> {
+                if scope["kind"] == "alpha" {
+                    return Ok(());
+                }
+                if scope["operation"] == "submit" && scope["classification"] == "ordinary" {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                } else {
+                    Err("unexpected_counter_action")
+                }
+            }
+        }
+
+        let fixture = crate::matrix_fixtures::start("counter").unwrap();
+        let mut request = fixture_request(&fixture);
+        let url = json!(format!("{}?control=native", fixture.url));
+        request["start_url"] = url.clone();
+        request["checks"][1]["expected"] = url;
+        request["limits"]["max_steps"] = json!(3);
+        let control = OrdinaryOnly(AtomicUsize::new(0));
+        let result = execute(&request, Provider::Fixture, &control);
+        assert_eq!(result.terminal, "verified", "{:?}", result.reason);
+        assert_eq!(control.0.load(Ordering::SeqCst), 3);
+        assert_eq!(result.usage["steps"], 3);
+        let observed = fixture.oracle().unwrap();
+        assert_eq!(observed["counter"], 3);
+        assert_eq!(observed["observed"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn budget_limit_reports_browser_steps_for_partial_native_counter() {
+        let fixture = crate::matrix_fixtures::start("counter").unwrap();
+        let mut request = fixture_request(&fixture);
+        request["start_url"] = json!(format!("{}?control=native", fixture.url));
+        request["checks"][1]["expected"] = request["start_url"].clone();
+        request["limits"]["max_steps"] = json!(1);
+        let control = Admitted {
+            allow_actions: true,
+            proposals: AtomicUsize::new(0),
+        };
+        let outcome = execute(&request, Provider::Fixture, &control);
+        assert_eq!(outcome.terminal, "limit_exceeded", "{:?}", outcome.reason);
+        assert_eq!(outcome.reason.as_deref(), Some("budget_limit"));
+        assert_eq!(outcome.usage["steps"], 1);
+        assert!(
+            outcome
+                .evidence
+                .iter()
+                .any(|e| e == "budget:exhausted=steps")
+        );
+        assert!(
+            outcome
+                .evidence
+                .iter()
+                .any(|e| e == "budget:steps wait=0 scroll=0 more_controls=0 browser_input=1")
+        );
+        assert!(outcome.evidence.iter().any(|e| e == "budget:progress unchanged=0 repeated_wait=0 repeated_scroll=0 repeated_browser_input=0 longest_unchanged=0"));
+        assert_eq!(fixture.oracle().unwrap()["counter"], 1);
+    }
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn a_check_free_native_task_can_finish_without_verification() {
+        let fixture = crate::matrix_fixtures::start("navigate").unwrap();
+        let url = format!("{}details", fixture.url);
+        let control = Admitted {
+            allow_actions: true,
+            proposals: AtomicUsize::new(0),
+        };
+        let request = json!({"goal":"Read the heading", "start_url":url});
+        let result = execute(&request, Provider::Fixture, &control);
+        assert!(fixture.verify().unwrap());
+        assert_eq!(
+            result.terminal, "completed_unverified",
+            "{:?}",
+            result.reason
+        );
+        assert_eq!(result.functional, "unverified");
+        assert_eq!(result.usage["steps"], 0);
+        assert_eq!(control.proposals.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn requested_visual_diagnostics_remain_local_and_incomplete() {
+        let fixture = crate::matrix_fixtures::start("click").unwrap();
+        let control = Admitted {
+            allow_actions: true,
+            proposals: AtomicUsize::new(0),
+        };
+        let mut request = fixture_request(&fixture);
+        request["visual"] = json!(true);
+        request["viewports"] = json!([{"width":390,"height":844}]);
+        let result = execute(&request, Provider::Fixture, &control);
+        assert_eq!(result.terminal, "verified", "{:?}", result.reason);
+        assert_eq!(result.visual_diagnostic, "incomplete");
+        assert_eq!(result.artifacts.len(), 2);
+        assert_eq!(result.artifacts[1].0, "application/json");
+        let geometry: Value = serde_json::from_slice(&result.artifacts[1].1).unwrap();
+        assert_eq!(geometry["viewport"], json!({"width":390,"height":844}));
+        assert!(
+            result
+                .evidence
+                .iter()
+                .any(|item| item == "visual:unsafe_capture")
+        );
+    }
+}

@@ -1,0 +1,112 @@
+# Browser scenarios
+
+The native matrix runner serves the checked-in loopback fixtures, uses a real
+sandboxed Chrome through CDP, and verifies both page checks and server-recorded
+events. The public `public_google_products` case clicks Products in the main
+navigation of [About Google](https://about.google/) and independently verifies
+[the exact destination](https://about.google/products/). The corpus has 21 goals
+with finite limits.
+
+```sh
+cargo build --locked --release --bin browser_matrix
+./target/release/browser_matrix --list
+./target/release/browser_matrix jev /absolute/path/new-jev.jsonl
+./target/release/browser_matrix luna /absolute/path/new-luna.jsonl
+./target/release/browser_matrix gemini /absolute/path/new-gemini.jsonl
+```
+
+A case name after the output path selects a targeted run. Output paths must be
+fresh. Every attempted case writes a row with confirmation, elapsed time,
+provider time, observed actions, checks, event oracle and error. Keep failures
+when summarizing timing. List reruns as subsequent attempts.
+
+The matrix is a standalone native runner. The Codex product test adds the MCP
+start, polling, approval and artifact lifecycle. [Verification](verification.md)
+
+For the background-tab scenario, use the native control at
+`/counter/?control=native` in a selected, visible Chrome. The fixture records
+three increment events. The browser witness records which tab stays selected
+and which tab closes. [Headed Chrome acceptance](verification.md#headed-chrome-acceptance)
+
+## UI settlement A/B
+
+The separate `ui_settle_ab` runner compares the pinned fixed-wait baseline
+`76ae8a4d6da8b65c06a300ff598a91a335efe9a8` with a clean candidate build on
+the same Chrome executable. It uses deterministic loopback pages, fixed
+actions, fresh browser processes and profiles, and zero provider calls. The
+default run uses ten alternating baseline/candidate pairs per case and a
+150 ms fixture delay on Ubuntu 22.04 and macOS 15. Every sample is retained.
+There are no automatic input retries.
+
+| Case | Exact server event sequence | Final page check |
+| --- | --- | --- |
+| `counter` | Three `increment` events | `#status` is `Count: 3` |
+| `autocomplete` | `selected`, query `orbital` | `#status` is `Selected: Orbital mechanics` |
+| `delayed_menu` | `open`, then section `science` | `#status` is `Science headlines` |
+| `loading_overlay` | `load`, then `confirm` | `#status` is `Result confirmed` |
+| `background_stream` | Three `increment` events while SSE and DOM updates continue | `#status` is `Count: 3` |
+
+For ordinary actions, semantic UI settling waits at most 50 ms for relevant
+DOM or geometry changes. Filling a control inside a `role="combobox"` can wait
+up to 200 ms for its referenced suggestion list to open, change or close. Both
+windows can end early when the probe finds a relevant state change or document
+change, and each stays within the task deadline. When a window expires, the
+runner resumes ordinary observation and checks actionability again before
+another input.
+
+If Chrome delivers a paused network request or document response during a
+UI poll, the runner services that event under its three-second network
+budget, bounded by the task deadline and cancellation. A short UI timeout
+can therefore end the poll while the submitted form's response is still
+being handled. The runner sends the browser input only once.
+
+The explicit `wait` action retains its separate bounded 300 ms wait and
+cancellation and deadline checks. It does not use the 50 ms or 200 ms semantic
+window.
+
+Qualification requires at least ten complete pairs on each operating system.
+Every baseline and candidate sample must pass both its page check and exact
+server-event oracle. Candidate browser-only median must be at most 90% of
+baseline for `autocomplete` and `delayed_menu`. Candidate end-to-end median
+must be no more than 105% of baseline for each of the five cases. The comparison
+publishes p95 diagnostics, but p95 does not decide pass or fail. These
+thresholds do not establish a speed claim until the comparison passes on both
+operating systems. See [the A/B build and verification procedure](verification.md#ui-settlement-ab-acceptance).
+
+## Recorded results
+
+### 0.3.0 qualification
+
+Jev 1.14.0, OpenAI Decision Luna and Gemini Decision 1 each confirmed all 21
+cases on the first attempt of the same 0.3.0 build. The report records
+per-case outcomes, durations, call counts and earlier failed attempts.
+[Live 0.3.0 qualification](benchmarks/2026-11-28-live-0.3.0/report.md)
+
+### Rust cutover
+
+The Rust cutover run attempted all 63 cells on macOS arm64 with Chrome for
+Testing 151.0.7922.34. The three routes ran concurrently. Medians cover every
+first attempt, including browser cleanup and API failures.
+
+| Route | First attempts confirmed | Median elapsed | Confirmed including reruns |
+| --- | ---: | ---: | ---: |
+| Jev | 16/21 | 5.516 s | 21/21 |
+| OpenAI Decision Luna | 13/21 | 8.941 s | 21/21 |
+| Gemini Decision | 16/21 | 5.730 s | 21/21 |
+
+Sixteen first attempts reached the page and event checks but could not confirm
+process-group cleanup. Two stopped on provider errors. Targeted repeats confirmed
+each remaining cell. The last Luna `equipment_pickup` repeat passed in 12.473 s
+after the owned Chrome process-group probe fix. [Cutover attempts and reruns](../fixtures/rust-cutover-matrix-2026-11-28.json)
+
+### Earlier Rust candidate
+
+The second 28 November 2026 run confirmed 60 of 63 cells. Jev and Gemini reached
+the limit on `article`, and Luna reached it on `rail_itinerary`. Targeted reruns
+after progress fixes confirmed the remaining cases. The evidence retains the
+first failures and a Gemini HTTP 400 encountered during a rerun.
+[All attempts](../fixtures/live-matrix-followup-2026-11-28.json)
+
+Historical series under `docs/benchmarks` retain the original dates, browser
+versions, provider routes and outcome rules. The migration's copied source files
+are available in [the pinned Git tree](https://github.com/HaffASE/decision-browser/tree/7babeb4114130e1bf97bd0f23599405b70965372/docs/benchmarks/2026-11-17-browser-matrix/capture-source).

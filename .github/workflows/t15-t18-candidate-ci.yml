@@ -1,0 +1,56 @@
+name: Decision Browser candidate 0f15098 native Linux
+
+"on":
+  push:
+    branches: [codex/t15-t18-linux-8ff5f14-20261207]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: candidate-0f15098-native-linux
+  cancel-in-progress: false
+
+jobs:
+  native-linux-amd64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/t15-t18-linux-8ff5f14-20261207' && github.event.before == 'f63dd4b34a1a14c35600c5bcf7295d0a0f7e0fa1' && github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the reviewed candidate transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Select Node.js for the native verification helper
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24'
+
+      - name: Verify native Ubuntu, exact source and frozen archives
+        run: |
+          set -euo pipefail
+          node ci/qualification-0f15098/native/native-preflight.mjs prepare "$GITHUB_WORKSPACE" "$RUNNER_TEMP/native-0f15098-evidence"
+
+      - name: Install the pinned Rust verification toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+
+      - name: Run native source, lifecycle and browser verification
+        run: bash ci/qualification-0f15098/native/native-tests.sh
+
+      - name: Finalize native evidence
+        if: always()
+        run: node ci/qualification-0f15098/native/native-preflight.mjs finalize "$GITHUB_WORKSPACE" "$RUNNER_TEMP/native-0f15098-evidence"
+
+      - name: Upload native qualification evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: native-0f15098-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-0f15098-evidence/
+          if-no-files-found: warn
+          retention-days: 14

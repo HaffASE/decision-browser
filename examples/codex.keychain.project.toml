@@ -1,0 +1,9 @@
+# Project-local registration on macOS. The native route reads its named
+# Keychain credential when needed, without saving a key in this file.
+[mcp_servers.decision_browser]
+command = "/absolute/path/to/decision-browser"
+args = ["serve", "--admission", "task_scope"]
+# Use standard_form to request a scope form before browser work.
+cwd = "/absolute/path/to/project"
+[mcp_servers.decision_browser.env]
+DECISION_BROWSER_PROVIDER = "openai"
