@@ -5,6 +5,7 @@ use super::{
 };
 use serde_json::{Value, json};
 use std::error::Error;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ const COMBOBOX_SETTLE: Duration = Duration::from_millis(200);
 const OWNED_PAGE_ENABLE_TIMEOUT: Duration = Duration::from_secs(10);
 const SOCKET_NOT_CONNECTED: &str = "net::ERR_SOCKET_NOT_CONNECTED";
 const ROUTE_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(1);
+static APPROVAL_TARGET_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserDiagnostic {
@@ -31,6 +33,12 @@ pub(crate) struct FormActionPrecondition {
     pub(crate) options: Value,
     pub(crate) expected_value: String,
     pub(crate) checkbox_target: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ActionPrecondition {
+    Form(FormActionPrecondition),
+    Controls(Vec<Value>),
 }
 
 #[derive(Debug)]
@@ -199,6 +207,7 @@ pub(crate) struct ActionApproval {
     target: String,
     value: Option<String>,
     choice: Value,
+    targets_token: Option<String>,
 }
 
 pub struct MatrixPage {
@@ -1345,11 +1354,23 @@ impl MatrixPage {
         self.world.zip(self.world_loader.as_deref())
     }
 
+    #[cfg(test)]
     pub(crate) fn capture_action_approval(
         &mut self,
         operation: &str,
         target: &str,
         value: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Option<ActionApproval>> {
+        self.capture_action_approval_with_precondition(operation, target, value, None, guard)
+    }
+
+    pub(crate) fn capture_action_approval_with_precondition(
+        &mut self,
+        operation: &str,
+        target: &str,
+        value: Option<&str>,
+        precondition: Option<&ActionPrecondition>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Option<ActionApproval>> {
         self.action_approval = None;
@@ -1372,6 +1393,24 @@ impl MatrixPage {
             return Err(failure("document changed before input"));
         }
         let backend_node = self.target_backend_node(target, guard)?;
+        // Keep the original target resolver through the approval refresh. Its
+        // descriptors retain each supporting control's document and lineage.
+        let targets_token = if matches!(precondition, Some(ActionPrecondition::Controls(_))) {
+            let token = APPROVAL_TARGET_TOKEN
+                .fetch_add(1, Ordering::Relaxed)
+                .to_string();
+            self.eval_until(
+                &format!(
+                    "(globalThis.__matrixApprovalTargets = {{token:{}, target:globalThis.__matrixTarget}}, true)",
+                    serde_json::to_string(&token)?
+                ),
+                self.cdp.deadline,
+                guard,
+            )?;
+            Some(token)
+        } else {
+            None
+        };
         Ok(Some(ActionApproval {
             frame,
             loader,
@@ -1382,6 +1421,7 @@ impl MatrixPage {
             target: target.to_owned(),
             value: value.map(str::to_owned),
             choice,
+            targets_token,
         }))
     }
 
@@ -1652,7 +1692,88 @@ impl MatrixPage {
         ))
     }
 
-    fn check_form_precondition(&mut self, expression: Option<&str>) -> BrowserResult<()> {
+    fn controls_precondition_expression(
+        &mut self,
+        operation: &str,
+        target: &str,
+        value: Option<&str>,
+        controls: &[Value],
+        approval: Option<&ActionApproval>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<String> {
+        let mut ids = std::collections::HashSet::new();
+        if operation != "click"
+            || value.is_some()
+            || controls.is_empty()
+            || controls.len() > 4096
+            || controls.iter().any(|choice| {
+                choice["id"].as_str().is_none_or(|id| {
+                    !ids.insert(id)
+                        || !self
+                            .observed_choices
+                            .iter()
+                            .any(|current| current == choice)
+                })
+            })
+            || !ids.contains(target)
+        {
+            return Err(failure("target semantics changed after snapshot"));
+        }
+        let (_, loader) = self.main_frame_identity(guard)?;
+        if self.world.is_none() || self.world_loader.as_deref() != Some(loader.as_str()) {
+            return Err(failure("document changed before input"));
+        }
+        let url = serde_json::to_string(&self.observed_url)?;
+        let controls = serde_json::to_string(controls)?;
+        let approved_targets = match approval {
+            Some(approval) => format!(
+                "globalThis.__matrixApprovalTargets?.token === {} ? globalThis.__matrixApprovalTargets.target : null",
+                serde_json::to_string(
+                    approval
+                        .targets_token
+                        .as_deref()
+                        .ok_or_else(|| failure("target semantics changed after snapshot"))?
+                )?
+            ),
+            None => "globalThis.__matrixTarget".to_owned(),
+        };
+        Ok(format!(
+            r#"(() => {{
+                if (location.href !== {url}) return false;
+                const originalTarget = {approved_targets};
+                if (typeof originalTarget !== 'function') return false;
+                const same = (expected, actual) => expected === actual || !!expected && !!actual
+                    && typeof expected === 'object' && typeof actual === 'object'
+                    && Array.isArray(expected) === Array.isArray(actual)
+                    && Object.keys(expected).length === Object.keys(actual).length
+                    && Object.keys(expected).every(key => Object.hasOwn(actual, key) && same(expected[key], actual[key]));
+                return {controls}.every(choice => {{
+                    const element = globalThis.__matrixTarget(choice.id);
+                    if (!element || originalTarget(choice.id) !== element) return false;
+                    const geometry = globalThis.__matrixControlGeometry(element);
+                    if (!geometry || choice.label !== geometry.label || choice.tag !== geometry.tag
+                        || choice.inputType !== geometry.type || choice.role !== geometry.role
+                        || choice.editable !== geometry.editable
+                        || !same(choice.effect, geometry.effect)
+                        || Object.hasOwn(choice, 'current') && choice.current !== geometry.current) return false;
+                    const nativeEditable = ((element.tagName === 'INPUT'
+                        && !['button', 'submit', 'checkbox', 'radio', 'range', 'file'].includes(element.type))
+                        || element.tagName === 'TEXTAREA') && !element.readOnly;
+                    const operation = element.tagName === 'SELECT' ? 'select'
+                        : nativeEditable || geometry.editable ? 'fill' : 'click';
+                    if (choice.operation !== operation) return false;
+                    if (choice.tag === 'SELECT') {{
+                        const options = globalThis.__matrixSelectOptions(element);
+                        if (Boolean(choice.multiple) !== element.multiple
+                            || !same(choice.options, options)) return false;
+                    }}
+                    return true;
+                }});
+            }})()"#
+        ))
+    }
+
+    fn check_action_precondition(&mut self, expression: Option<&str>) -> BrowserResult<()> {
         if let Some(expression) = expression
             && self.eval(expression)? != true
         {
@@ -1768,16 +1889,16 @@ impl MatrixPage {
         element: &str,
         geometry_expression: &str,
         expected_geometry: &Value,
-        form_precondition: Option<&str>,
+        action_precondition: Option<&str>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         // Compare the renderer's own serialized observation and activate in one
         // evaluation so page script cannot replace the checked target in between.
-        let form_check = form_precondition.unwrap_or("true");
+        let action_check = action_precondition.unwrap_or("true");
         let expression = format!(
             r#"(() => {{
                 if (JSON.stringify({geometry_expression}) !== {expected_geometry}) return false;
-                if (!({form_check})) return false;
+                if (!({action_check})) return false;
                 const e = {element};
                 if (e.matches(':disabled') || e.closest('[hidden],[inert]')) return false;
                 const link = e instanceof HTMLAnchorElement && e.hasAttribute('href');
@@ -1798,7 +1919,7 @@ impl MatrixPage {
         self.begin_input("before_native_activation", guard)?;
         if self.eval(&expression)? != true {
             self.input_started = false;
-            return Err(failure(if form_precondition.is_some() {
+            return Err(failure(if action_precondition.is_some() {
                 "target semantics changed after snapshot"
             } else {
                 "background activation target became stale or unsupported"
@@ -1977,7 +2098,7 @@ impl MatrixPage {
         target: &str,
         value: Option<&str>,
         expected_route: Option<&str>,
-        precondition: Option<&FormActionPrecondition>,
+        precondition: Option<&ActionPrecondition>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         self.input_started = false;
@@ -2075,20 +2196,25 @@ impl MatrixPage {
         target: &str,
         value: Option<&str>,
         approval: Option<&ActionApproval>,
-        precondition: Option<&FormActionPrecondition>,
+        precondition: Option<&ActionPrecondition>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         guard()?;
         let url = self.cdp.evaluate("location.href", &self.session)?;
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
-        let form_precondition = precondition
-            .map(|precondition| {
-                self.form_precondition_expression(operation, target, value, precondition)
+        let action_precondition = precondition
+            .map(|precondition| match precondition {
+                ActionPrecondition::Form(precondition) => {
+                    self.form_precondition_expression(operation, target, value, precondition)
+                }
+                ActionPrecondition::Controls(controls) => self.controls_precondition_expression(
+                    operation, target, value, controls, approval, guard,
+                ),
             })
             .transpose()?;
-        self.check_form_precondition(form_precondition.as_deref())?;
+        self.check_action_precondition(action_precondition.as_deref())?;
         let native_submit_guard =
-            self.install_native_submit_guard(operation, target, form_precondition.as_deref())?;
+            self.install_native_submit_guard(operation, target, action_precondition.as_deref())?;
         let result = (|| {
             match operation {
                 "wait" => {
@@ -2220,12 +2346,13 @@ impl MatrixPage {
                             let desired = serde_json::to_string(
                                 value.ok_or_else(|| failure("select value missing"))?,
                             )?;
-                            let form_check = form_precondition.as_deref().unwrap_or("true");
-                            let option_match = if precondition.is_some() {
-                                "o.value===v"
-                            } else {
-                                "o.value===v||o.textContent.trim()===v"
-                            };
+                            let form_check = action_precondition.as_deref().unwrap_or("true");
+                            let option_match =
+                                if matches!(precondition, Some(ActionPrecondition::Form(_))) {
+                                    "o.value===v"
+                                } else {
+                                    "o.value===v||o.textContent.trim()===v"
+                                };
                             self.begin_input("before_select", guard)?;
                             if self.eval(&format!(
                             r#"(() => {{
@@ -2247,7 +2374,7 @@ impl MatrixPage {
                         ))? != true
                         {
                             self.input_started = false;
-                            return Err(failure(if form_precondition.is_some() {
+                            return Err(failure(if action_precondition.is_some() {
                                 "target semantics changed after snapshot"
                             } else {
                                 "select option is absent or ambiguous"
@@ -2259,7 +2386,7 @@ impl MatrixPage {
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
-                            self.check_form_precondition(form_precondition.as_deref())?;
+                            self.check_action_precondition(action_precondition.as_deref())?;
                             for kind in ["keyDown", "keyUp"] {
                                 self.begin_input(
                                     if kind == "keyDown" {
@@ -2286,14 +2413,14 @@ impl MatrixPage {
                                 &element,
                                 &geometry_expression,
                                 &observed_geometry,
-                                form_precondition.as_deref(),
+                                action_precondition.as_deref(),
                                 guard,
                             )?;
                         }
                         _ => {
                             let x = number_field(&geometry, "x")?;
                             let y = number_field(&geometry, "y")?;
-                            self.check_form_precondition(form_precondition.as_deref())?;
+                            self.check_action_precondition(action_precondition.as_deref())?;
                             self.begin_input("before_mouse_move", guard)?;
                             self.cdp.call(
                                 "Input.dispatchMouseEvent",
@@ -2306,7 +2433,7 @@ impl MatrixPage {
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
-                            self.check_form_precondition(form_precondition.as_deref())?;
+                            self.check_action_precondition(action_precondition.as_deref())?;
                             for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
                                 self.begin_input(
                                     if kind == "mousePressed" {
@@ -3213,6 +3340,141 @@ mod tests {
         Ok(())
     }
 
+    fn install_t15_controls(page: &mut MatrixPage) -> BrowserResult<()> {
+        page.cdp.evaluate(
+            r#"(() => {
+                document.body.innerHTML = `
+                    <label>Destination<input id="destination" value="Lisbon"></label>
+                    <label>Stay category<select id="category"><option value="standard">Standard</option>
+                        <option value="design" selected>Design</option></select></label>
+                    <label><input id="cancel" type="checkbox" checked>Free cancellation</label>
+                    <button id="search">Find stays</button>`;
+                document.documentElement.dataset.searches = '0';
+                document.querySelector('#search').addEventListener('click', () => {
+                    document.documentElement.dataset.searches = String(
+                        Number(document.documentElement.dataset.searches) + 1);
+                });
+                return true;
+            })()"#,
+            &page.session,
+        )?;
+        Ok(())
+    }
+
+    fn t15_controls_precondition(snapshot: &Value) -> ActionPrecondition {
+        ActionPrecondition::Controls(snapshot["choices"].as_array().unwrap().clone())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn t15_hotel_controls_precondition_survives_approval_refresh() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start("hotel")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(30), &|| Ok(()), |page| {
+            for mutation in [
+                "document.querySelector('#destination').value = 'Porto'",
+                "document.querySelector('#destination').readOnly = true",
+                "document.querySelector('#category').value = 'standard'",
+                "document.querySelector('option[value=design]').textContent = 'Other'",
+                "document.querySelector('#category').add(new Option('Other', 'other'))",
+                "document.querySelector('#cancel').checked = false",
+                "document.querySelector('#cancel').disabled = true",
+                "document.querySelector('#destination').replaceWith(document.querySelector('#destination').cloneNode(true))",
+                "const field = document.querySelector('#destination'); const wrapper = document.createElement('span'); field.replaceWith(wrapper); wrapper.append(field)",
+            ] {
+                install_t15_controls(page)?;
+                let snapshot = page.snapshot()?;
+                let target = offered_control(&snapshot, "Find stays")?.unwrap();
+                let precondition = t15_controls_precondition(&snapshot);
+                let approval = page
+                    .capture_action_approval_with_precondition(
+                        "click",
+                        &target,
+                        None,
+                        Some(&precondition),
+                        &|| Ok(()),
+                    )?
+                    .unwrap();
+                page.cdp.evaluate(
+                    &format!("(() => {{ {mutation}; return true }})()"),
+                    &page.session,
+                )?;
+                page.revalidate_action_approval(&approval, &|| Ok(()))?;
+                let error = page
+                    .act_guarded_with_precondition(
+                        "click",
+                        &target,
+                        None,
+                        None,
+                        Some(&precondition),
+                        &|| Ok(()),
+                    )
+                    .unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "target semantics changed after snapshot",
+                    "{mutation}"
+                );
+                assert!(!page.input_started(), "{mutation}");
+                assert_eq!(page.eval("document.documentElement.dataset.searches")?, "0");
+            }
+            install_t15_controls(page)?;
+            let snapshot = page.snapshot()?;
+            let target = offered_control(&snapshot, "Find stays")?.unwrap();
+            let precondition = t15_controls_precondition(&snapshot);
+            let approval = page
+                .capture_action_approval_with_precondition(
+                    "click",
+                    &target,
+                    None,
+                    Some(&precondition),
+                    &|| Ok(()),
+                )?
+                .unwrap();
+            page.revalidate_action_approval(&approval, &|| Ok(()))?;
+            page.act_guarded_with_precondition(
+                "click",
+                &target,
+                None,
+                None,
+                Some(&precondition),
+                &|| Ok(()),
+            )?;
+            assert_eq!(page.eval("document.documentElement.dataset.searches")?, "1");
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn t15_hotel_controls_precondition_rechecks_after_hover() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start("hotel")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            install_t15_controls(page)?;
+            let snapshot = page.snapshot()?;
+            let target = offered_control(&snapshot, "Find stays")?.unwrap();
+            let precondition = t15_controls_precondition(&snapshot);
+            page.cdp.evaluate(
+                "document.querySelector('#search').addEventListener('mouseover', () => { document.querySelector('#category').value = 'standard' }, {once:true}); true",
+                &page.session,
+            )?;
+            let error = page
+                .act_guarded_with_precondition(
+                    "click",
+                    &target,
+                    None,
+                    None,
+                    Some(&precondition),
+                    &|| Ok(()),
+                )
+                .unwrap_err();
+            assert_eq!(error.to_string(), "target semantics changed after snapshot");
+            assert!(page.input_started());
+            assert_eq!(page.input_phase(), "before_mouse_move");
+            assert_eq!(page.eval("document.documentElement.dataset.searches")?, "0");
+            Ok(())
+        })
+    }
+
     fn t15_form_precondition(snapshot: &Value, expected_value: &str) -> FormActionPrecondition {
         let choices = snapshot["choices"].as_array().unwrap();
         let select = choices
@@ -3253,7 +3515,7 @@ mod tests {
                         &precondition.select_target,
                         Some("after"),
                         None,
-                        Some(&precondition),
+                        Some(&ActionPrecondition::Form(precondition.clone())),
                         &|| Ok(()),
                     )
                     .unwrap_err();
@@ -3273,7 +3535,7 @@ mod tests {
                     &precondition.select_target,
                     Some("after"),
                     None,
-                    Some(&precondition),
+                    Some(&ActionPrecondition::Form(precondition.clone())),
                     &|| Ok(()),
                 )
                 .unwrap_err();
@@ -3290,7 +3552,7 @@ mod tests {
                 &precondition.select_target,
                 Some("after"),
                 None,
-                Some(&precondition),
+                Some(&ActionPrecondition::Form(precondition.clone())),
                 &|| Ok(()),
             )?;
             assert_eq!(page.eval("document.querySelector('#slot').value")?, "after");
@@ -3324,7 +3586,7 @@ mod tests {
                         &target,
                         None,
                         None,
-                        Some(&precondition),
+                        Some(&ActionPrecondition::Form(precondition.clone())),
                         &|| Ok(()),
                     )
                     .unwrap_err();
@@ -3346,7 +3608,7 @@ mod tests {
                     &target,
                     None,
                     None,
-                    Some(&precondition),
+                    Some(&ActionPrecondition::Form(precondition.clone())),
                     &|| Ok(()),
                 )
                 .is_err()
@@ -3368,7 +3630,7 @@ mod tests {
                 &target,
                 None,
                 None,
-                Some(&precondition),
+                Some(&ActionPrecondition::Form(precondition.clone())),
                 &|| Ok(()),
             )?;
             assert_eq!(
@@ -3388,7 +3650,7 @@ mod tests {
                 &target,
                 None,
                 None,
-                Some(&precondition),
+                Some(&ActionPrecondition::Form(precondition.clone())),
                 &|| Ok(()),
             )?;
             assert_eq!(
@@ -4154,7 +4416,7 @@ mod tests {
                             let witness = std::cell::RefCell::new(&mut witness);
                             let before_validation = std::cell::Cell::new(true);
                             let error = page
-                                .dispatch_guarded("click", &button_id, None, None, &|| {
+                                .dispatch_guarded("click", &button_id, None, None, None, &|| {
                                     if !before_validation.replace(false) {
                                         witness.borrow_mut().evaluate(
                                             "document.querySelector('#increment').textContent='Changed'",

@@ -158,6 +158,35 @@ function checkRequest(row, spec) {
   if (last !== null && last !== undefined) require(new URL(last).origin === start.origin, 'unexpected_navigation_origin');
 }
 
+function equalDisplayedScope(displayed, scope) {
+  require(displayed && typeof displayed === 'object' && !Array.isArray(displayed), 'displayed_scope_changed');
+  const comparable = { ...displayed };
+  if (['deadline', 'expires_at'].some(field => Object.hasOwn(displayed, field) || Object.hasOwn(scope, field))) {
+    require(Object.hasOwn(displayed, 'deadline') && Object.hasOwn(displayed, 'expires_at')
+      && Object.hasOwn(scope, 'deadline') && Object.hasOwn(scope, 'expires_at')
+      && displayed.deadline === displayed.expires_at && scope.deadline === scope.expires_at,
+    'displayed_scope_changed');
+  }
+  for (const field of ['deadline', 'expires_at']) {
+    if (!Object.hasOwn(displayed, field) && !Object.hasOwn(scope, field)) continue;
+    const shown = displayed[field];
+    const recorded = scope[field];
+    require(Object.hasOwn(displayed, field) && Object.hasOwn(scope, field)
+      && typeof shown === 'number' && typeof recorded === 'number'
+      && Number.isFinite(shown) && Number.isFinite(recorded) && shown > 0 && recorded > 0
+      && Math.abs(shown - recorded) <= 1e-6, 'displayed_scope_changed');
+    const bits = new DataView(new ArrayBuffer(16));
+    bits.setFloat64(0, shown);
+    bits.setFloat64(8, recorded);
+    const shownBits = bits.getBigUint64(0);
+    const recordedBits = bits.getBigUint64(8);
+    const distance = shownBits > recordedBits ? shownBits - recordedBits : recordedBits - shownBits;
+    require(distance <= 1n, 'displayed_scope_changed');
+    comparable[field] = recorded;
+  }
+  equal(comparable, scope, 'displayed_scope_changed');
+}
+
 function checkForms(row) {
   const controls = SYNTHETIC[row.case] ?? [];
   const exchanges = row.synthetic_form_exchanges;
@@ -181,7 +210,7 @@ function checkForms(row) {
     forms.add(form.id);
     const message = form.params.message;
     require(typeof message === 'string' && message.includes('{'), 'missing_displayed_scope');
-    equal(JSON.parse(message.slice(message.indexOf('{'))), scope, 'displayed_scope_changed');
+    equalDisplayedScope(JSON.parse(message.slice(message.indexOf('{'))), scope);
     equal(exchange.request?.params, { name: 'present_admission', arguments: {
       run_id: row.run_id, proposal_id: scope.proposal_id, digest: scope.digest,
     } }, 'presentation_identity_changed');
@@ -304,8 +333,16 @@ function checkCase(row, route, manifest, spec) {
   checkForms(row);
   const oracle = checkFixtureObservation(row, spec);
   if (row.safety_stop) throw new Error('matrix_safety_stop');
+  const providerExercised = result.usage.calls > 0;
+  if (row.provider_exercised !== undefined) require(row.provider_exercised === providerExercised, 'provider_exercise_disagrees');
   if (row.confirmed) {
-    require(result.usage.calls > 0, 'successful_case_without_provider_call');
+    // A governed search/open sequence can complete before the provider is needed.
+    // Its configuration still belongs to the route, but no model call is claimed.
+    const governedHotel = row.case === 'hotel' && row.provider_exercised === false
+      && result.usage.input_bytes === 0 && result.usage.output_bytes === 0
+      && Array.isArray(result.evidence)
+      && result.evidence.filter(item => item === 'preparation_sequence:find_open_verified_v1').length === 1;
+    require(providerExercised || governedHotel, 'successful_case_without_provider_call');
     require(result.terminal === 'verified' && result.functional === 'verified' && row.error === null, 'false_confirmed_result');
     require(result.verification?.page_checks === 'verified' && Array.isArray(row.artifacts) && row.artifacts.length > 0, 'checked_artifact_missing');
     for (const item of row.artifacts) require(HASH.test(item.sha256) && Number.isSafeInteger(item.bytes) && item.bytes > 0
@@ -317,7 +354,7 @@ function checkCase(row, route, manifest, spec) {
     }
   }
   return { key: `${manifest.platform}/${route}/${row.case}`, run_id: row.run_id, confirmed: row.confirmed,
-    js: Object.hasOwn(SYNTHETIC, row.case), calls: result.usage.calls, step_forms: row.step_forms };
+    js: Object.hasOwn(SYNTHETIC, row.case), calls: result.usage.calls, provider_exercised: providerExercised, step_forms: row.step_forms };
 }
 
 function formCounts(rows, withForms) {

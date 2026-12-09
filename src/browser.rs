@@ -16,9 +16,9 @@ use tungstenite::{Message, WebSocket};
 #[path = "matrix_browser.rs"]
 mod matrix_browser;
 pub(crate) use matrix_browser::{
-    BrowserDiagnostic, ExistingTabPresentation, FormActionPrecondition, browser_diagnostics,
-    explicit_existing_chrome_available, run_existing_task_scenario_with_presentation,
-    run_extraction_scenario,
+    ActionPrecondition, BrowserDiagnostic, ExistingTabPresentation, FormActionPrecondition,
+    browser_diagnostics, explicit_existing_chrome_available,
+    run_existing_task_scenario_with_presentation, run_extraction_scenario,
 };
 pub use matrix_browser::{
     MatrixPage, MatrixPhaseTimings, existing_chrome_available, run_existing_task_scenario,

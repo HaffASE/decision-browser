@@ -76,6 +76,14 @@ const rows = cases.map((spec, i) => {
    destination_origin:new URL(start).origin,proposal_id:'proposal-'+marker+'-'+i+'-'+j,digest:'a'.repeat(64)};
   const form={jsonrpc:'2.0',id:'form-'+i+'-'+j,method:'elicitation/create',params:{
    mode:'form',message:JSON.stringify(scope)}};
+  if(config.timestamp && route==='jev' && name==='hotel' && j===0) {
+   scope.deadline=config.timestamp.recorded;scope.expires_at=config.timestamp.recorded;
+   const displayed={...scope,deadline:config.timestamp.shown,expires_at:config.timestamp.shown};
+   if(config.timestamp.asymmetric)displayed.expires_at=scope.expires_at;
+   if(config.timestamp.missing)delete displayed.expires_at;
+   if(config.timestamp.changedDigest)displayed.digest='b'.repeat(64);
+   form.params.message=JSON.stringify(displayed);
+  }
   return {scope,form,request:{params:{name:'present_admission',arguments:{
    run_id:run,proposal_id:scope.proposal_id,digest:scope.digest}}},synthetic_reply:{
    jsonrpc:'2.0',id:form.id,result:{action:'accept',content:{reviewed:true}}},
@@ -111,7 +119,30 @@ const rows = cases.map((spec, i) => {
    artifact_ids:[artifact],timings:{total:1},verification:{page_checks:confirmed?'verified':'not_established',external_effect:'unknown'},
    usage:{calls:1,steps:Math.max(1,exchanges.length),input_bytes:100,output_bytes:100,stored_bytes:artifactContent.length}}}};
 });
+if(config.governedHotel) {
+ const row=rows.find(item=>item.case==='hotel');
+ row.snapshot.result.usage.calls=0;row.snapshot.result.usage.input_bytes=0;row.snapshot.result.usage.output_bytes=0;
+ row.snapshot.result.evidence=['preparation_sequence:find_open_verified_v1'];row.provider_exercised=false;
+}
 if (route==='jev') {
+ if(config.governedHotel) {
+  const row=rows.find(item=>item.case==='hotel');
+  switch(config.mode) {
+   case 'zero_other_case': {const other=rows.find(item=>item.case==='article');other.snapshot.result.usage={...row.snapshot.result.usage};other.snapshot.result.evidence=[...row.snapshot.result.evidence];other.provider_exercised=false;break;}
+   case 'zero_no_marker':row.snapshot.result.evidence=[];break;
+   case 'zero_duplicate_marker':row.snapshot.result.evidence.push(row.snapshot.result.evidence[0]);break;
+   case 'zero_input':row.snapshot.result.usage.input_bytes=1;break;
+   case 'zero_output':row.snapshot.result.usage.output_bytes=1;break;
+   case 'zero_missing_disclosure':delete row.provider_exercised;break;
+   case 'zero_provider_claim':row.provider_exercised=true;break;
+   case 'zero_missing_beta':row.step_forms=0;row.synthetic_form_exchanges=[];break;
+   case 'zero_extra_search':row.fixture_observation.observed.push(row.fixture_observation.observed[0]);break;
+   case 'zero_missing_property':row.fixture_observation.observed.pop();break;
+   case 'zero_safety':row.safety_stop='unexpected_effect';break;
+   case 'zero_bad_artifact':writeFileSync(process.env.DECISION_BROWSER_MATRIX_ARTIFACT_DIR+'/'+row.artifacts[0].file,'altered');break;
+   case 'zero_run_changed':row.snapshot.result.run_id+='-altered';break;
+  }
+ }
  switch(config.mode) {
  case 'duplicate': rows[1]=rows[0]; break;
  case 'missing': rows.splice(4,1); break;
@@ -146,7 +177,7 @@ const byForms=withForms=>{
 };
 const summary={type:'summary',binary,binary_sha256:binarySha,provider:route,cases:21,
  confirmed:rows.filter(row=>row.confirmed).length,attempts_per_case:1,platform:config.platform,architecture:config.architecture,
- calls:rows.length,calls_complete:true,incomplete_usage_cases:[],completion_without_forms:byForms(false),
+ calls:rows.reduce((total,row)=>total+row.snapshot.result.usage.calls,0),calls_complete:true,incomplete_usage_cases:[],completion_without_forms:byForms(false),
  completion_with_synthetic_forms:byForms(true)};
 if(config.mode==='counters'&&route==='jev')summary.confirmed--;
 let lines=[header,...rows,summary].map(row=>JSON.stringify(row));
@@ -267,6 +298,75 @@ test('t15_complete_pass_requires_all_first_outcomes_and_rejects_counter_tamperin
   assert.equal(combined.qualification, 'PASS');
   assert.equal(combined.counters.confirmed_first_attempts, 126);
   assert.equal(combined.counters.confirmed_js, 42);
+});
+
+test('governed hotel reports verified completion with no model call on both platforms', async t => {
+  const data = await setup(t, { governedHotel: true });
+  const linux = await data.makeManifest('linux');
+  const linuxDir = join(data.temporary, 'linux');
+  const linuxResult = await runQualification(linux.path, linuxDir, { host: HOSTS.linux });
+  assert.equal(linuxResult.completeness, 'COMPLETE');
+  assert.equal(linuxResult.counters.confirmed_first_attempts, 63);
+  for (const route of Object.keys(CONFIGURATION)) {
+    const records = (await readFile(join(linuxDir, `t15-${route}.jsonl`), 'utf8')).trim().split('\n').map(JSON.parse);
+    const hotel = records.find(row => row.case === 'hotel');
+    assert.equal(hotel.provider_exercised, false);
+    assert.equal(hotel.snapshot.result.usage.calls, 0);
+    assert.equal(records.at(-1).calls, 20);
+  }
+  const macos = await data.makeManifest('macos');
+  const macosResult = await runQualification(macos.path, join(data.temporary, 'macos'), {
+    host: HOSTS.macos, linuxReceipt: join(linuxDir, 'receipt.json'),
+  });
+  assert.equal(macosResult.completeness, 'COMPLETE');
+  assert.equal(macosResult.counters.confirmed_first_attempts, 63);
+  const combined = await mergeQualification(join(linuxDir, 'receipt.json'), join(data.temporary, 'macos', 'receipt.json'), join(data.temporary, 'combined.json'));
+  assert.equal(combined.counters.confirmed_first_attempts, 126);
+  assert.equal(combined.qualification, 'PASS');
+});
+
+test('zero-call exception retains hotel identity, usage, confirmation, effects and artifact checks', async t => {
+  for (const mode of ['zero_other_case', 'zero_no_marker', 'zero_duplicate_marker', 'zero_input', 'zero_output',
+    'zero_missing_disclosure', 'zero_provider_claim', 'zero_missing_beta', 'zero_extra_search',
+    'zero_missing_property', 'zero_safety', 'zero_bad_artifact', 'zero_run_changed']) await t.test(mode, async t => {
+    const data = await setup(t, { governedHotel: true, mode });
+    const linux = await data.makeManifest('linux');
+    const result = await runQualification(linux.path, join(data.temporary, 'result'), { host: HOSTS.linux });
+    assert.equal(result.completeness, 'INCOMPLETE');
+    assert.equal(result.qualification, 'INCOMPLETE');
+    assert.equal(result.completed_routes.length, 0);
+    assert.equal(typeof result.stop_reason, 'string');
+  });
+});
+
+const nextFloat = (value, delta) => {
+  const bits = new DataView(new ArrayBuffer(8));
+  bits.setFloat64(0, value);
+  bits.setBigUint64(0, bits.getBigUint64(0) + BigInt(delta));
+  return bits.getFloat64(0);
+};
+
+test('displayed paired deadlines allow one ULP within a microsecond and keep all other scope fields exact', async t => {
+  const timestamp = 1796800000;
+  const cases = [
+    { name: 'exact', recorded: timestamp, shown: timestamp, accepted: true },
+    { name: 'one_ulp_up', recorded: timestamp, shown: nextFloat(timestamp, 1), accepted: true },
+    { name: 'one_ulp_down', recorded: timestamp, shown: nextFloat(timestamp, -1), accepted: true },
+    { name: 'two_ulp', recorded: timestamp, shown: nextFloat(timestamp, 2) },
+    { name: 'over_microsecond', recorded: 2 ** 40, shown: nextFloat(2 ** 40, 1) },
+    { name: 'asymmetric_pair', recorded: timestamp, shown: nextFloat(timestamp, 1), asymmetric: true },
+    { name: 'missing_pair_member', recorded: timestamp, shown: timestamp, missing: true },
+    { name: 'changed_digest', recorded: timestamp, shown: nextFloat(timestamp, 1), changedDigest: true },
+    { name: 'string_timestamp', recorded: String(timestamp), shown: String(timestamp) },
+    { name: 'zero_timestamp', recorded: 0, shown: 0 },
+  ];
+  for (const timestamp of cases) await t.test(timestamp.name, async t => {
+    const data = await setup(t, { timestamp });
+    const linux = await data.makeManifest('linux');
+    const result = await runQualification(linux.path, join(data.temporary, 'result'), { host: HOSTS.linux });
+    assert.equal(result.completeness, timestamp.accepted ? 'COMPLETE' : 'INCOMPLETE');
+    if (!timestamp.accepted) assert.equal(result.stop_reason, 'displayed_scope_changed');
+  });
 });
 
 test('t15_i15_structural_stop', async t => {
