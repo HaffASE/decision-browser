@@ -1,7 +1,7 @@
 {
-  "stage": "linux-paid",
+  "stage": "macos-paid",
   "source_commit": "b6f5739c2ab8b6e9d6a847a65ec7a1937bdd867f",
-  "previous_commit": "fdef1699eedd81a721ebece07300ea4c72c4fd47",
+  "previous_commit": "f6ab5702c7a85e7d28aef763b054c69cc65e013c",
   "wrapper_sha256": "81c2887288c9d838b640d7544bc416bb48a73fab9696a5db63fca3ae84ed1894",
   "t17": {
     "run_id": "48393870434",
@@ -10,5 +10,12 @@
     "receipt_sha256": "0e712d630ada85314cc9a6c014e0db82a7e1b71a87e9cf9ed725b5c9e683b404",
     "native_verification_sha256": "f871234300f8ed08343b16b4c4d138b9672455f8e3d4d4814a98fae9e01a89a2",
     "native_preflight_sha256": "02ff1b79295bb13478985f060e6434fd627b68ad6aab806c7d6f1367322c6485"
+  },
+  "linux": {
+    "run_id": "48399663481",
+    "artifact_id": "16332133962",
+    "archive_sha256": "bb5d5567353eb02a1cfa27e4f815b392e2477839a5c19ecc8ad10f9d94299db6",
+    "t15_receipt_sha256": "cb4b597ae1a406493d1bd579e0d4754ef14ee30cb3666ff5735f097ad542632a",
+    "t18_receipt_sha256": "d4c76d735e76b741c1ee7038e7e8dd8e351e5163f206ccb8040bf3c31f44d53a"
   }
 }

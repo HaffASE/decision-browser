@@ -1,4 +1,4 @@
-name: Decision Browser T15 and T18 Linux first attempts
+name: Decision Browser T15 and T18 macOS first attempts
 
 "on":
   push:
@@ -9,13 +9,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: decision-browser-b6f5739-linux-first-attempts
+  group: decision-browser-b6f5739-macos-first-attempts
   cancel-in-progress: false
 
 jobs:
-  linux:
-    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'fdef1699eedd81a721ebece07300ea4c72c4fd47' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
-    runs-on: ubuntu-22.04
+  macos:
+    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'f6ab5702c7a85e7d28aef763b054c69cc65e013c' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
+    runs-on: macos-15
     timeout-minutes: 180
     environment: decision-browser-paid-t15-t18
     defaults:
@@ -31,6 +31,14 @@ jobs:
         uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
         with:
           node-version: '24'
+      - name: Download the independently accepted Linux evidence artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: '48399663481'
+          artifact-ids: '16332133962'
+          path: ${{ runner.temp }}/linux-evidence-download
+          merge-multiple: true
       - name: Download the independently accepted T17 evidence artifact
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
@@ -39,26 +47,22 @@ jobs:
           artifact-ids: '16330044564'
           path: ${{ runner.temp }}/b6f5739-t17-evidence
           merge-multiple: true
-      - name: Select native Chrome and require Ubuntu amd64
+      - name: Select native Chrome and require macOS arm64
         run: |
           set -euo pipefail
-          test "$RUNNER_OS" = Linux
-          test "$RUNNER_ARCH" = X64
-          test "$(uname -m)" = x86_64
-          test "$(dpkg --print-architecture)" = amd64
-          . /etc/os-release
-          test "$ID" = ubuntu
-          test "$VERSION_ID" = 22.04
-          chrome=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = arm64
+          chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
           test -x "$chrome"
           printf 'DECISION_BROWSER_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
-          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-b6f5739-linux" >> "$GITHUB_ENV"
-      - name: Validate source, archives, native executable and browser before key use
+          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-b6f5739-macos" >> "$GITHUB_ENV"
+      - name: Validate source, native assets and complete Linux receipts before key use
         run: |
           set -euo pipefail
           umask 077
-          python3 -B ci/qualification-b6f5739/paid/prepare.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-b6f5739/stage.json --t17-evidence "$RUNNER_TEMP/b6f5739-t17-evidence"
-      - name: Run the 63 original T15 and 3 original T18 first attempts
+          python3 -B ci/qualification-b6f5739/paid/prepare.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-b6f5739/stage.json --t17-evidence "$RUNNER_TEMP/b6f5739-t17-evidence" --linux-archive "$RUNNER_TEMP/linux-evidence-download/qualification-b6f5739-linux.tar.gz"
+      - name: Run the 63 original T15 and 13 original T18 first attempts
         env:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -66,12 +70,12 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          python3 -B ci/qualification-b6f5739/paid/run_campaign.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-b6f5739/stage.json --archive "$RUNNER_TEMP/qualification-b6f5739-linux.tar.gz"
+          python3 -B ci/qualification-b6f5739/paid/run_campaign.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-b6f5739/stage.json --archive "$RUNNER_TEMP/qualification-b6f5739-macos.tar.gz"
       - name: Retain the scanned first-attempt evidence archive
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: paid-linux-b6f5739-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/qualification-b6f5739-linux.tar.gz
+          name: paid-macos-b6f5739-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qualification-b6f5739-macos.tar.gz
           if-no-files-found: warn
           retention-days: 30
