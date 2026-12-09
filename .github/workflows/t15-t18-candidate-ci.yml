@@ -1,4 +1,4 @@
-name: Decision Browser T15 Linux first attempts
+name: Decision Browser T15 macOS first attempts
 
 "on":
   push:
@@ -9,13 +9,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: decision-browser-7cbead0-linux-first-attempts
+  group: decision-browser-7cbead0-macos-first-attempts
   cancel-in-progress: false
 
 jobs:
-  linux:
-    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'df3603489ac40c327a682a321ae3b86af09c988e' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
-    runs-on: ubuntu-22.04
+  macos:
+    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'e905ebca1f80375a29761e7a6fca9a063d833ea7' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
+    runs-on: macos-15
     timeout-minutes: 180
     environment: decision-browser-paid-t15-t18
     defaults:
@@ -31,6 +31,14 @@ jobs:
         uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
         with:
           node-version: '24'
+      - name: Download the independently accepted Linux evidence artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: '48359530999'
+          artifact-ids: '16313070472'
+          path: ${{ runner.temp }}/linux-evidence-download
+          merge-multiple: true
       - name: Download the independently accepted T17 evidence artifact
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
@@ -39,25 +47,21 @@ jobs:
           artifact-ids: '16311746898'
           path: ${{ runner.temp }}/7cbead0-t17-evidence
           merge-multiple: true
-      - name: Select native Chrome and require Ubuntu amd64
+      - name: Select native Chrome and require macOS arm64
         run: |
           set -euo pipefail
-          test "$RUNNER_OS" = Linux
-          test "$RUNNER_ARCH" = X64
-          test "$(uname -m)" = x86_64
-          test "$(dpkg --print-architecture)" = amd64
-          . /etc/os-release
-          test "$ID" = ubuntu
-          test "$VERSION_ID" = 22.04
-          chrome=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = arm64
+          chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
           test -x "$chrome"
           printf 'DECISION_BROWSER_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
-          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-7cbead0-linux" >> "$GITHUB_ENV"
-      - name: Validate source, archives, native executable and browser before key use
+          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-7cbead0-macos" >> "$GITHUB_ENV"
+      - name: Validate source, native assets and complete Linux receipts before key use
         run: |
           set -euo pipefail
           umask 077
-          python3 -B ci/qualification-7cbead0/paid/prepare.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-7cbead0/stage.json --t17-evidence "$RUNNER_TEMP/7cbead0-t17-evidence"
+          python3 -B ci/qualification-7cbead0/paid/prepare.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-7cbead0/stage.json --t17-evidence "$RUNNER_TEMP/7cbead0-t17-evidence" --linux-archive "$RUNNER_TEMP/linux-evidence-download/qualification-7cbead0-linux.tar.gz"
       - name: Run the 63 original T15 first attempts
         env:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
@@ -66,12 +70,12 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          python3 -B ci/qualification-7cbead0/paid/run_campaign.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-7cbead0/stage.json --archive "$RUNNER_TEMP/qualification-7cbead0-linux.tar.gz"
+          python3 -B ci/qualification-7cbead0/paid/run_campaign.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-7cbead0/stage.json --archive "$RUNNER_TEMP/qualification-7cbead0-macos.tar.gz"
       - name: Retain the scanned first-attempt evidence archive
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: paid-linux-7cbead0-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/qualification-7cbead0-linux.tar.gz
+          name: paid-macos-7cbead0-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qualification-7cbead0-macos.tar.gz
           if-no-files-found: warn
           retention-days: 30
