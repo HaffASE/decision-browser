@@ -46,6 +46,17 @@ struct InitialFields {
     finished: bool,
 }
 
+struct OrderedChoice {
+    intent: Phase,
+    document: Option<DocumentIdentity>,
+    same_document: bool,
+    controls: Option<[Value; 2]>,
+    current: Option<[Value; 2]>,
+    selected: bool,
+    submitted: bool,
+    stopped: bool,
+}
+
 #[derive(Clone)]
 struct LinkTransition {
     from: DocumentIdentity,
@@ -149,6 +160,7 @@ impl ChoiceReservation {
 #[derive(Default)]
 pub(super) struct Preparation {
     initial_fields: Option<InitialFields>,
+    ordered_choice: Option<OrderedChoice>,
     phases: Vec<Phase>,
     phase: usize,
     consumed: HashSet<(usize, String)>,
@@ -185,6 +197,19 @@ impl Preparation {
                 controls: None,
                 consumed: [false; 2],
                 finished: false,
+            });
+            return result;
+        }
+        if let Some(intent) = parse_ordered_choice(body) {
+            result.ordered_choice = Some(OrderedChoice {
+                intent,
+                document: None,
+                same_document: false,
+                controls: None,
+                current: None,
+                selected: false,
+                submitted: false,
+                stopped: false,
             });
             return result;
         }
@@ -234,7 +259,11 @@ impl Preparation {
     }
 
     pub(super) fn observe(&mut self, snapshot: &Value, context: Option<(i64, &str)>) {
-        if self.phases.is_empty() && self.time.is_none() && self.initial_fields.is_none() {
+        if self.phases.is_empty()
+            && self.time.is_none()
+            && self.initial_fields.is_none()
+            && self.ordered_choice.is_none()
+        {
             return;
         }
         let choices = public_choices(snapshot);
@@ -249,6 +278,20 @@ impl Preparation {
                 initial.document = document.clone();
             }
             initial.finished |= document.is_none() || document != initial.document;
+            self.document = document;
+            return;
+        }
+        if let Some(ordered) = &mut self.ordered_choice {
+            if ordered.document.is_none() {
+                ordered.document = document.clone();
+            }
+            ordered.same_document = document
+                .as_ref()
+                .zip(ordered.document.as_ref())
+                .is_some_and(|(current, original)| {
+                    current.world == original.world && current.loader == original.loader
+                });
+            ordered.stopped |= document.is_none() || document != ordered.document;
             self.document = document;
             return;
         }
@@ -350,6 +393,18 @@ impl Preparation {
             if selected.is_some() {
                 self.rule = "supplied_fill";
                 self.governed = true;
+            }
+            return selected;
+        }
+        if let Some(ordered) = &mut self.ordered_choice {
+            let selected = ordered.select(snapshot, available);
+            self.governed = ordered.current.is_some();
+            if self.governed {
+                self.rule = if selected.is_some() {
+                    "exact_choice"
+                } else {
+                    "ordered_submit"
+                };
             }
             return selected;
         }
@@ -461,6 +516,9 @@ impl Preparation {
         snapshot: &Value,
         action: &Action,
     ) -> Option<ActionPrecondition> {
+        if let Some(ordered) = &self.ordered_choice {
+            return ordered.precondition(action);
+        }
         if let Some(selected) = &self.sequence_action
             && selected.matches(action)
         {
@@ -499,6 +557,10 @@ impl Preparation {
     }
 
     pub(super) fn dispatched(&mut self, snapshot: &Value, action: &Action, completed: bool) {
+        if let Some(ordered) = &mut self.ordered_choice {
+            ordered.dispatched(action, completed);
+            return;
+        }
         if let Some(initial) = &mut self.initial_fields {
             initial.dispatched(action, completed);
             return;
@@ -738,7 +800,7 @@ impl InitialFields {
                 })
             || self.controls.as_ref().is_some_and(|previous| {
                 pair.iter().zip(previous).any(|(current, previous)| {
-                    initial_field_identity(current) != initial_field_identity(previous)
+                    prepared_control_identity(current) != prepared_control_identity(previous)
                 })
             })
         {
@@ -793,9 +855,184 @@ impl InitialFields {
     }
 }
 
-fn initial_field_identity(choice: &Value) -> Value {
+impl OrderedChoice {
+    fn select(&mut self, snapshot: &Value, available: &mut Vec<Action>) -> Option<Action> {
+        self.current = None;
+        let choices = public_choices(snapshot);
+        if self.submitted || self.stopped && self.controls.is_some() {
+            self.omit_submissions(choices, available, None);
+            return None;
+        }
+        if self.stopped || self.document.is_none() {
+            return None;
+        }
+        let Some(bound) = bind_choices(&self.intent, choices).filter(|bound| bound.len() == 1)
+        else {
+            self.stop(choices, available);
+            return None;
+        };
+        let desired = &bound[0];
+        let field = choices
+            .iter()
+            .find(|choice| choice["id"] == desired.target)?;
+        let buttons: Vec<_> = choices
+            .iter()
+            .filter(|choice| named(choice, "Apply order"))
+            .collect();
+        let Some(button) = (buttons.len() == 1).then(|| buttons[0]) else {
+            self.stop(choices, available);
+            return None;
+        };
+        let submits: Vec<_> = available
+            .iter()
+            .filter(|action| {
+                action.operation == "submit"
+                    && action.preparation_label.is_none()
+                    && action.target == button["id"]
+                    && ordinary(snapshot, action)
+            })
+            .collect();
+        if submits.len() != 1 {
+            self.stop(choices, available);
+            return None;
+        }
+        let pair = [field, button];
+        if field["tag"] != "SELECT"
+            || field["multiple"] == true
+            || !field["formOwner"].is_u64()
+            || field["formOwner"] != button["formOwner"]
+            || !field["nativeFormId"].is_u64()
+            || field["nativeFormId"] != button["nativeFormId"]
+            || choices
+                .iter()
+                .filter(|choice| {
+                    choice["formOwner"] == field["formOwner"]
+                        && choice["operation"] == "click"
+                        && matches!(choice["tag"].as_str(), Some("INPUT" | "BUTTON"))
+                        && matches!(choice["inputType"].as_str(), Some("submit" | "image"))
+                })
+                .count()
+                != 1
+            || pair.iter().any(|choice| {
+                choice["disabled"] == true
+                    || choice["readonly"] == true
+                    || choice["editable"] == true
+            })
+            || field["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|option| option["value"].as_str() == desired.value.as_deref())
+                .count()
+                != 1
+            || self.controls.as_ref().is_some_and(|previous| {
+                pair.iter().zip(previous).any(|(current, previous)| {
+                    prepared_control_identity(current) != prepared_control_identity(previous)
+                        || current["nativeFormId"] != previous["nativeFormId"]
+                })
+            })
+            || self.selected && !desired.current_matches
+        {
+            self.stop(choices, available);
+            return None;
+        }
+        let current = [field.clone(), button.clone()];
+        self.controls.get_or_insert_with(|| current.clone());
+        self.current = Some(current);
+        available.retain(|action| !contradicts(action, &bound));
+        self.omit_submissions(
+            choices,
+            available,
+            desired
+                .current_matches
+                .then(|| button["id"].as_str())
+                .flatten(),
+        );
+        correction(snapshot, available, &bound)
+    }
+
+    fn stop(&mut self, choices: &[Value], available: &mut Vec<Action>) {
+        self.stopped = true;
+        self.omit_submissions(choices, available, None);
+    }
+
+    fn omit_submissions(
+        &self,
+        choices: &[Value],
+        available: &mut Vec<Action>,
+        allowed_submit: Option<&str>,
+    ) {
+        let Some(bound) = &self.controls else {
+            return;
+        };
+        available.retain(|action| {
+            if action.operation == "submit" && allowed_submit == Some(action.target.as_str()) {
+                return true;
+            }
+            if self.same_document && bound[1]["id"] == action.target {
+                return false;
+            }
+            if !matches!(action.operation.as_str(), "submit" | "enter") {
+                return true;
+            }
+            let Some(target) = choices.iter().find(|choice| choice["id"] == action.target) else {
+                return true;
+            };
+            let owner = &target["nativeFormId"];
+            if self.same_document && owner.is_u64() {
+                if owner == &bound[0]["nativeFormId"]
+                    || bound.iter().any(|previous| {
+                        choices.iter().any(|current| {
+                            current["id"] == previous["id"] && &current["nativeFormId"] == owner
+                        })
+                    })
+                {
+                    return false;
+                }
+                if bound.iter().any(|previous| {
+                    choices
+                        .iter()
+                        .any(|current| current["id"] == previous["id"])
+                }) {
+                    return true;
+                }
+            }
+            !(action.operation == "submit"
+                && action.value.is_none()
+                && action.preparation_label.is_none()
+                && named(target, "Apply order")
+                && matches!(target["tag"].as_str(), Some("INPUT" | "BUTTON"))
+                && matches!(target["inputType"].as_str(), Some("submit" | "image"))
+                && target["effect"]["destination"] == bound[1]["effect"]["destination"])
+        });
+    }
+
+    fn precondition(&self, action: &Action) -> Option<ActionPrecondition> {
+        let controls = self.current.as_ref()?;
+        let selecting = action.operation == "select" && controls[0]["id"] == action.target;
+        let submitting = action.operation == "submit" && controls[1]["id"] == action.target;
+        (selecting || submitting).then(|| ActionPrecondition::Controls(controls.to_vec()))
+    }
+
+    fn dispatched(&mut self, action: &Action, completed: bool) {
+        let Some(controls) = &self.current else {
+            return;
+        };
+        if action.operation == "select" && controls[0]["id"] == action.target {
+            self.selected = true;
+            self.stopped |= !completed;
+        }
+        if action.operation == "submit" && controls[1]["id"] == action.target {
+            // A possibly dispatched submit consumes this request even after navigation.
+            self.submitted = true;
+            self.stopped |= !completed;
+        }
+    }
+}
+
+fn prepared_control_identity(choice: &Value) -> Value {
     let mut effect = choice["effect"].clone();
-    // Both endpoints' live formState changes after the first intended fill.
+    // An intended fill or select changes its formState across observations.
     // Each ordinary native dispatch still validates the complete fresh effect.
     if let Some(fields) = effect.as_object_mut() {
         fields.remove("formState");
@@ -956,6 +1193,33 @@ fn parse_initial_rail(body: &str, values: &Map<String, Value>) -> Option<[FillIn
         value: value.to_owned(),
         replace_label: None,
     }))
+}
+
+fn parse_ordered_choice(body: &str) -> Option<Phase> {
+    let text = body.trim_end_matches('.');
+    let rest = strip_verb(text, "select ")?;
+    let (label, suffix) = rest.split_once(", apply the order")?;
+    let plain = |value: &str| {
+        !value.is_empty()
+            && value.trim() == value
+            && positive(value)
+            && value
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-'))
+            && !value.contains(" and ")
+    };
+    if !plain(label)
+        || !suffix.is_empty()
+            && !suffix
+                .strip_prefix(", and verify that the status says ")
+                .is_some_and(plain)
+    {
+        return None;
+    }
+    Some(Phase {
+        choices: vec![label.to_owned()],
+        ..Phase::default()
+    })
 }
 
 fn parse_phase(text: &str, values: &Map<String, Value>) -> Option<Phase> {
@@ -2592,5 +2856,307 @@ mod tests {
         let mut prep = new(RAIL_GOAL, &values);
         prep.observe(&snapshot, None);
         assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+    }
+
+    fn ordering_page(current: &str) -> Value {
+        let mut field = select("order", "Sort order", current, &["Ascending", "Descending"]);
+        field["effect"] = json!({
+            "destination":["https://example.test/task","post",""],
+            "formState":[current]
+        });
+        field["nativeFormId"] = json!(3);
+        let mut submit = button("apply", "Apply order");
+        submit["inputType"] = json!("submit");
+        submit["formOwner"] = json!(1);
+        submit["nativeFormId"] = json!(3);
+        submit["effect"] = field["effect"].clone();
+        page(json!([field, submit]))
+    }
+
+    const ORDERING_GOAL: &str =
+        "Select Descending, apply the order, and verify that the status says Ordered descending.";
+
+    #[test]
+    fn t15_u28_ordered_selection_precedes_one_model_submit() {
+        let values = json!({});
+        for already_selected in [false, true] {
+            let mut prep = new(ORDERING_GOAL, &values);
+            let initial = ordering_page(if already_selected {
+                "Descending"
+            } else {
+                "Ascending"
+            });
+            let (selected, menu) = choose(&mut prep, &initial, &values);
+            if !already_selected {
+                let selected = selected.unwrap();
+                assert_eq!(selected.operation, "select");
+                assert_eq!(selected.value.as_deref(), Some("Descending"));
+                assert_eq!(prep.rule, "exact_choice");
+                assert!(
+                    matches!(prep.precondition(&initial, &selected), Some(ActionPrecondition::Controls(controls)) if controls.len() == 2)
+                );
+                assert!(!menu.iter().any(|action| action.target == "apply"));
+                prep.dispatched(&initial, &selected, true);
+            } else {
+                assert!(selected.is_none());
+            }
+            let mut prepared = ordering_page("Descending");
+            for choice in prepared["choices"].as_array_mut().unwrap() {
+                choice["formOwner"] = json!(17);
+            }
+            let (selected, menu) = choose(&mut prep, &prepared, &values);
+            assert!(selected.is_none());
+            assert!(!menu.iter().any(|action| action.operation == "select"));
+            let submit = menu.iter().find(|action| action.target == "apply").unwrap();
+            assert_eq!(submit.operation, "submit");
+            assert_eq!(
+                proposal(&prepared, submit).unwrap()["classification"],
+                "ordinary"
+            );
+            assert!(
+                matches!(prep.precondition(&prepared, submit), Some(ActionPrecondition::Controls(controls)) if controls.len() == 2)
+            );
+            prep.dispatched(&prepared, submit, true);
+            // Same-URL navigation with fresh control IDs cannot repeat the logical submit.
+            let mut replacement = ordering_page("Descending");
+            replacement["choices"][1]["id"] = json!("replacement");
+            prep.observe(&replacement, Some((2, "new-loader")));
+            let mut menu = actions(&replacement, &values, true).unwrap();
+            assert!(
+                prep.select(&replacement, values.as_object().unwrap(), &mut menu)
+                    .is_none()
+            );
+            assert!(!menu.iter().any(|action| action.target == "replacement"));
+        }
+    }
+
+    #[test]
+    fn t15_u29_ordering_requires_a_positive_unambiguous_native_pair() {
+        let values = json!({});
+        assert!(
+            new("Select Ascending, apply the order.", &values)
+                .ordered_choice
+                .is_some()
+        );
+        for invalid in [
+            ORDERING_GOAL.replace("Select ", "Do not select "),
+            ORDERING_GOAL.replace("Descending,", "Descending or Ascending,"),
+            ORDERING_GOAL.replace("Descending,", "Descending and Ascending,"),
+            ORDERING_GOAL.replace("Descending,", "\"Descending\","),
+            ORDERING_GOAL.replace("apply the order", "apply the order twice"),
+            ORDERING_GOAL.replace(
+                "status says Ordered descending",
+                "status says done and submit again",
+            ),
+            format!("Read the page, then {ORDERING_GOAL}"),
+        ] {
+            assert!(new(&invalid, &values).ordered_choice.is_none(), "{invalid}");
+        }
+        for variant in 0..15 {
+            let mut snapshot = ordering_page("Ascending");
+            match variant {
+                0 => snapshot["choices"][0]["disabled"] = json!(true),
+                1 => snapshot["choices"][0]["multiple"] = json!(true),
+                2 => snapshot["choices"][0]["formOwner"] = Value::Null,
+                3 => snapshot["choices"][1]["formOwner"] = json!(2),
+                4 => snapshot["choices"][1]["inputType"] = json!("button"),
+                5 => snapshot["choices"][1]["effect"]["destination"] = Value::Null,
+                6 => snapshot["choices"][0]["options"][1]["disabled"] = json!(true),
+                7 | 8 => {
+                    let mut duplicate =
+                        snapshot["choices"][if variant == 7 { 0 } else { 1 }].clone();
+                    duplicate["id"] = json!("duplicate");
+                    snapshot["choices"].as_array_mut().unwrap().push(duplicate);
+                }
+                9 => {
+                    snapshot["choices"][0]["options"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"value":"Descending","label":"Other","disabled":true}));
+                }
+                10 => snapshot["choices"][0]["effect"]["sensitiveForm"] = json!(true),
+                11 => {
+                    let mut duplicate = button("opaque", "Apply order");
+                    duplicate["formOwner"] = json!(1);
+                    snapshot["choices"].as_array_mut().unwrap().push(duplicate);
+                }
+                12 => {
+                    let mut duplicate = snapshot["choices"][1].clone();
+                    duplicate["id"] = json!("other-submit");
+                    duplicate["label"] = json!("Apply and send");
+                    snapshot["choices"].as_array_mut().unwrap().push(duplicate);
+                }
+                13 => snapshot["choices"][0]["nativeFormId"] = Value::Null,
+                _ => snapshot["choices"][1]["nativeFormId"] = json!(4),
+            }
+            assert!(
+                choose(&mut new(ORDERING_GOAL, &values), &snapshot, &values)
+                    .0
+                    .is_none(),
+                "{variant}"
+            );
+        }
+    }
+
+    #[test]
+    fn t15_u30_ordering_stops_after_unknown_or_binding_loss() {
+        let values = json!({});
+        for variant in 0..9 {
+            let initial = ordering_page("Ascending");
+            let mut prep = new(ORDERING_GOAL, &values);
+            let selected = choose(&mut prep, &initial, &values).0.unwrap();
+            prep.dispatched(&initial, &selected, variant != 0);
+            let mut next = ordering_page("Descending");
+            match variant {
+                1 => next["choices"][0]["current"] = json!("Ascending"),
+                2 => next["choices"][0]["id"] = json!("replacement"),
+                3 => next["choices"][0]["options"][1]["label"] = json!("Other"),
+                4 => next["choices"][1]["formOwner"] = json!(2),
+                5 => next["url"] = json!("https://example.test/other"),
+                7 => {
+                    // Retained nodes were moved to an equivalent replacement native form.
+                    for choice in next["choices"].as_array_mut().unwrap() {
+                        choice["nativeFormId"] = json!(4);
+                    }
+                }
+                8 => next["choices"][1]["label"] = json!("Apply changed ordering"),
+                _ => {}
+            }
+            if variant == 6 {
+                prep.observe(&next, Some((2, "changed-loader")));
+            }
+            let (selected, menu) = choose(&mut prep, &next, &values);
+            assert!(selected.is_none(), "{variant}");
+            assert!(
+                !menu.iter().any(|action| action.target == "apply"),
+                "{variant}"
+            );
+            assert!(
+                choose(&mut prep, &initial, &values).0.is_none(),
+                "{variant}"
+            );
+        }
+        let snapshot = ordering_page("Descending");
+        let mut prep = new(ORDERING_GOAL, &values);
+        let (_, menu) = choose(&mut prep, &snapshot, &values);
+        let submit = menu.iter().find(|action| action.target == "apply").unwrap();
+        prep.dispatched(&snapshot, submit, false);
+        assert!(
+            !choose(&mut prep, &snapshot, &values)
+                .1
+                .iter()
+                .any(|action| action.target == "apply")
+        );
+    }
+
+    #[test]
+    fn t15_u31_ordering_suppresses_renamed_and_competing_submissions() {
+        let values = json!({});
+        for completed in [None, Some(false), Some(true)] {
+            let snapshot = ordering_page("Descending");
+            let mut prep = new(ORDERING_GOAL, &values);
+            let (_, menu) = choose(&mut prep, &snapshot, &values);
+            let submit = menu.iter().find(|action| action.target == "apply").unwrap();
+            if let Some(completed) = completed {
+                prep.dispatched(&snapshot, submit, completed);
+            }
+            let mut changed = ordering_page("Descending");
+            changed["choices"][1]["label"] = json!("Apply changed ordering");
+            changed["url"] = json!("https://example.test/task?view=updated");
+            let mut entering = input("entering", "Filter", "retained filter");
+            entering["formOwner"] = json!(1);
+            entering["nativeFormId"] = json!(3);
+            entering["effect"] = changed["choices"][0]["effect"].clone();
+            changed["choices"].as_array_mut().unwrap().push(entering);
+            prep.observe(&changed, Some((1, "https://example.test/task")));
+            let mut menu = actions(&changed, &values, true).unwrap();
+            assert!(
+                menu.iter()
+                    .any(|action| action.target == "entering" && action.operation == "enter")
+            );
+            assert!(
+                prep.select(&changed, values.as_object().unwrap(), &mut menu)
+                    .is_none()
+            );
+            let ordered = prep.ordered_choice.as_ref().unwrap();
+            assert!(ordered.stopped);
+            assert!(ordered.same_document);
+            assert!(!menu.iter().any(|action| action.target == "apply"));
+            assert!(
+                !menu
+                    .iter()
+                    .any(|action| action.target == "entering" && action.operation == "enter")
+            );
+        }
+        let initial = ordering_page("Ascending");
+        let mut prep = new(ORDERING_GOAL, &values);
+        let selected = choose(&mut prep, &initial, &values).0.unwrap();
+        prep.dispatched(&initial, &selected, true);
+        let mut changed = ordering_page("Descending");
+        changed["choices"][1]["label"] = json!("Apply changed ordering");
+        let mut competitor = changed["choices"][1].clone();
+        competitor["id"] = json!("competing-submit");
+        competitor["label"] = json!("Apply updated ordering");
+        let mut entering = input("entering", "Filter", "retained filter");
+        entering["formOwner"] = json!(1);
+        entering["nativeFormId"] = json!(3);
+        entering["effect"] = changed["choices"][0]["effect"].clone();
+        let mut unrelated = competitor.clone();
+        unrelated["id"] = json!("unrelated");
+        unrelated["formOwner"] = json!(2);
+        unrelated["nativeFormId"] = json!(4);
+        let mut same_caption = unrelated.clone();
+        same_caption["id"] = json!("unrelated-same-caption");
+        same_caption["label"] = json!("Apply order");
+        let custom = button("custom-apply", "Apply order");
+        changed["choices"].as_array_mut().unwrap().extend([
+            competitor,
+            entering,
+            unrelated,
+            same_caption,
+            custom,
+        ]);
+        assert!(
+            actions(&changed, &values, true)
+                .unwrap()
+                .iter()
+                .any(|action| { action.target == "entering" && action.operation == "enter" })
+        );
+        let (selected, menu) = choose(&mut prep, &changed, &values);
+        assert!(selected.is_none());
+        assert!(!menu.iter().any(|action| action.target == "apply"
+            || action.target == "competing-submit"
+            || action.target == "entering" && action.operation == "enter"));
+        assert!(
+            menu.iter()
+                .any(|action| action.target == "unrelated" && action.operation == "submit")
+        );
+        assert!(
+            menu.iter()
+                .any(|action| action.target == "unrelated-same-caption")
+        );
+        assert!(menu.iter().any(|action| action.target == "custom-apply"));
+
+        // Document-local target numbers must not suppress an unrelated target after navigation.
+        changed["choices"][1]["nativeFormId"] = json!(8);
+        changed["choices"][5]["effect"]["destination"] =
+            json!(["https://example.test/other", "post", ""]);
+        let mut rendered = ordering_page("Descending")["choices"][1].clone();
+        rendered["id"] = json!("rendered-apply");
+        rendered["nativeFormId"] = json!(9);
+        changed["choices"].as_array_mut().unwrap().push(rendered);
+        prep.observe(&changed, Some((2, "new-loader")));
+        let mut menu = actions(&changed, &values, true).unwrap();
+        assert!(
+            prep.select(&changed, values.as_object().unwrap(), &mut menu)
+                .is_none()
+        );
+        assert!(menu.iter().any(|action| action.target == "apply"));
+        assert!(!menu.iter().any(|action| action.target == "rendered-apply"));
+        assert!(
+            menu.iter()
+                .any(|action| action.target == "unrelated-same-caption")
+        );
+        assert!(menu.iter().any(|action| action.target == "custom-apply"));
     }
 }

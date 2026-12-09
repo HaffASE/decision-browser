@@ -1702,8 +1702,36 @@ impl MatrixPage {
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<String> {
         let mut ids = std::collections::HashSet::new();
-        if operation != "click"
-            || value.is_some()
+        let target_choice = controls.iter().find(|choice| choice["id"] == target);
+        let supported_operation = match (operation, target_choice) {
+            ("click", _) => value.is_none(),
+            ("submit", Some(choice)) => {
+                value.is_none()
+                    && choice["operation"] == "click"
+                    && matches!(choice["tag"].as_str(), Some("BUTTON" | "INPUT"))
+                    && matches!(choice["inputType"].as_str(), Some("submit" | "image"))
+                    && choice["effect"]["destination"].is_array()
+            }
+            ("select", Some(choice)) => {
+                choice["tag"] == "SELECT"
+                    && choice["operation"] == "select"
+                    && choice["multiple"] != true
+                    && value.is_some_and(|value| {
+                        !value.is_empty()
+                            && choice["options"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter(|option| {
+                                    option["value"] == value && option["disabled"] != true
+                                })
+                                .count()
+                                == 1
+                    })
+            }
+            _ => false,
+        };
+        if !supported_operation
             || controls.is_empty()
             || controls.len() > 4096
             || controls.iter().any(|choice| {
@@ -2347,12 +2375,11 @@ impl MatrixPage {
                                 value.ok_or_else(|| failure("select value missing"))?,
                             )?;
                             let form_check = action_precondition.as_deref().unwrap_or("true");
-                            let option_match =
-                                if matches!(precondition, Some(ActionPrecondition::Form(_))) {
-                                    "o.value===v"
-                                } else {
-                                    "o.value===v||o.textContent.trim()===v"
-                                };
+                            let option_match = if precondition.is_some() {
+                                "o.value===v"
+                            } else {
+                                "o.value===v||o.textContent.trim()===v"
+                            };
                             self.begin_input("before_select", guard)?;
                             if self.eval(&format!(
                             r#"(() => {{
@@ -3363,6 +3390,131 @@ mod tests {
 
     fn t15_controls_precondition(snapshot: &Value) -> ActionPrecondition {
         ActionPrecondition::Controls(snapshot["choices"].as_array().unwrap().clone())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn t15_ordering_controls_guard_select_and_native_submit() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start_product("select")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(30), &|| Ok(()), |page| {
+            let original = page.snapshot()?;
+            let ordering_controls = |snapshot: &Value| {
+                ["Sort order", "Apply order"].map(|label| {
+                    snapshot["choices"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|choice| choice["label"] == label)
+                        .unwrap()
+                        .clone()
+                })
+            };
+            let original_controls = ordering_controls(&original);
+            page.cdp.evaluate(
+                "(() => {const prior=document.createElement('form');prior.id='prior';prior.innerHTML='<label>Other<input></label>';document.body.prepend(prior);return true})()",
+                &page.session,
+            )?;
+            let renumbered = ordering_controls(&page.snapshot()?);
+            for (before, after) in original_controls.iter().zip(&renumbered) {
+                assert_eq!(before["id"], after["id"]);
+                assert_eq!(before["nativeFormId"], after["nativeFormId"]);
+                assert_ne!(before["formOwner"], after["formOwner"]);
+            }
+            page.cdp.evaluate(
+                "(() => {document.querySelector('#prior').remove();const old=document.querySelector('form');const next=old.cloneNode(false);old.replaceWith(next);next.append(...old.childNodes);return true})()",
+                &page.session,
+            )?;
+            let reassociated = ordering_controls(&page.snapshot()?);
+            for (before, after) in original_controls.iter().zip(&reassociated) {
+                assert_eq!(before["id"], after["id"]);
+                assert_eq!(before["formOwner"], after["formOwner"]);
+                assert_ne!(before["nativeFormId"], after["nativeFormId"]);
+            }
+            let snapshot = page.snapshot()?;
+            let target = offered_control(&snapshot, "Sort order")?.unwrap();
+            let condition = t15_controls_precondition(&snapshot);
+            page.cdp.evaluate(
+                "document.querySelector('option[value=newest]').textContent='Different';true",
+                &page.session,
+            )?;
+            let error = page
+                .act_guarded_with_precondition(
+                    "select",
+                    &target,
+                    Some("newest"),
+                    None,
+                    Some(&condition),
+                    &|| Ok(()),
+                )
+                .unwrap_err();
+            assert_eq!(error.to_string(), "target semantics changed after snapshot");
+            assert!(!page.input_started());
+            assert!(fixture.oracle()?["observed"].as_array().unwrap().is_empty());
+
+            page.cdp.evaluate(
+                "document.querySelector('option[value=newest]').textContent='Newest first';true",
+                &page.session,
+            )?;
+            let snapshot = page.snapshot()?;
+            let target = offered_control(&snapshot, "Sort order")?.unwrap();
+            let condition = t15_controls_precondition(&snapshot);
+            page.act_guarded_with_precondition(
+                "select",
+                &target,
+                Some("newest"),
+                None,
+                Some(&condition),
+                &|| Ok(()),
+            )?;
+            assert_eq!(
+                page.eval("document.querySelector('#sort').value")?,
+                "newest"
+            );
+            assert!(fixture.oracle()?["observed"].as_array().unwrap().is_empty());
+
+            let snapshot = page.snapshot()?;
+            let submit = offered_control(&snapshot, "Apply order")?.unwrap();
+            let condition = t15_controls_precondition(&snapshot);
+            page.cdp.evaluate(
+                "document.querySelector('button').addEventListener('mousedown',()=>{document.querySelector('#sort').value='oldest'},{once:true});true",
+                &page.session,
+            )?;
+            let error = page
+                .act_guarded_with_precondition(
+                    "submit",
+                    &submit,
+                    None,
+                    None,
+                    Some(&condition),
+                    &|| Ok(()),
+                )
+                .unwrap_err();
+            assert_eq!(error.to_string(), "target semantics changed after snapshot");
+            assert!(page.input_started());
+            assert!(fixture.oracle()?["observed"].as_array().unwrap().is_empty());
+
+            page.cdp.evaluate(
+                "document.querySelector('#sort').value='newest';true",
+                &page.session,
+            )?;
+            let snapshot = page.snapshot()?;
+            let submit = offered_control(&snapshot, "Apply order")?.unwrap();
+            let condition = t15_controls_precondition(&snapshot);
+            page.act_guarded_with_precondition(
+                "submit",
+                &submit,
+                None,
+                None,
+                Some(&condition),
+                &|| Ok(()),
+            )?;
+            page.snapshot()?;
+            assert_eq!(
+                fixture.oracle()?["observed"],
+                json!([{"name":"sort","query":null,"order":"newest"}])
+            );
+            Ok(())
+        })
     }
 
     #[test]
