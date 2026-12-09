@@ -10,30 +10,29 @@ import shutil
 import subprocess
 import tarfile
 
-SOURCE = "0f150980431603ca6b3e8363e4894b2d0c6c9070"
-TREE = "c11552cfd54dd933c05bc4be29aba14b93d469d3"
+SOURCE = "fe39a3c814b92c1cca60f1a3513b41e9a36f87b2"
+TREE = "9ac8ce12e74d2f245446b86777daa87ea2d097a8"
 BRANCH = "refs/heads/codex/t15-t18-linux-8ff5f14-20261207"
-CAMPAIGN = "t15-t18-0f15098-first-20261207"
-WRAPPER_SHA = "b643721375343f7f6f528fc61d205ebd7ecf7e47900594f09e37d8110677e723"
-CI_WRAPPER_SHA = "1df57f798b930a8865983ba98f64e627b4668aa0c3c32b9224444dc862216993"
+CAMPAIGN = "t15-fe39a3c-first-20261209"
+WRAPPER_SHA = "81c2887288c9d838b640d7544bc416bb48a73fab9696a5db63fca3ae84ed1894"
 FIXTURES = {"cases": ("cases.json", "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e"),
             "workflows": ("workflows.html", "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503")}
 ASSETS = {
     "linux": {
         "target": "x86_64-unknown-linux-gnu", "architecture": "x86_64",
         "archive": "decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz",
-        "archive_sha256": "f586bf65d2ec89db27afe61abbf56fd5e877909c1fce23b63ce4d201d439d437",
-        "product_sha256": "af9be9d1f8ff133ca97adb872883d6488d98989043f69e1d23f2591806b721c1",
-        "harness_archive": "decision-browser-product-matrix-0f150980-x86_64-unknown-linux-gnu.tar.gz",
-        "harness_archive_sha256": "e3aaa57a53e6ec37525f9883057a20a35027caaff49211f009d418053b70030b",
-        "harness_sha256": "2c3e8bb7cafaf65cb54d2e9529ab06f366accce7c799f3b03434183130d23ffc",
+        "archive_sha256": "99caadf8fa9ad30f02eb11cf0a49b9c57369800b4dc23e2d4716eabc72f1a77f",
+        "product_sha256": "b441e5f202566f4533c0ac35aa5b94485524cb0cedcc68a435369603ff73e437",
+        "harness_archive": "decision-browser-product-matrix-fe39a3c8-x86_64-unknown-linux-gnu.tar.gz",
+        "harness_archive_sha256": "120b29d53afc670fc6e8f37a94dc15ea939fb5b83c6d79b18b97c34b27f6a482",
+        "harness_sha256": "c68e56ca4a6eef2521548589b1fa5680e48d32b1670c3c02c7a3246ed8987587",
     },
     "macos": {
         "target": "aarch64-apple-darwin", "architecture": "aarch64",
         "archive": "decision-browser-0.4.0-aarch64-apple-darwin.tar.gz",
-        "archive_sha256": "d4a3a8eaa6ddccd5311029f6ee9d03c1d4a93c5082289a5a67afbd7fa75abf5e",
-        "product_sha256": "44a1d692dcaf32014b26c8f63f4bcec9a12f6e21c80859eb64c73248537130b7",
-        "harness_sha256": "ebaf22ccc222ef17b23eeb63045cf7431e8fe714c2e0d0caa7a4a42f3205dd0f",
+        "archive_sha256": "83189180f27720029bc2c4624e355ce3e05f43cabb4fc1eb52b63fa78d87fcf0",
+        "product_sha256": "dad21c42d95fe77f7546a93bf22306d9f4527f0c98998aeb3e4d8ffc53961336",
+        "harness_sha256": "de55693133f82d4996a9e6c40e0e37bb5109e08df386e30c8cde7b83cc317a85",
     },
 }
 ROUTES = {
@@ -41,6 +40,8 @@ ROUTES = {
     "luna": {"model": "gpt-6-luna", "endpoint": "https://api.openai.com/v1/decisions"},
     "gemini": {"model": "gemini-decision-1", "endpoint": "https://opencode.ai/inference/systemone/v1/systemone"},
 }
+NATIVE_GATES = ["python-free", "rustfmt", "clippy", "rust-tests", "headed-background",
+                "node-tests", "native-release", "archive-smoke", "t17-lifecycle"]
 
 
 def require(condition, code):
@@ -99,7 +100,7 @@ def verify_event(repo, plan, system):
     require(event.get("before") == plan["previous_commit"] and event.get("after") == os.environ.get("GITHUB_SHA"), "push_identity_changed")
     require(not event.get("forced") and not event.get("deleted"), "non_fast_forward_push")
     require(plan["stage"] == f"{system}-paid" and plan["source_commit"] == SOURCE, "stage_changed")
-    require(plan["ci_wrapper_sha256"] == CI_WRAPPER_SHA, "ci_wrapper_policy_changed")
+    require(plan["wrapper_sha256"] == WRAPPER_SHA, "wrapper_policy_changed")
     require(len(plan["previous_commit"]) == 40 and all(character in "0123456789abcdef" for character in plan["previous_commit"]), "previous_commit_invalid")
     actual_os = "macos" if platform.system() == "Darwin" else platform.system().lower()
     require(actual_os == system and platform.machine() == ("arm64" if system == "macos" else "x86_64"), "host_architecture_changed")
@@ -110,15 +111,62 @@ def verify_event(repo, plan, system):
     git("merge-base", "--is-ancestor", SOURCE, "HEAD")
     require(git("status", "--porcelain", "--untracked-files=no") == b"", "checkout_dirty")
     changed = git("diff", "--name-only", "-z", SOURCE, "HEAD").decode().split("\0")
-    allowed = lambda name: name == ".github/workflows/t15-t18-candidate-ci.yml" or name.startswith("ci/qualification-0f15098/")
+    allowed = lambda name: name == ".github/workflows/t15-t18-candidate-ci.yml" or name.startswith("ci/qualification-fe39a3c/")
     require(all(not name or allowed(name) for name in changed), "product_source_changed")
 
 
-def prepare(repo, root, system, plan):
+def verify_t17(directory, plan, retained=False):
+    pins = plan["t17"]
+    receipt_path = directory / ("verification.json" if retained else "t17/verification.json")
+    paths = {"receipt": receipt_path, "native_verification": directory / "native-verification.json",
+             "native_preflight": directory / "native-preflight.json"}
+    documents = {name: json.loads(checked(path, pins[name + "_sha256"]).read_bytes())
+                 for name, path in paths.items()}
+    receipt = documents["receipt"]
+    require(receipt["status"] == "PASS" and receipt["source_commit"] == SOURCE
+            and receipt["platform"] == "linux" and receipt["architecture"] == "x86_64"
+            and receipt["package_sha256"] == ASSETS["linux"]["archive_sha256"]
+            and receipt["binary_sha256"] == ASSETS["linux"]["product_sha256"]
+            and receipt["native_linux_execution"] is True
+            and receipt["paid_provider_calls"] == 0 and receipt["external_model_calls"] == 0
+            and receipt["uninstall_verified"] is True and receipt["unrelated_settings_preserved"] is True,
+            "accepted_t17_incomplete")
+    require(receipt["installed_browser"]["status"] == "PASS"
+            and receipt["installed_browser"]["external_provider_calls"] == 0
+            and receipt["interrupted_install_recovery"]["status"] == "PASS"
+            and receipt["interrupted_install_recovery"]["original_bytes_restored"] is True,
+            "accepted_t17_effects_incomplete")
+    final = documents["native_verification"]
+    require(final["status"] == "PASS" and final["source_commit"] == SOURCE
+            and final["ci_commit"] == pins["ci_commit"] and final["source_worktree_clean"] is True
+            and final["test_source_patch"] is None and final["t17_lifecycle"] == "PASS"
+            and final["native_linux_amd64"] is True and final["provider_calls"] == 0
+            and final["gates"] == [{"name": name, "exit_code": 0} for name in NATIVE_GATES],
+            "accepted_native_gates_incomplete")
+    preflight = documents["native_preflight"]
+    require(preflight["status"] == "PASS" and preflight["provider_calls"] == 0
+            and preflight["source"]["source_commit"] == SOURCE
+            and preflight["source"]["source_tree"] == TREE
+            and preflight["source"]["ci_commit"] == pins["ci_commit"]
+            and preflight["github"]["run_id"] == pins["run_id"]
+            and preflight["github"]["run_attempt"] == "1"
+            and preflight["github"]["repository"] == "HaffASE/decision-browser",
+            "accepted_native_provenance_changed")
+    host = preflight["host"]
+    require(all(host[key] == expected for key, expected in {
+        "platform": "linux", "arch": "x64", "uname": "x86_64", "dpkg": "amd64",
+        "runner_os": "Linux", "runner_arch": "X64", "runner_environment": "github-hosted",
+        "os_id": "ubuntu", "os_version": "22.04"}.items()), "accepted_native_host_changed")
+    return {"run_id": pins["run_id"], "artifact_id": pins["artifact_id"], "ci_commit": pins["ci_commit"],
+            **{name + "_sha256": pins[name + "_sha256"] for name in paths}}
+
+
+def prepare(repo, root, system, plan, t17_evidence):
     verify_event(repo, plan, system)
+    native = verify_t17(t17_evidence, plan)
     root.mkdir(mode=0o700)
     root = root.resolve(strict=True)
-    inputs = repo / "ci/qualification-0f15098" / system
+    inputs = repo / "ci/qualification-fe39a3c" / system
     expected = ASSETS[system]
     archive = checked(inputs / expected["archive"], expected["archive_sha256"])
     safe_extract(archive, root / "product")
@@ -143,16 +191,6 @@ def prepare(repo, root, system, plan):
     cases = json.loads(Path(fixtures["cases"]["path"]).read_bytes())["cases"]
     require(listed == [case["name"] for case in cases] and len(listed) == 21, "case_inventory_changed")
     checked(repo / "scripts/t15-qualification.mjs", WRAPPER_SHA)
-    ci_wrapper = checked(repo / "ci/qualification-0f15098/t15-qualification-ci.mjs", plan["ci_wrapper_sha256"])
-    verification = root / "verification"
-    (verification / "scripts").mkdir(parents=True, mode=0o700)
-    (verification / "fixtures").mkdir(mode=0o700)
-    with (verification / "scripts/t15-qualification.mjs").open("xb") as handle:
-        handle.write(ci_wrapper.read_bytes())
-    for metadata in fixtures.values():
-        original = Path(metadata["path"])
-        with (verification / "fixtures" / original.name).open("xb") as handle:
-            handle.write(original.read_bytes())
     version = subprocess.check_output([str(product), "--version"], timeout=10).decode().strip()
     require(version == "decision-browser 0.4.0", "product_version_changed")
     chrome = Path(os.environ["DECISION_BROWSER_CHROME"]).resolve(strict=True)
@@ -172,12 +210,22 @@ def prepare(repo, root, system, plan):
                 "product": {"path": str(product), "sha256": expected["product_sha256"]},
                 "harness": {"path": str(harness), "sha256": expected["harness_sha256"]},
                 "package": {"path": str(archive), "sha256": expected["archive_sha256"]},
-                "fixtures": fixtures, "route_configuration": ROUTES, "wrapper_sha256": plan["ci_wrapper_sha256"]}
+                "fixtures": fixtures, "route_configuration": ROUTES, "wrapper_sha256": WRAPPER_SHA}
     save(root / "platform-manifest.json", manifest)
+    retained = root / "t17"
+    retained.mkdir(mode=0o700)
+    for source_name, target_name in [("t17/verification.json", "verification.json"),
+                                     ("native-verification.json", "native-verification.json"),
+                                     ("native-preflight.json", "native-preflight.json")]:
+        with (retained / target_name).open("xb") as handle:
+            handle.write((t17_evidence / source_name).read_bytes())
+        os.chmod(retained / target_name, 0o600)
+    verify_t17(retained, plan, retained=True)
     save(root / "host.json", {"platform": system, "architecture": platform.machine(), "source_commit": SOURCE,
                               "ci_commit": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
                               "run_attempt": 1, "previous_commit": plan["previous_commit"], "case_inventory": listed,
-                              "product_version": version, "chrome_version": chrome_version, "browser_probe": probe_result})
+                              "product_version": version, "chrome_version": chrome_version,
+                              "browser_probe": probe_result, "t17": native})
 
 
 def import_linux(archive, root, plan):
@@ -200,18 +248,19 @@ def import_linux(archive, root, plan):
         require(not parts.is_absolute() and ".." not in parts.parts, "linux_evidence_path_invalid")
         content = checked(root.joinpath(*parts.parts), metadata["sha256"]).read_bytes()
         require(len(content) == metadata["bytes"], "linux_evidence_size_changed")
-    t15_path, t18_path = root / "t15/receipt.json", root / "t18/receipt.json"
+    t15_path = root / "t15/receipt.json"
     checked(t15_path, previous["t15_receipt_sha256"])
-    checked(t18_path, previous["t18_receipt_sha256"])
-    for receipt, count in [(json.loads(t15_path.read_bytes()), 63), (json.loads(t18_path.read_bytes()), 3)]:
-        require(receipt["source_commit"] == SOURCE and receipt["campaign_id"] == CAMPAIGN
-                and receipt["platform"] == "linux" and receipt["architecture"] == "x86_64"
-                and receipt["completeness"] == "COMPLETE"
-                and receipt["stop_reason"] is None and len(receipt["outcomes"]) == count, "linux_campaign_incomplete")
+    receipt = json.loads(t15_path.read_bytes())
+    require(receipt["source_commit"] == SOURCE and receipt["campaign_id"] == CAMPAIGN
+            and receipt["platform"] == "linux" and receipt["architecture"] == "x86_64"
+            and receipt["completeness"] == "COMPLETE" and receipt["stop_reason"] is None
+            and len(receipt["outcomes"]) == 63, "linux_campaign_incomplete")
+    require(len({row["run_id"] for row in receipt["outcomes"]}) == 63, "linux_duplicate_run_identity")
     result = json.loads((root / "campaign-result.json").read_bytes())
     require(result["source_commit"] == SOURCE and result["campaign_id"] == CAMPAIGN
             and result["platform"] == "linux" and result["completeness"] == "COMPLETE"
             and result["stop_reason"] is None, "linux_campaign_incomplete")
+    verify_t17(root / "t17", plan, retained=True)
     return t15_path
 
 
@@ -220,11 +269,12 @@ def main():
     parser.add_argument("--platform", required=True, choices=ASSETS)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--t17-evidence", type=Path, required=True)
     parser.add_argument("--linux-archive", type=Path)
     args = parser.parse_args()
     repo = Path.cwd().resolve()
     plan = json.loads(args.plan.read_bytes())
-    prepare(repo, args.root, args.platform, plan)
+    prepare(repo, args.root, args.platform, plan, args.t17_evidence.resolve(strict=True))
     if args.platform == "macos":
         require(args.linux_archive is not None, "linux_archive_required")
         import_linux(args.linux_archive, args.root / "linux", plan)

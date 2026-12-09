@@ -618,6 +618,31 @@ fn record_verification(report: &mut Value) {
     }
 }
 
+// A route can finish a fully governed sequence before making a model call.
+// Independent fixture effects and artifact checks are still applied by run_case.
+fn verified_preparation_without_provider(
+    name: &str,
+    terminal: &Value,
+    synthetic_enabled: bool,
+    exchanges: usize,
+) -> bool {
+    name == "hotel"
+        && synthetic_enabled
+        && exchanges == 1
+        && terminal["terminal"] == "verified"
+        && terminal["functional"] == "verified"
+        && ["calls", "input_bytes", "output_bytes"]
+            .iter()
+            .all(|field| terminal["usage"][field].as_u64() == Some(0))
+        && terminal["evidence"].as_array().is_some_and(|evidence| {
+            evidence
+                .iter()
+                .filter(|entry| **entry == "preparation_sequence:find_open_verified_v1")
+                .count()
+                == 1
+        })
+}
+
 fn completion_by_forms(reports: &[Value], with_forms: bool) -> Value {
     let attempts = reports
         .iter()
@@ -861,9 +886,15 @@ fn run_case(
                     .is_some_and(|artifacts| !artifacts.is_empty())
                 && (name != matrix_fixtures::PUBLIC_CASE
                     || terminal["last_url"] == matrix_fixtures::PUBLIC_DESTINATION_URL)
-                && terminal["usage"]["calls"]
+                && (terminal["usage"]["calls"]
                     .as_u64()
                     .is_some_and(|calls| calls > 0 && calls <= fixture.max_calls as u64)
+                    || verified_preparation_without_provider(
+                        name,
+                        terminal,
+                        synthetic_enabled,
+                        client.synthetic_exchanges.len()
+                    ))
         );
         if digest(binary)? != expected_hash {
             report["confirmed"] = json!(false);
@@ -915,6 +946,13 @@ fn run_case(
                 .as_str()
                 .is_some_and(|id| final_usage_known(&report["snapshot"], id))
     );
+    if report["usage_complete"] == true {
+        report["provider_exercised"] = json!(
+            report["snapshot"]["result"]["usage"]["calls"]
+                .as_u64()
+                .is_some_and(|calls| calls > 0)
+        );
+    }
     record_verification(&mut report);
     report
 }
@@ -1063,6 +1101,54 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn governed_zero_call_requires_exact_verified_hotel_evidence_and_usage() {
+        let terminal = json!({"terminal":"verified","functional":"verified",
+            "usage":{"calls":0,"input_bytes":0,"output_bytes":0},
+            "evidence":["preparation_sequence:find_open_verified_v1"]});
+        assert!(verified_preparation_without_provider(
+            "hotel", &terminal, true, 1
+        ));
+        assert!(!verified_preparation_without_provider(
+            "article", &terminal, true, 1
+        ));
+        for (enabled, exchanges) in [(false, 1), (true, 0), (true, 2)] {
+            assert!(!verified_preparation_without_provider(
+                "hotel", &terminal, enabled, exchanges
+            ));
+        }
+        for (field, value) in [
+            ("calls", json!(1)),
+            ("input_bytes", json!(1)),
+            ("output_bytes", json!(1)),
+            ("calls", Value::Null),
+        ] {
+            let mut altered = terminal.clone();
+            altered["usage"][field] = value;
+            assert!(!verified_preparation_without_provider(
+                "hotel", &altered, true, 1
+            ));
+        }
+        for (field, value) in [
+            ("evidence", json!([])),
+            (
+                "evidence",
+                json!([
+                    "preparation_sequence:find_open_verified_v1",
+                    "preparation_sequence:find_open_verified_v1"
+                ]),
+            ),
+            ("terminal", json!("verification_failed")),
+            ("functional", json!("failed")),
+        ] {
+            let mut altered = terminal.clone();
+            altered[field] = value;
+            assert!(!verified_preparation_without_provider(
+                "hotel", &altered, true, 1
+            ));
+        }
+    }
 
     #[test]
     #[cfg(unix)]

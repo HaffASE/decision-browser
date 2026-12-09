@@ -181,8 +181,10 @@ impl Adapter {
 }
 
 struct Run {
+    initial: Value,
     result: Value,
     scopes: Vec<Value>,
+    forms: Vec<Value>,
 }
 
 fn run(client: &mut Client, request: Value, expected: &[&str]) -> Run {
@@ -207,8 +209,10 @@ fn run_answering(
     let response = client.tool("start_task", json!({"request":request}));
     assert_ne!(response["result"]["isError"], true, "{response}");
     let mut snapshot = response["result"]["structuredContent"].clone();
+    let initial = snapshot.clone();
     let run_id = snapshot["result"]["run_id"].clone();
     let mut scopes = Vec::new();
+    let mut forms = Vec::new();
     let mut proposals = HashSet::new();
     let deadline = Instant::now() + Duration::from_secs(35);
     loop {
@@ -233,6 +237,7 @@ fn run_answering(
             );
             let decision = answer(&scope, proposal_index);
             scopes.push(scope.clone());
+            forms.push(form.clone());
             client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":decision}));
             let presented = client.receive();
             assert_eq!(presented["id"], 3, "{presented}");
@@ -245,8 +250,10 @@ fn run_answering(
                 && snapshot["result"]["timings"]["total"].is_number()
             {
                 return Run {
+                    initial,
                     result: snapshot["result"].clone(),
                     scopes,
+                    forms,
                 };
             }
         }
@@ -545,6 +552,233 @@ fn t15_i04_hotel_no_duplicate() {
         }),
         "{decisions:?}"
     );
+}
+
+fn hotel_search_once(policy: &'static str) {
+    let fixture = matrix_fixtures::start("hotel").unwrap();
+    let adapter = Adapter::new(move |options| {
+        let priorities: &[&str] = if policy == "persistent_search" {
+            &[
+                "Click \"Find stays\"",
+                "Fill \"Destination\"",
+                "Select \"Design\"",
+                "Check \"Free cancellation\"",
+                "Click \"Casa Flora\"",
+                "UNABLE",
+            ]
+        } else {
+            &["UNABLE"]
+        };
+        priorities
+            .iter()
+            .find_map(|prefix| {
+                options
+                    .iter()
+                    .position(|(_, label)| label.starts_with(prefix))
+            })
+            .unwrap_or_else(|| panic!("no applicable {policy} response: {options:?}"))
+    });
+    let mut client = adapter.client();
+    // One start_task invocation. A repeated search proposal is declined so that its
+    // terminal result and original server effects remain available for diagnosis.
+    let run = run_answering(&mut client, request(&fixture), |_, index| {
+        if index == 0 {
+            json!({"action":"accept","content":{"reviewed":true}})
+        } else {
+            json!({"action":"decline"})
+        }
+    });
+    let oracle = fixture.oracle().unwrap();
+    record_hotel_evidence(policy, &run, &adapter, &oracle);
+    assert_verified(&mut client, &run);
+    assert!(
+        run.result["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line == "preparation_sequence:find_open_verified_v1"),
+        "{}",
+        run.result
+    );
+    for metric in ["calls", "input_bytes", "output_bytes"] {
+        assert_eq!(run.result["usage"][metric], 0, "{}", run.result);
+    }
+    assert!(adapter.decisions.lock().unwrap().is_empty());
+    assert_eq!(oracle["success"], true, "{oracle}");
+    let events = oracle["observed"].as_array().unwrap();
+    assert_eq!(events.len(), 4, "{oracle}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["name"] == "search")
+            .count(),
+        1,
+        "{oracle}"
+    );
+    assert_eq!(events.last().unwrap()["name"], "property");
+    assert_eq!(events.last().unwrap()["data"]["property"], "casa-flora");
+    assert_hotel_search_form(&run);
+}
+
+fn assert_hotel_search_form(run: &Run) {
+    assert!(run.initial["pending_proposal"].is_null(), "{}", run.initial);
+    assert_eq!(run.initial["result"]["run_id"], run.result["run_id"]);
+    assert_eq!(run.scopes.len(), 1, "{:?}", run.scopes);
+    assert_eq!(run.forms.len(), 1);
+    assert_eq!(run.scopes[0]["description"], "Click \"Find stays\"");
+    assert_eq!(run.scopes[0]["operation"], "click");
+    assert_eq!(run.scopes[0]["action_ordinal"], 4);
+    assert_eq!(run.scopes[0]["run_id"], run.result["run_id"]);
+    assert_eq!(run.scopes[0]["action_confirmation_eligible"], true);
+    assert_eq!(
+        run.forms[0]["params"]["requestedSchema"]["required"],
+        json!(["reviewed"])
+    );
+    assert_eq!(
+        run.forms[0]["params"]["requestedSchema"]["properties"]["reviewed"]["type"],
+        "boolean"
+    );
+}
+
+fn record_hotel_evidence(policy: &str, run: &Run, adapter: &Adapter, oracle: &Value) {
+    if let Some(directory) = std::env::var_os("T15_TEST_HOTEL_EVIDENCE_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        assert!(directory.is_absolute());
+        std::fs::create_dir_all(&directory).unwrap();
+        let evidence = json!({
+            "policy":policy,"admission_evidence":"synthetic_fixture_only",
+            "initial":run.initial,"result":run.result,"scopes":run.scopes,
+            "forms":run.forms,"decisions":*adapter.decisions.lock().unwrap(),
+            "oracle":oracle
+        });
+        std::fs::write(
+            directory.join(format!("hotel-{policy}.json")),
+            serde_json::to_vec_pretty(&evidence).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i04_hotel_persistent_search_once() {
+    hotel_search_once("persistent_search");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i04_hotel_unable_search_once() {
+    hotel_search_once("unable");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i04_hotel_declined_search_has_no_search_or_property_effect() {
+    let fixture = matrix_fixtures::start("hotel").unwrap();
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Click \"Find stays\""))
+            .unwrap_or_else(|| {
+                options
+                    .iter()
+                    .position(|(_, label)| label.starts_with("UNABLE"))
+                    .unwrap()
+            })
+    });
+    let mut client = adapter.client();
+    let run = run_answering(
+        &mut client,
+        request(&fixture),
+        |_, _| json!({"action":"decline"}),
+    );
+    let oracle = fixture.oracle().unwrap();
+    record_hotel_evidence("decline", &run, &adapter, &oracle);
+    assert_hotel_search_form(&run);
+    assert_eq!(run.result["terminal"], "blocked", "{}", run.result);
+    assert!(run.result["artifact_ids"].as_array().unwrap().is_empty());
+    let observed = oracle["observed"].as_array().unwrap();
+    assert_eq!(observed.len(), 2, "{oracle}");
+    assert!(
+        observed
+            .iter()
+            .all(|event| matches!(event["name"].as_str(), Some("category" | "cancellation"))),
+        "{oracle}"
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_i04_hotel_changed_filter_during_search_approval_is_not_dispatched() {
+    let fixture = matrix_fixtures::start("hotel").unwrap();
+    let adapter = Adapter::new(|options| {
+        ["Click \"Find stays\"", "UNABLE"]
+            .iter()
+            .find_map(|prefix| {
+                options
+                    .iter()
+                    .position(|(_, label)| label.starts_with(prefix))
+            })
+            .unwrap()
+    });
+    let temporary = std::path::Path::new(if cfg!(target_os = "macos") {
+        "/private/tmp"
+    } else {
+        "/tmp"
+    })
+    .join(format!("t15hotel-stale-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let run = run_answering(&mut client, request(&fixture), |scope, index| {
+        assert_eq!(scope["description"], "Click \"Find stays\"");
+        if index == 0 {
+            evaluate_owned_chrome(
+                &temporary,
+                &fixture.url,
+                "(() => {const category=document.querySelector('#category');category.value='standard';category.dispatchEvent(new Event('change',{bubbles:true}));return category.value==='standard';})()",
+            );
+            json!({"action":"accept","content":{"reviewed":true}})
+        } else {
+            assert_eq!(index, 1, "stale search repeatedly proposed");
+            json!({"action":"decline"})
+        }
+    });
+    let oracle = fixture.oracle().unwrap();
+    record_hotel_evidence("stale_controls", &run, &adapter, &oracle);
+    assert!(run.initial["pending_proposal"].is_null());
+    assert_eq!(run.initial["result"]["run_id"], run.result["run_id"]);
+    assert!(!run.scopes.is_empty());
+    assert_eq!(run.scopes[0]["action_ordinal"], 4);
+    let evidence = run.result["evidence"].as_array().unwrap();
+    assert!(
+        evidence.iter().any(|line| {
+            let Some(line) = line.as_str() else {
+                return false;
+            };
+            line.starts_with("action_trace:")
+                && trace_field(line, "stage") == Some("revalidation")
+                && trace_field(line, "status") == Some("stale")
+        }),
+        "{}",
+        run.result
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|line| line == "browser:input_not_dispatched"),
+        "{}",
+        run.result
+    );
+    assert!(
+        oracle["observed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|event| !matches!(event["name"].as_str(), Some("search" | "property"))),
+        "{oracle}"
+    );
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
 }
 
 #[test]

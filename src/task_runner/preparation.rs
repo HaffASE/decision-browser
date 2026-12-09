@@ -1,5 +1,5 @@
 use super::{Action, native_checkbox_state, proposal};
-use crate::browser::FormActionPrecondition;
+use crate::browser::{ActionPrecondition, FormActionPrecondition};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
@@ -14,6 +14,7 @@ struct Phase {
     fills: Vec<FillIntent>,
     choices: Vec<String>,
     open: Option<String>,
+    search: Option<String>,
     reject_before_fill: bool,
 }
 
@@ -48,6 +49,32 @@ struct PendingAction {
     label: String,
     link: Option<LinkTransition>,
     choice_progress: Option<ChoiceReservation>,
+    explicit_open: bool,
+}
+
+#[derive(Clone)]
+struct SearchSequence {
+    phase: usize,
+    document: DocumentIdentity,
+    controls: Vec<Value>,
+    search_target: String,
+    completed: bool,
+    open_dispatched: Option<String>,
+}
+
+struct SequenceAction {
+    action: Action,
+    search: bool,
+    sequence: SearchSequence,
+    controls: Vec<Value>,
+}
+
+impl SequenceAction {
+    fn matches(&self, action: &Action) -> bool {
+        self.action.operation == action.operation
+            && self.action.target == action.target
+            && self.action.value == action.value
+    }
 }
 
 #[derive(Clone)]
@@ -118,6 +145,9 @@ pub(super) struct Preparation {
     consumed: HashSet<(usize, String)>,
     pending: Option<PendingAction>,
     choice_reservation: Option<ChoiceReservation>,
+    sequence_action: Option<SequenceAction>,
+    search_sequence: Option<SearchSequence>,
+    find_open_completed: bool,
     document: Option<DocumentIdentity>,
     rejected: bool,
     time: Option<TimeIntent>,
@@ -221,6 +251,9 @@ impl Preparation {
                 let opened = phase.open.as_deref().is_some_and(|open| {
                     action.operation == "click" && open.eq_ignore_ascii_case(label) && followed_link
                 });
+                if opened && pending.explicit_open {
+                    self.find_open_completed = true;
+                }
                 if opened
                     || self.phase + 1 < self.phases.len()
                         && phase.fills.is_empty()
@@ -230,6 +263,12 @@ impl Preparation {
                     self.phase += 1;
                 }
             }
+        }
+        if let Some(sequence) = &mut self.search_sequence
+            && (document.as_ref() != Some(&sequence.document)
+                || !controls_match(&sequence.controls, choices))
+        {
+            sequence.completed = false;
         }
         let candidate = self
             .time
@@ -278,6 +317,7 @@ impl Preparation {
         self.governed = false;
         self.fallback = None;
         self.choice_reservation = None;
+        self.sequence_action = None;
         if self.phases.is_empty() && self.time.is_none() {
             if self.unsupported_time {
                 self.fallback = Some("unsupported_time_clause");
@@ -285,8 +325,12 @@ impl Preparation {
             return None;
         }
         let choices = public_choices(snapshot);
+        let searched = self
+            .search_sequence
+            .as_ref()
+            .is_some_and(|sequence| sequence.phase == self.phase);
         if let Some(phase) = self.phases.get(self.phase) {
-            if !phase.reject_before_fill || self.rejected {
+            if !searched && (!phase.reject_before_fill || self.rejected) {
                 for intent in &phase.fills {
                     if let Some((key, target)) = bind_fill(intent, choices, values)
                         && !self.consumed.contains(&(self.phase, key.to_owned()))
@@ -307,8 +351,10 @@ impl Preparation {
                 }
             }
             if let Some(bound) = bind_choices(phase, choices) {
-                self.choice_reservation =
-                    reserve_choices(self.phase, self.document.as_ref(), choices, &bound);
+                if !searched {
+                    self.choice_reservation =
+                        reserve_choices(self.phase, self.document.as_ref(), choices, &bound);
+                }
                 self.governed = true;
                 available.retain(|action| !contradicts(action, &bound));
                 if let Some(open) = &phase.open
@@ -323,11 +369,15 @@ impl Preparation {
                         })
                     });
                 }
-                if let Some(action) = correction(snapshot, available, &bound) {
+                if !searched && let Some(action) = correction(snapshot, available, &bound) {
                     self.rule = "exact_choice";
                     return Some(action);
                 }
             }
+        }
+        let sequence_selection = self.select_sequence(snapshot, values, available);
+        if searched || sequence_selection.is_some() {
+            return sequence_selection;
         }
         if let Some(condition) = &self.time_condition {
             self.governed = true;
@@ -375,12 +425,17 @@ impl Preparation {
         &self,
         snapshot: &Value,
         action: &Action,
-    ) -> Option<FormActionPrecondition> {
+    ) -> Option<ActionPrecondition> {
+        if let Some(selected) = &self.sequence_action
+            && selected.matches(action)
+        {
+            return Some(ActionPrecondition::Controls(selected.controls.clone()));
+        }
         let condition = self.time_condition.as_ref()?;
         if action.operation == "select" && action.target == condition.select_target
             || self.is_same_form_submit(snapshot, action, condition)
         {
-            Some(condition.clone())
+            Some(ActionPrecondition::Form(condition.clone()))
         } else {
             None
         }
@@ -413,6 +468,26 @@ impl Preparation {
             return;
         }
         let choices = public_choices(snapshot);
+        let selected_sequence = self.sequence_action.take().filter(|selected| {
+            selected.matches(action)
+                && selected.sequence.phase == self.phase
+                && Some(&selected.sequence.document) == self.document.as_ref()
+                && controls_match(&selected.controls, choices)
+        });
+        let explicit_open = selected_sequence
+            .as_ref()
+            .is_some_and(|selected| !selected.search)
+            && completed;
+        if let Some(selected) = selected_sequence {
+            if selected.search {
+                let mut sequence = selected.sequence;
+                sequence.completed = completed;
+                self.search_sequence = Some(sequence);
+            } else if let Some(sequence) = &mut self.search_sequence {
+                sequence.completed = false;
+                sequence.open_dispatched = Some(action.target.clone());
+            }
+        }
         if self
             .time_condition
             .as_ref()
@@ -449,6 +524,7 @@ impl Preparation {
                 label: label.to_owned(),
                 link,
                 choice_progress,
+                explicit_open,
             })
         } else {
             None
@@ -469,6 +545,179 @@ impl Preparation {
             &identity[..16]
         ))
     }
+
+    pub(super) fn completion_evidence(&self) -> Option<&'static str> {
+        self.find_open_completed
+            .then_some("preparation_sequence:find_open_verified_v1")
+    }
+
+    fn select_sequence(
+        &mut self,
+        snapshot: &Value,
+        values: &Map<String, Value>,
+        available: &mut Vec<Action>,
+    ) -> Option<Action> {
+        let phase = self.phases.get(self.phase)?;
+        let search = phase.search.as_deref()?;
+        let open = phase.open.as_deref()?;
+        let choices = public_choices(snapshot);
+        let previous = self
+            .search_sequence
+            .as_ref()
+            .filter(|sequence| sequence.phase == self.phase);
+        if let Some(previous) = previous {
+            // A dispatched search is never offered again in this phase, including replacement nodes.
+            available.retain(|action| {
+                action.target != previous.search_target && !named_target(choices, action, search)
+            });
+            self.governed = true;
+        }
+        if let Some(target) = previous.and_then(|sequence| sequence.open_dispatched.as_deref()) {
+            available
+                .retain(|action| action.target != target && !named_target(choices, action, open));
+        }
+        let controls = ready_search_controls(phase, choices, values);
+        if controls.is_none() {
+            if let Some(sequence) = &mut self.search_sequence
+                && sequence.phase == self.phase
+            {
+                sequence.completed = false;
+            }
+            return None;
+        }
+        let controls = controls?;
+        let document = self.document.as_ref()?;
+        let (searching, label) = if let Some(previous) = previous {
+            if !previous.completed
+                || previous.document != *document
+                || !controls_match(&previous.controls, choices)
+            {
+                self.fallback = Some("search_predecessor_unproven");
+                return None;
+            }
+            (false, open)
+        } else {
+            if choices.iter().any(|choice| named(choice, open)) {
+                return None;
+            }
+            (true, search)
+        };
+        let matches: Vec<_> = choices
+            .iter()
+            .filter(|choice| named(choice, label))
+            .collect();
+        if matches.len() != 1 {
+            return None;
+        }
+        let target = matches[0];
+        if target["operation"] != "click"
+            || target["disabled"] == true
+            || if searching {
+                target["tag"] != "BUTTON"
+                    && !(target["tag"] == "INPUT" && target["inputType"] == "button")
+            } else {
+                target["tag"] != "A"
+            }
+        {
+            return None;
+        }
+        let actions: Vec<_> = available
+            .iter()
+            .filter(|action| {
+                action.target == target["id"]
+                    && action.operation == "click"
+                    && action.value.is_none()
+            })
+            .collect();
+        if actions.len() != 1 {
+            return None;
+        }
+        let action = actions[0].clone();
+        if !searching && link_transition(snapshot, &action, Some(document)).is_none() {
+            return None;
+        }
+        let sequence = previous.cloned().unwrap_or_else(|| SearchSequence {
+            phase: self.phase,
+            document: document.clone(),
+            controls: controls.clone(),
+            search_target: action.target.clone(),
+            completed: false,
+            open_dispatched: None,
+        });
+        let mut guarded = controls;
+        guarded.push(target.clone());
+        self.sequence_action = Some(SequenceAction {
+            action: action.clone(),
+            search: searching,
+            sequence,
+            controls: guarded,
+        });
+        self.governed = true;
+        self.fallback = None;
+        self.rule = if searching {
+            "explicit_search"
+        } else {
+            "explicit_open"
+        };
+        Some(action)
+    }
+}
+
+fn named(choice: &Value, label: &str) -> bool {
+    choice["label"]
+        .as_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case(label))
+}
+
+fn named_target(choices: &[Value], action: &Action, label: &str) -> bool {
+    choices
+        .iter()
+        .any(|choice| choice["id"] == action.target && named(choice, label))
+}
+
+fn controls_match(expected: &[Value], choices: &[Value]) -> bool {
+    expected.iter().all(|previous| {
+        let matches: Vec<_> = choices
+            .iter()
+            .filter(|choice| choice["id"] == previous["id"])
+            .collect();
+        matches.len() == 1
+            && choice_identity(matches[0]) == choice_identity(previous)
+            && matches[0]["current"] == previous["current"]
+            && matches[0]["disabled"] == previous["disabled"]
+            && matches[0]["readonly"] == previous["readonly"]
+            && matches[0]["effect"] == previous["effect"]
+    })
+}
+
+fn ready_search_controls(
+    phase: &Phase,
+    choices: &[Value],
+    values: &Map<String, Value>,
+) -> Option<Vec<Value>> {
+    if phase.fills.len() != 1 || phase.fills[0].replace_label.is_some() || phase.reject_before_fill
+    {
+        return None;
+    }
+    let intent = &phase.fills[0];
+    let (_, field) = bind_field(intent, choices, values)?;
+    field["id"].as_str()?;
+    if field["current"] != intent.value {
+        return None;
+    }
+    let bound = bind_choices(phase, choices)?;
+    if !bound.iter().all(|choice| choice.current_matches) {
+        return None;
+    }
+    let mut controls = vec![field.clone()];
+    for item in bound {
+        let choice = choices.iter().find(|choice| choice["id"] == item.target)?;
+        if choice["disabled"] == true || choice["readonly"] == true {
+            return None;
+        }
+        controls.push(choice.clone());
+    }
+    Some(controls)
 }
 
 fn time_pair_present(intent: &TimeIntent, choices: &[Value]) -> bool {
@@ -583,6 +832,14 @@ fn parse_phase(text: &str, values: &Map<String, Value>) -> Option<Phase> {
         value: value.to_owned(),
         replace_label: None,
     });
+    if strip_verb(search, "find ").is_some() {
+        // Derive the visible action label from the supplied-value clause itself.
+        phase.search = Some(format!(
+            "{}{}",
+            search[..5].trim_end(),
+            &search[5 + value.len()..]
+        ));
+    }
     Some(phase)
 }
 
@@ -767,6 +1024,20 @@ fn bind_fill<'a>(
     choices: &'a [Value],
     values: &'a Map<String, Value>,
 ) -> Option<(&'a str, &'a Value)> {
+    let (key, choice) = bind_field(intent, choices, values)?;
+    let current = choice["current"].as_str()?;
+    let replaces = intent.replace_label.is_some();
+    if !current.is_empty() && !replaces || current == intent.value {
+        return None;
+    }
+    Some((key, choice))
+}
+
+fn bind_field<'a>(
+    intent: &FillIntent,
+    choices: &'a [Value],
+    values: &'a Map<String, Value>,
+) -> Option<(&'a str, &'a Value)> {
     let mut candidates = Vec::new();
     for choice in choices {
         if choice["operation"] != "fill"
@@ -812,13 +1083,7 @@ fn bind_fill<'a>(
     if candidates.len() != 1 {
         return None;
     }
-    let (key, choice) = candidates.pop()?;
-    let current = choice["current"].as_str()?;
-    let replaces = intent.replace_label.is_some();
-    if !current.is_empty() && !replaces || current == intent.value {
-        return None;
-    }
-    Some((key, choice))
+    candidates.pop()
 }
 
 fn bind_choices(phase: &Phase, choices: &[Value]) -> Option<Vec<ExactChoice>> {
@@ -1201,7 +1466,12 @@ mod tests {
         prep.dispatched(&snapshot, &cancellation, true);
         snapshot["choices"][2]["current"] = json!("true");
         let (selected, menu) = choose(&mut prep, &snapshot, &values);
-        assert!(selected.is_none());
+        let selected = selected.unwrap();
+        assert_eq!(selected.target, "search");
+        assert_eq!(prep.rule, "explicit_search");
+        assert!(
+            matches!(prep.precondition(&snapshot, &selected), Some(ActionPrecondition::Controls(controls)) if controls.len() == 4)
+        );
         assert!(
             !menu
                 .iter()
@@ -1632,5 +1902,232 @@ mod tests {
                 .evidence(7, 3, &action)
                 .is_none()
         );
+    }
+
+    const FIND_GOAL: &str =
+        "Find Valencia stays, choose Boutique and Flexible cancellation, then open Garden House.";
+
+    fn ready_find_page() -> Value {
+        page(json!([
+            input("destination", "Destination", "Valencia"),
+            select(
+                "category",
+                "Category",
+                "Boutique",
+                &["Standard", "Boutique"]
+            ),
+            checkbox("cancel", "Flexible cancellation", true),
+            button("search", "Find stays")
+        ]))
+    }
+
+    fn reveal_property(snapshot: &mut Value) {
+        snapshot["choices"].as_array_mut().unwrap().push(json!({
+            "id":"property", "tag":"A", "label":"Garden House", "operation":"click",
+            "effect":{"href":"https://example.test/garden", "destination":null}
+        }));
+    }
+
+    #[test]
+    fn t15_u20_find_open_requires_actual_search_and_transition() {
+        let values = json!({"Destination":"Valencia"});
+        let mut snapshot = ready_find_page();
+        let mut prep = new(FIND_GOAL, &values);
+        let search = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(search.target, "search");
+        assert_eq!(prep.rule, "explicit_search");
+        assert_eq!(
+            proposal(&snapshot, &search).unwrap()["classification"],
+            "unresolved"
+        );
+        prep.dispatched(&snapshot, &search, true);
+        for _ in 0..2 {
+            let unfiltered = actions(&snapshot, &values, true).unwrap();
+            assert!(
+                unfiltered.iter().any(|action| action.target == "category"
+                    && action.value.as_deref() == Some("Standard"))
+            );
+            assert!(
+                unfiltered
+                    .iter()
+                    .any(|action| action.target == "cancel" && action.operation == "click")
+            );
+            let (selected, menu) = choose(&mut prep, &snapshot, &values);
+            assert!(selected.is_none());
+            assert!(
+                !menu.iter().any(|action| matches!(
+                    action.target.as_str(),
+                    "search" | "category" | "cancel"
+                ))
+            );
+        }
+        reveal_property(&mut snapshot);
+        let open = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(open.target, "property");
+        assert_eq!(prep.rule, "explicit_open");
+        assert_eq!(
+            proposal(&snapshot, &open).unwrap()["classification"],
+            "ordinary"
+        );
+        assert!(
+            matches!(prep.precondition(&snapshot, &open), Some(ActionPrecondition::Controls(controls)) if controls.len() == 4)
+        );
+        assert!(prep.completion_evidence().is_none());
+        prep.dispatched(&snapshot, &open, true);
+        let mut destination = page(json!([]));
+        destination["url"] = json!("https://example.test/garden");
+        choose(&mut prep, &destination, &values);
+        assert_eq!(
+            prep.completion_evidence(),
+            Some("preparation_sequence:find_open_verified_v1")
+        );
+
+        for completed in [false, true] {
+            let mut prep = new(FIND_GOAL, &values);
+            let snapshot = ready_find_page();
+            let search = choose(&mut prep, &snapshot, &values).0.unwrap();
+            let mut wrong = search.clone();
+            wrong.target = "other".to_owned();
+            prep.dispatched(&snapshot, &wrong, completed);
+            let mut results = snapshot;
+            reveal_property(&mut results);
+            assert!(choose(&mut prep, &results, &values).0.is_none());
+            assert!(prep.search_sequence.is_none());
+            assert!(prep.completion_evidence().is_none());
+        }
+    }
+
+    #[test]
+    fn t15_u21_find_open_rejects_ambiguous_early_and_missing_targets() {
+        let values = json!({"Destination":"Valencia"});
+        for variant in 0..5 {
+            let mut snapshot = ready_find_page();
+            match variant {
+                0 => reveal_property(&mut snapshot),
+                1 => {
+                    let mut duplicate = snapshot["choices"][3].clone();
+                    duplicate["id"] = json!("duplicate");
+                    snapshot["choices"].as_array_mut().unwrap().push(duplicate);
+                }
+                2 => {
+                    let mut duplicate = snapshot["choices"][0].clone();
+                    duplicate["id"] = json!("duplicate");
+                    snapshot["choices"].as_array_mut().unwrap().push(duplicate);
+                }
+                3 => snapshot["choices"][3]["tag"] = json!("DIV"),
+                _ => {
+                    snapshot["choices"].as_array_mut().unwrap().pop();
+                }
+            }
+            assert!(
+                choose(&mut new(FIND_GOAL, &values), &snapshot, &values)
+                    .0
+                    .is_none(),
+                "{variant}"
+            );
+        }
+        let mut snapshot = ready_find_page();
+        let mut prep = new(FIND_GOAL, &values);
+        let search = choose(&mut prep, &snapshot, &values).0.unwrap();
+        prep.dispatched(&snapshot, &search, true);
+        reveal_property(&mut snapshot);
+        let mut duplicate = snapshot["choices"][4].clone();
+        duplicate["id"] = json!("duplicate");
+        snapshot["choices"].as_array_mut().unwrap().push(duplicate);
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+        snapshot["choices"].as_array_mut().unwrap().pop();
+        snapshot["choices"][4]["effect"]["href"] = Value::Null;
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+
+        // A supplied value may occur inside the verb as well as in its argument.
+        let values = json!({"Destination":"ind"});
+        let mut snapshot = ready_find_page();
+        snapshot["choices"][0]["current"] = json!("ind");
+        let mut prep = new(
+            "Find ind stays, choose Boutique and Flexible cancellation, then open Garden House.",
+            &values,
+        );
+        assert_eq!(
+            choose(&mut prep, &snapshot, &values).0.unwrap().target,
+            "search"
+        );
+    }
+
+    #[test]
+    fn t15_u22_find_open_never_replays_after_unknown_or_freshness_loss() {
+        let values = json!({"Destination":"Valencia"});
+        for variant in 0..5 {
+            let original = ready_find_page();
+            let mut prep = new(FIND_GOAL, &values);
+            let search = choose(&mut prep, &original, &values).0.unwrap();
+            prep.dispatched(&original, &search, variant != 0);
+            let mut changed = original.clone();
+            match variant {
+                1 => changed["choices"][1]["options"][0]["label"] = json!("Changed"),
+                2 => changed["url"] = json!("https://example.test/replacement"),
+                3 => changed["choices"][0]["current"] = json!("Another destination"),
+                4 => {
+                    let mut duplicate = changed["choices"][0].clone();
+                    duplicate["id"] = json!("duplicate");
+                    changed["choices"].as_array_mut().unwrap().push(duplicate);
+                }
+                _ => {}
+            }
+            changed["choices"][3]["id"] = json!("search-replacement");
+            let (selected, menu) = choose(&mut prep, &changed, &values);
+            assert!(selected.is_none(), "{variant}");
+            assert!(
+                !menu
+                    .iter()
+                    .any(|action| action.target == "search-replacement")
+            );
+            let mut restored = original;
+            reveal_property(&mut restored);
+            assert!(
+                choose(&mut prep, &restored, &values).0.is_none(),
+                "{variant}"
+            );
+            assert!(prep.completion_evidence().is_none());
+        }
+    }
+
+    #[test]
+    fn t15_u23_find_open_does_not_repeat_open_without_navigation() {
+        let values = json!({"Destination":"Valencia"});
+        for completed in [false, true] {
+            let mut snapshot = ready_find_page();
+            let mut prep = new(FIND_GOAL, &values);
+            let search = choose(&mut prep, &snapshot, &values).0.unwrap();
+            // Before-input stale rejection does not consume either reserved action.
+            assert_eq!(
+                choose(&mut prep, &snapshot, &values).0.unwrap().target,
+                "search"
+            );
+            prep.dispatched(&snapshot, &search, true);
+            reveal_property(&mut snapshot);
+            let open = choose(&mut prep, &snapshot, &values).0.unwrap();
+            assert_eq!(
+                choose(&mut prep, &snapshot, &values).0.unwrap().target,
+                "property"
+            );
+            prep.dispatched(&snapshot, &open, completed);
+            for replacement in [false, true] {
+                let mut unchanged = snapshot.clone();
+                if replacement {
+                    unchanged["choices"][3]["id"] = json!("search-replacement");
+                    unchanged["choices"][4]["id"] = json!("property-replacement");
+                } else {
+                    unchanged["choices"][3]["label"] = json!("Renamed search");
+                    unchanged["choices"][4]["label"] = json!("Renamed property");
+                }
+                let (selected, menu) = choose(&mut prep, &unchanged, &values);
+                assert!(selected.is_none());
+                assert!(!menu.iter().any(|action| matches!(
+                    action.target.as_str(),
+                    "search" | "search-replacement" | "property" | "property-replacement"
+                )));
+                assert!(prep.completion_evidence().is_none());
+            }
+        }
     }
 }

@@ -1455,6 +1455,9 @@ pub(crate) fn execute_with_existing_tab(
                         outcome
                             .evidence
                             .push("All independent completion checks passed.".to_owned());
+                        if let Some(evidence) = preparation.completion_evidence() {
+                            outcome.evidence.push(evidence.to_owned());
+                        }
                         return Ok(());
                     }
                     if done_recovery == DoneRecovery::VerifyFinal {
@@ -1680,10 +1683,11 @@ pub(crate) fn execute_with_existing_tab(
                     let mut prepared_expires = None;
                     let prepared: BrowserResult<Option<Instant>> = (|| {
                         let approval = if scope["classification"] == "unresolved" {
-                            page.capture_action_approval(
+                            page.capture_action_approval_with_precondition(
                                 &selected.operation,
                                 &selected.target,
                                 selected.value.as_deref(),
+                                action_precondition.as_ref(),
                                 &|| alive(budget.deadline),
                             )?
                         } else {
