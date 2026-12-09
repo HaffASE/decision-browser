@@ -939,6 +939,130 @@ fn t15_rail_prepares_both_stations_before_model_choice() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn t15_select_applies_newest_once() {
+    let fixture = matrix_fixtures::start_product("select").unwrap();
+    let temporary = std::path::Path::new(if cfg!(target_os = "macos") {
+        "/private/tmp"
+    } else {
+        "/tmp"
+    })
+    .join(format!("t15select-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let browser_directory = temporary.clone();
+    let fixture_url = fixture.url.clone();
+    let readiness = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&readiness);
+    let mut applied_oldest = false;
+    let adapter = Adapter::with_request(move |_, options| {
+        let current = inspect_owned_chrome(
+            &browser_directory,
+            &fixture_url,
+            "({order:document.querySelector('#sort')?.value,status:document.querySelector('#status')?.textContent})",
+        );
+        recorded.lock().unwrap().push(current.clone());
+        // The baseline can submit its default before honoring the explicit choice.
+        // Prefer it once so the server oracle catches the extra effect.
+        let priorities: &[&str] = if current["order"] == "oldest" && !applied_oldest {
+            applied_oldest = true;
+            &["Click \"Apply order\"", "Submit \"Apply order\""]
+        } else if current["order"] == "oldest" {
+            &["Select \"Newest first\""]
+        } else {
+            &["Click \"Apply order\"", "Submit \"Apply order\"", "DONE"]
+        };
+        priorities
+            .iter()
+            .find_map(|prefix| {
+                options
+                    .iter()
+                    .position(|(_, label)| label.starts_with(prefix))
+            })
+            .unwrap_or_else(|| panic!("no applicable native sort action: {options:?}"))
+    });
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let mut original_request = request(&fixture);
+    original_request["limits"]["max_seconds"] = json!(fixture.timeout_seconds);
+    let run = run_answering(
+        &mut client,
+        original_request.clone(),
+        |_, _| json!({"action":"decline"}),
+    );
+    let oracle = fixture.oracle().unwrap();
+    let artifact = if run.result["artifact_ids"].as_array().unwrap().is_empty() {
+        Vec::new()
+    } else {
+        super::artifact_bytes(&mut client, &run.result, "structured", 128)
+    };
+    if let Some(directory) = std::env::var_os("T15_TEST_SELECT_EVIDENCE_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        assert!(directory.is_absolute());
+        std::fs::create_dir_all(&directory).unwrap();
+        let evidence = json!({
+            "admission_evidence":"synthetic_fixture_only","request":original_request,
+            "initial":run.initial,"result":run.result,"scopes":run.scopes,
+            "forms":run.forms,"decisions":*adapter.decisions.lock().unwrap(),
+            "readiness":*readiness.lock().unwrap(),"oracle":oracle,
+            "artifact":{"bytes":artifact.len(),"sha256":super::artifact_hash(&artifact)}
+        });
+        std::fs::write(
+            directory.join("select-newest-once.json"),
+            serde_json::to_vec_pretty(&evidence).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(directory.join("select-checked-artifact.bin"), &artifact).unwrap();
+    }
+    assert_eq!(run.result["terminal"], "verified", "{}", run.result);
+    assert_eq!(run.result["functional"], "verified", "{}", run.result);
+    assert!(run.initial["pending_proposal"].is_null());
+    assert_eq!(run.initial["result"]["run_id"], run.result["run_id"]);
+    assert!(run.scopes.is_empty(), "{:?}", run.scopes);
+    assert!(run.forms.is_empty(), "{:?}", run.forms);
+    assert_eq!(oracle["success"], true, "{oracle}");
+    assert_eq!(
+        oracle["observed"],
+        json!([{"name":"sort","order":"newest","query":null}]),
+        "{oracle}"
+    );
+    let checked: Value = serde_json::from_slice(&artifact).unwrap();
+    assert_eq!(
+        checked["checks_passed"],
+        fixture.checks.as_array().unwrap().len()
+    );
+    assert_eq!(run.result["usage"]["steps"], 2);
+    assert_rule_count(&run.result, "exact_choice", 1);
+    let selected = decisions_for_rule(&run.result, "exact_choice");
+    assert_eq!(trace_field(selected[0], "operation"), Some("select"));
+    assert_eq!(trace_field(selected[0], "ordinal"), Some("1"));
+    let choices = adapter.decisions.lock().unwrap();
+    assert_eq!(run.result["usage"]["calls"], choices.len());
+    assert!(
+        !choices.is_empty(),
+        "the ordinary apply must reach the adapter"
+    );
+    let first = choices[0]["selected"].as_str().unwrap();
+    assert!(
+        first.starts_with("Click \"Apply order\"") || first.starts_with("Submit \"Apply order\""),
+        "{choices:?}"
+    );
+    assert!(
+        choices.iter().all(|choice| !choice["selected"]
+            .as_str()
+            .unwrap()
+            .starts_with("Select \"Oldest first\"")),
+        "{choices:?}"
+    );
+    let readiness = readiness.lock().unwrap();
+    assert!(!readiness.is_empty());
+    assert!(
+        readiness.iter().all(|sample| sample["order"] == "newest"),
+        "{readiness:?}"
+    );
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn t15_i06_exhibit_minimum() {
     let fixture = matrix_fixtures::start("exhibit_planner").unwrap();
     let adapter = Adapter::priorities(vec![

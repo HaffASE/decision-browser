@@ -263,6 +263,8 @@
   delete globalThis.__matrixNodes;
   globalThis.__matrixIds ??= new WeakMap();
   globalThis.__matrixNextId ??= 0;
+  globalThis.__matrixFormIds ??= new WeakMap();
+  globalThis.__matrixNextFormId ??= 0;
   const choices = [];
   const formOwners = new Map();
   let snapshotSize = 0;
@@ -294,6 +296,9 @@
       if (owner) {
         if (!formOwners.has(owner)) formOwners.set(owner, formOwners.size + 1);
         choice.formOwner = formOwners.get(owner);
+        let formId = globalThis.__matrixFormIds.get(owner);
+        if (!formId) { formId = ++globalThis.__matrixNextFormId; globalThis.__matrixFormIds.set(owner, formId); }
+        choice.nativeFormId = formId;
         if (operation === 'click' && ['BUTTON', 'INPUT'].includes(element.tagName)
           && ['submit', 'image'].includes(element.type) && !owner.hasAttribute('novalidate')
           && !element.formNoValidate) choice.validatingSubmit = true;

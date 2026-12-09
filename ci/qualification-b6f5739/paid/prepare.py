@@ -10,10 +10,10 @@ import shutil
 import subprocess
 import tarfile
 
-SOURCE = "7cbead0cca2aa0f5ec50b5273f1ae8672c8cd1f8"
-TREE = "63767e0e11a821addf124448cf58688608f4466a"
+SOURCE = "b6f5739c2ab8b6e9d6a847a65ec7a1937bdd867f"
+TREE = "dfdee215929d5ec39d6bac7d2af2e9ca4f5c3232"
 BRANCH = "refs/heads/codex/t15-t18-linux-8ff5f14-20261207"
-CAMPAIGN = "t15-7cbead0-first-20261209"
+CAMPAIGN = "t15-b6f5739-first-20261209"
 WRAPPER_SHA = "81c2887288c9d838b640d7544bc416bb48a73fab9696a5db63fca3ae84ed1894"
 FIXTURES = {"cases": ("cases.json", "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e"),
             "workflows": ("workflows.html", "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503")}
@@ -21,18 +21,18 @@ ASSETS = {
     "linux": {
         "target": "x86_64-unknown-linux-gnu", "architecture": "x86_64",
         "archive": "decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz",
-        "archive_sha256": "bdaa1fc5f91544af9b33230d605d768c272c7db6e381944cbb68e9444dc0c028",
-        "product_sha256": "a278670999e42d9a5fa9d58174e21f7a71a4a02cb57e2276f5af8f255f7fd817",
-        "harness_archive": "decision-browser-product-matrix-7cbead0c-x86_64-unknown-linux-gnu.tar.gz",
-        "harness_archive_sha256": "a56e8f9c01815cb9a78a5e5c27f71d335fe82bcc8240411c8face943cf310206",
-        "harness_sha256": "40ac927202c752daf028e97e70f707ac0804088224c5673a6b12f1ba108f8183",
+        "archive_sha256": "cc98dda596dc4fbe882b0727284457cb0de49e9f2fe244e2b82928a341f36003",
+        "product_sha256": "3b4138669ff17a6b85cd85aa8cfdaa16f7fb3d2862e80f352ef4ffbf589dd938",
+        "harness_archive": "decision-browser-product-matrix-b6f5739c-x86_64-unknown-linux-gnu.tar.gz",
+        "harness_archive_sha256": "de12002ee86957932a3dd0776bc5451614fd8c9340a95d9bdd1c998d9bde853a",
+        "harness_sha256": "9b0929e616af88709cc7c7d67c48bce7a530522dc593c81818d6d9885ba0d601",
     },
     "macos": {
         "target": "aarch64-apple-darwin", "architecture": "aarch64",
         "archive": "decision-browser-0.4.0-aarch64-apple-darwin.tar.gz",
-        "archive_sha256": "773324b8120cc1afcf110cdb7fdc6d958df03cd2edcec1e463ac8a575baad6d7",
-        "product_sha256": "ab7b026bc7a5970a492f520efca3310dfc1c8984eb6f40da119c1e20e2dfc3c4",
-        "harness_sha256": "600d024a4a218f64c70ee12249a58e7f3c1e0b4cc1c1cbafab1365948bdf05f8",
+        "archive_sha256": "4aa3cc4d02e47278ebfbc3e5263c8aafdc6d8e1e819c90e37613dd5135e023ee",
+        "product_sha256": "2d6694791e354abd51cc3a237417b495ce1acf9471c17b681e401076ac238417",
+        "harness_sha256": "1836b7b7a19f6eb0a5ca66d3f1f6e148ed5e7fd9cd3096e735dc712217ad5b20",
     },
 }
 ROUTES = {
@@ -111,7 +111,7 @@ def verify_event(repo, plan, system):
     git("merge-base", "--is-ancestor", SOURCE, "HEAD")
     require(git("status", "--porcelain", "--untracked-files=no") == b"", "checkout_dirty")
     changed = git("diff", "--name-only", "-z", SOURCE, "HEAD").decode().split("\0")
-    allowed = lambda name: name == ".github/workflows/t15-t18-candidate-ci.yml" or name.startswith("ci/qualification-7cbead0/")
+    allowed = lambda name: name == ".github/workflows/t15-t18-candidate-ci.yml" or name.startswith("ci/qualification-b6f5739/")
     require(all(not name or allowed(name) for name in changed), "product_source_changed")
 
 
@@ -161,12 +161,44 @@ def verify_t17(directory, plan, retained=False):
             **{name + "_sha256": pins[name + "_sha256"] for name in paths}}
 
 
+T18_FILES = {'t18.py': '259def58913e6b3d6aeaa2ec737eabba9c39ff5f915ccdf78a8dc223084d403c', 'verify_t18.py': '519a083f308b1a88dde56421efb5c07963becba53fd8f2e06d343b57e7ac5dec', 'cases.json': '15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e', 'expected-candidate.json': '63a435665ea23f72bfc0e486b5d9acc1a2513e910515846435c3bb1c87cbdb49'}
+
+
+def verify_t18_assets(directory):
+    for name, expected in T18_FILES.items():
+        checked(directory / name, expected)
+
+
+def verify_t18_evidence(directory, system, t15):
+    verify_t18_assets(Path(__file__).resolve().parent)
+    import verify_t18
+    proof = verify_t18.verify_one(directory)
+    expected = 3 if system == "linux" else 13
+    require(proof["platform"] == system and proof["campaign_id"] == CAMPAIGN
+            and len(proof["outcomes"]) == expected, "t18_campaign_changed")
+    require(not ({row["run_id"] for row in t15["outcomes"]}
+                 & {row["run_id"] for row in proof["outcomes"]}), "t15_t18_duplicate_run_identity")
+    return proof
+
+
+def verify_t18_pair(root, t15, current):
+    import verify_t18
+    proof = verify_t18.verify(root / "t18", root / "linux/t18")
+    linux_t15 = json.loads((root / "linux/t15/receipt.json").read_bytes())
+    linux_t18 = verify_t18.verify_one(root / "linux/t18")
+    all_t15 = {row["run_id"] for row in [*t15["outcomes"], *linux_t15["outcomes"]]}
+    all_t18 = {row["run_id"] for row in [*current["outcomes"], *linux_t18["outcomes"]]}
+    require(not (all_t15 & all_t18), "cross_platform_duplicate_run_identity")
+    return proof
+
+
 def prepare(repo, root, system, plan, t17_evidence):
+    verify_t18_assets(Path(__file__).resolve().parent)
     verify_event(repo, plan, system)
     native = verify_t17(t17_evidence, plan)
     root.mkdir(mode=0o700)
     root = root.resolve(strict=True)
-    inputs = repo / "ci/qualification-7cbead0" / system
+    inputs = repo / "ci/qualification-b6f5739" / system
     expected = ASSETS[system]
     archive = checked(inputs / expected["archive"], expected["archive_sha256"])
     safe_extract(archive, root / "product")
@@ -256,10 +288,15 @@ def import_linux(archive, root, plan):
             and receipt["completeness"] == "COMPLETE" and receipt["stop_reason"] is None
             and len(receipt["outcomes"]) == 63, "linux_campaign_incomplete")
     require(len({row["run_id"] for row in receipt["outcomes"]}) == 63, "linux_duplicate_run_identity")
+    checked(root / "t18/receipt.json", previous["t18_receipt_sha256"])
+    t18 = verify_t18_evidence(root / "t18", "linux", receipt)
     result = json.loads((root / "campaign-result.json").read_bytes())
     require(result["source_commit"] == SOURCE and result["campaign_id"] == CAMPAIGN
             and result["platform"] == "linux" and result["completeness"] == "COMPLETE"
             and result["stop_reason"] is None, "linux_campaign_incomplete")
+    require(result["t18"]["completeness"] == "COMPLETE"
+            and result["t18"]["qualification"] == t18["qualification"]
+            and result["t18"]["observability_complete"] is False, "linux_t18_campaign_incomplete")
     verify_t17(root / "t17", plan, retained=True)
     return t15_path
 

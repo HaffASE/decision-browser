@@ -1,0 +1,14 @@
+{
+  "stage": "linux-paid",
+  "source_commit": "b6f5739c2ab8b6e9d6a847a65ec7a1937bdd867f",
+  "previous_commit": "fdef1699eedd81a721ebece07300ea4c72c4fd47",
+  "wrapper_sha256": "81c2887288c9d838b640d7544bc416bb48a73fab9696a5db63fca3ae84ed1894",
+  "t17": {
+    "run_id": "48393870434",
+    "artifact_id": "16330044564",
+    "ci_commit": "4303eb20abe7b8ef4a08a672a85cfdea7d70cbc1",
+    "receipt_sha256": "0e712d630ada85314cc9a6c014e0db82a7e1b71a87e9cf9ed725b5c9e683b404",
+    "native_verification_sha256": "f871234300f8ed08343b16b4c4d138b9672455f8e3d4d4814a98fae9e01a89a2",
+    "native_preflight_sha256": "02ff1b79295bb13478985f060e6434fd627b68ad6aab806c7d6f1367322c6485"
+  }
+}

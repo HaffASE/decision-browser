@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 import time
 
-from prepare import CAMPAIGN, SOURCE, digest, require, save, verify_event, verify_t17
+from prepare import CAMPAIGN, SOURCE, digest, require, save, verify_event, verify_t17, verify_t18_assets, verify_t18_evidence, verify_t18_pair
 
 KEYS = ("TYPESAFE_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY")
 current = None
@@ -57,10 +57,10 @@ def full_receipt(path, count):
 
 def retained_paths(root):
     allowed_files = {"platform-manifest.json", "host.json", "campaign-result.json", "combined.json",
-                     "attempt-started.json", "privacy-incident.json"}
+                     "attempt-started.json", "privacy-incident.json", "t18-verification.json"}
     names = {path.name for path in root.iterdir() if path.is_file() and
-             (path.name in allowed_files or path.name.startswith(("t15.", "merge.")))}
-    directories = [root / name for name in ("t15", "linux", "t17") if (root / name).is_dir()]
+             (path.name in allowed_files or path.name.startswith(("t15.", "t18.", "merge.")))}
+    directories = [root / name for name in ("t15", "t18", "linux", "t17") if (root / name).is_dir()]
     paths = [root / name for name in sorted(names)]
     for directory in directories:
         paths.append(directory)
@@ -131,6 +131,7 @@ def main():
     plan = json.loads(args.plan.read_bytes())
     verify_event(Path.cwd().resolve(), plan, args.platform)
     verify_t17(root / "t17", plan, retained=True)
+    verify_t18_assets(Path(__file__).resolve().parent)
     require(all(os.environ.get(key) for key in KEYS), "provider_credential_missing")
     require(not (root / "campaign-result.json").exists(), "campaign_already_attempted")
     # The marker is written before the first child process and is never removed.
@@ -153,6 +154,20 @@ def main():
         result["t15"] = {key: t15[key] for key in ("completeness", "qualification", "counters")}
         _, _, leaked = scan_evidence(root, [os.environ[key].encode() for key in KEYS])
         require(not leaked, "credential_detected_in_t15")
+        code = run(["python3", "-B", "ci/qualification-b6f5739/paid/t18.py", "--manifest", manifest,
+                    "--output", str(root / "t18")], "t18", root)
+        require(code == 0 and not cancelled, "t18_process_incomplete")
+        t18 = full_receipt(root / "t18/receipt.json", 3 if args.platform == "linux" else 13)
+        _, _, leaked = scan_evidence(root, [os.environ[key].encode() for key in KEYS])
+        require(not leaked, "credential_detected_after_t18")
+        t18_proof = verify_t18_evidence(root / "t18", args.platform, t15)
+        if args.platform == "macos":
+            cross = verify_t18_pair(root, t15, t18_proof)
+        else:
+            cross = {key: t18_proof[key] for key in ("source_commit", "platform", "campaign_id", "qualification", "receipt_sha256")}
+        save(root / "t18-verification.json", {**cross, "observability_complete": False,
+                                               "full_t18_acceptance": "PENDING_OBSERVABILITY"})
+        result["t18"] = {key: t18[key] for key in ("completeness", "qualification", "observability_complete")}
         if args.platform == "macos":
             code = run(["node", wrapper, "merge",
                         "--linux", str(root / "linux/t15/receipt.json"),
@@ -161,7 +176,7 @@ def main():
             require(code in (0, 1) and not cancelled, "combined_verification_failed")
             require(json.loads((root / "combined.json").read_bytes())["completeness"] == "COMPLETE", "combined_records_incomplete")
         result["completeness"] = "COMPLETE"
-        result["qualification"] = t15["qualification"]
+        result["qualification"] = "PASS" if t15["qualification"] == t18["qualification"] == "PASS" else "INCOMPLETE"
     except Exception as error:
         result["stop_reason"] = str(error) if isinstance(error, ValueError) else "campaign_execution_failed"
     finally:
