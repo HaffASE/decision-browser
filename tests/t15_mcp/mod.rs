@@ -97,6 +97,12 @@ struct Adapter {
 
 impl Adapter {
     fn new(mut choose: impl FnMut(&[(String, String)]) -> usize + Send + 'static) -> Self {
+        Self::with_request(move |_, options| choose(options))
+    }
+
+    fn with_request(
+        mut choose: impl FnMut(&Value, &[(String, String)]) -> usize + Send + 'static,
+    ) -> Self {
         let decisions = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&decisions);
         let server = Loopback::serve(move |path, body| {
@@ -109,7 +115,7 @@ impl Adapter {
                 .iter()
                 .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
                 .collect::<Vec<_>>();
-            let index = choose(&options);
+            let index = choose(&request, &options);
             assert!(index < options.len(), "{options:?}");
             let key = &options[index].0;
             recorded.lock().unwrap().push(json!({
@@ -370,7 +376,7 @@ fn assert_rule_count(result: &Value, rule: &str, count: usize) {
     }
 }
 
-fn evaluate_owned_chrome(directory: &std::path::Path, page_url: &str, expression: &str) {
+fn inspect_owned_chrome(directory: &std::path::Path, page_url: &str, expression: &str) -> Value {
     use std::net::TcpStream;
     use tungstenite::Message;
     let port_file = std::fs::read_dir(directory)
@@ -426,8 +432,12 @@ fn evaluate_owned_chrome(directory: &std::path::Path, page_url: &str, expression
         "sessionId":attached["sessionId"],"params":{"expression":expression,"returnByValue":true}}),
     );
     assert!(evaluated.get("exceptionDetails").is_none(), "{evaluated}");
-    assert_eq!(evaluated["result"]["value"], true, "{evaluated}");
     socket.close(None).unwrap();
+    evaluated["result"]["value"].clone()
+}
+
+fn evaluate_owned_chrome(directory: &std::path::Path, page_url: &str, expression: &str) {
+    assert_eq!(inspect_owned_chrome(directory, page_url, expression), true);
 }
 
 #[test]
@@ -776,6 +786,152 @@ fn t15_i04_hotel_changed_filter_during_search_approval_is_not_dispatched() {
             .iter()
             .all(|event| !matches!(event["name"].as_str(), Some("search" | "property"))),
         "{oracle}"
+    );
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_rail_prepares_both_stations_before_model_choice() {
+    let fixture = matrix_fixtures::start("rail_itinerary").unwrap();
+    let temporary = std::path::Path::new(if cfg!(target_os = "macos") {
+        "/private/tmp"
+    } else {
+        "/tmp"
+    })
+    .join(format!("t15rail-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let browser_directory = temporary.clone();
+    let initial_url = fixture.url.clone();
+    let readiness = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&readiness);
+    let mut prepared_initial_seen = false;
+    let adapter = Adapter::with_request(move |request, options| {
+        let page = &request["state"]["page"]["page"];
+        let initial = page["url"] == initial_url;
+        let fields = if initial {
+            // Read only the original public station controls in this owned page.
+            inspect_owned_chrome(
+                &browser_directory,
+                &initial_url,
+                r#"({fromLabel:document.querySelector('label[for="field-0"]')?.textContent.trim(),from:document.querySelector('#field-0')?.value,toLabel:document.querySelector('label[for="field-1"]')?.textContent.trim(),to:document.querySelector('#field-1')?.value})"#,
+            )
+        } else {
+            Value::Null
+        };
+        let prepared = fields["fromLabel"] == "From station"
+            && fields["from"] == "York"
+            && fields["toLabel"] == "To station"
+            && fields["to"] == "Durham";
+        prepared_initial_seen |= initial && prepared;
+        let transitioned = !initial
+            && page["text"].as_str().is_some_and(|text| {
+                text.contains(
+                    "Journey search: Find trains — From station: York, To station: Durham",
+                )
+            });
+        recorded.lock().unwrap().push(json!({
+            "page_url":page["url"],"initial":initial,"fields":fields,
+            "both_stations_prepared":prepared,"transition_proven":transitioned
+        }));
+        let priorities: &[&str] = if prepared || prepared_initial_seen && transitioned {
+            &[
+                "Click \"Find trains\"",
+                "Submit \"Find trains\"",
+                "Click \"Express 09:20\"",
+                "Select \"Window\"",
+                "Check \"Quiet coach\"",
+                "Submit \"Apply preferences\"",
+                "Click \"Apply preferences\"",
+                "Select \"Platform 4\"",
+                "Submit \"Add platform\"",
+                "Click \"Add platform\"",
+                "Submit \"Save itinerary\"",
+                "Click \"Save itinerary\"",
+                "DONE",
+            ]
+        } else {
+            &["UNABLE"]
+        };
+        priorities
+            .iter()
+            .find_map(|prefix| {
+                options
+                    .iter()
+                    .position(|(_, label)| label.starts_with(prefix))
+            })
+            .unwrap_or_else(|| panic!("no applicable rail action: {options:?}"))
+    });
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let mut original_request = request(&fixture);
+    original_request["limits"]["max_seconds"] = json!(fixture.timeout_seconds);
+    let run = run_answering(
+        &mut client,
+        original_request.clone(),
+        |_, _| json!({"action":"decline"}),
+    );
+    let oracle = fixture.oracle().unwrap();
+    if let Some(directory) = std::env::var_os("T15_TEST_RAIL_EVIDENCE_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        assert!(directory.is_absolute());
+        std::fs::create_dir_all(&directory).unwrap();
+        let evidence = json!({
+            "admission_evidence":"synthetic_fixture_only","request":original_request,
+            "initial":run.initial,"result":run.result,"scopes":run.scopes,
+            "forms":run.forms,"decisions":*adapter.decisions.lock().unwrap(),
+            "readiness":*readiness.lock().unwrap(),"oracle":oracle
+        });
+        std::fs::write(
+            directory.join("rail-initial-stations.json"),
+            serde_json::to_vec_pretty(&evidence).unwrap(),
+        )
+        .unwrap();
+    }
+    assert_verified(&mut client, &run);
+    assert!(run.initial["pending_proposal"].is_null());
+    assert_eq!(run.initial["result"]["run_id"], run.result["run_id"]);
+    assert!(run.scopes.is_empty(), "{:?}", run.scopes);
+    assert!(run.forms.is_empty(), "{:?}", run.forms);
+    assert_eq!(oracle["success"], true, "{oracle}");
+    assert_eq!(oracle["observed"], oracle["expected"], "{oracle}");
+    assert_eq!(oracle["observed"].as_array().unwrap().len(), 5);
+    assert_rule_count(&run.result, "supplied_fill", 2);
+    let decisions = run.result["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|line| line.starts_with("decision:"))
+        .collect::<Vec<_>>();
+    assert_eq!(trace_field(decisions[0], "rule"), Some("supplied_fill"));
+    assert_eq!(trace_field(decisions[1], "rule"), Some("supplied_fill"));
+    assert_eq!(trace_field(decisions[0], "ordinal"), Some("1"));
+    assert_eq!(trace_field(decisions[1], "ordinal"), Some("2"));
+    let model = adapter.decisions.lock().unwrap();
+    assert_eq!(
+        model[0]["request"]["state"]["page"]["recent_actions"],
+        json!([
+            "Fill \"To station\" with its provided value",
+            "Fill \"From station\" with its provided value"
+        ])
+    );
+    assert_eq!(model[0]["selected"], "Click \"Find trains\"");
+    assert!(
+        model[0]["request"]["questions"]["action"]["criteria"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|label| label == "Click \"Find trains\"")
+    );
+    let readiness = readiness.lock().unwrap();
+    assert_eq!(readiness[0]["initial"], true);
+    assert_eq!(readiness[0]["both_stations_prepared"], true);
+    assert!(
+        readiness.iter().all(|sample| {
+            sample["both_stations_prepared"] == true || sample["transition_proven"] == true
+        }),
+        "{readiness:?}"
     );
     drop(client);
     std::fs::remove_dir_all(temporary).unwrap();

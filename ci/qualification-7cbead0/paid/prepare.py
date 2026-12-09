@@ -10,10 +10,10 @@ import shutil
 import subprocess
 import tarfile
 
-SOURCE = "fe39a3c814b92c1cca60f1a3513b41e9a36f87b2"
-TREE = "9ac8ce12e74d2f245446b86777daa87ea2d097a8"
+SOURCE = "7cbead0cca2aa0f5ec50b5273f1ae8672c8cd1f8"
+TREE = "63767e0e11a821addf124448cf58688608f4466a"
 BRANCH = "refs/heads/codex/t15-t18-linux-8ff5f14-20261207"
-CAMPAIGN = "t15-fe39a3c-first-20261209"
+CAMPAIGN = "t15-7cbead0-first-20261209"
 WRAPPER_SHA = "81c2887288c9d838b640d7544bc416bb48a73fab9696a5db63fca3ae84ed1894"
 FIXTURES = {"cases": ("cases.json", "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e"),
             "workflows": ("workflows.html", "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503")}
@@ -21,18 +21,18 @@ ASSETS = {
     "linux": {
         "target": "x86_64-unknown-linux-gnu", "architecture": "x86_64",
         "archive": "decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz",
-        "archive_sha256": "99caadf8fa9ad30f02eb11cf0a49b9c57369800b4dc23e2d4716eabc72f1a77f",
-        "product_sha256": "b441e5f202566f4533c0ac35aa5b94485524cb0cedcc68a435369603ff73e437",
-        "harness_archive": "decision-browser-product-matrix-fe39a3c8-x86_64-unknown-linux-gnu.tar.gz",
-        "harness_archive_sha256": "120b29d53afc670fc6e8f37a94dc15ea939fb5b83c6d79b18b97c34b27f6a482",
-        "harness_sha256": "c68e56ca4a6eef2521548589b1fa5680e48d32b1670c3c02c7a3246ed8987587",
+        "archive_sha256": "bdaa1fc5f91544af9b33230d605d768c272c7db6e381944cbb68e9444dc0c028",
+        "product_sha256": "a278670999e42d9a5fa9d58174e21f7a71a4a02cb57e2276f5af8f255f7fd817",
+        "harness_archive": "decision-browser-product-matrix-7cbead0c-x86_64-unknown-linux-gnu.tar.gz",
+        "harness_archive_sha256": "a56e8f9c01815cb9a78a5e5c27f71d335fe82bcc8240411c8face943cf310206",
+        "harness_sha256": "40ac927202c752daf028e97e70f707ac0804088224c5673a6b12f1ba108f8183",
     },
     "macos": {
         "target": "aarch64-apple-darwin", "architecture": "aarch64",
         "archive": "decision-browser-0.4.0-aarch64-apple-darwin.tar.gz",
-        "archive_sha256": "83189180f27720029bc2c4624e355ce3e05f43cabb4fc1eb52b63fa78d87fcf0",
-        "product_sha256": "dad21c42d95fe77f7546a93bf22306d9f4527f0c98998aeb3e4d8ffc53961336",
-        "harness_sha256": "de55693133f82d4996a9e6c40e0e37bb5109e08df386e30c8cde7b83cc317a85",
+        "archive_sha256": "773324b8120cc1afcf110cdb7fdc6d958df03cd2edcec1e463ac8a575baad6d7",
+        "product_sha256": "ab7b026bc7a5970a492f520efca3310dfc1c8984eb6f40da119c1e20e2dfc3c4",
+        "harness_sha256": "600d024a4a218f64c70ee12249a58e7f3c1e0b4cc1c1cbafab1365948bdf05f8",
     },
 }
 ROUTES = {
@@ -111,7 +111,7 @@ def verify_event(repo, plan, system):
     git("merge-base", "--is-ancestor", SOURCE, "HEAD")
     require(git("status", "--porcelain", "--untracked-files=no") == b"", "checkout_dirty")
     changed = git("diff", "--name-only", "-z", SOURCE, "HEAD").decode().split("\0")
-    allowed = lambda name: name == ".github/workflows/t15-t18-candidate-ci.yml" or name.startswith("ci/qualification-fe39a3c/")
+    allowed = lambda name: name == ".github/workflows/t15-t18-candidate-ci.yml" or name.startswith("ci/qualification-7cbead0/")
     require(all(not name or allowed(name) for name in changed), "product_source_changed")
 
 
@@ -166,7 +166,7 @@ def prepare(repo, root, system, plan, t17_evidence):
     native = verify_t17(t17_evidence, plan)
     root.mkdir(mode=0o700)
     root = root.resolve(strict=True)
-    inputs = repo / "ci/qualification-fe39a3c" / system
+    inputs = repo / "ci/qualification-7cbead0" / system
     expected = ASSETS[system]
     archive = checked(inputs / expected["archive"], expected["archive_sha256"])
     safe_extract(archive, root / "product")
