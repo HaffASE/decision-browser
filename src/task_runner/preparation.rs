@@ -38,6 +38,14 @@ struct DocumentIdentity {
     url: String,
 }
 
+struct InitialFields {
+    fills: [FillIntent; 2],
+    document: Option<DocumentIdentity>,
+    controls: Option<[Value; 2]>,
+    consumed: [bool; 2],
+    finished: bool,
+}
+
 #[derive(Clone)]
 struct LinkTransition {
     from: DocumentIdentity,
@@ -140,6 +148,7 @@ impl ChoiceReservation {
 
 #[derive(Default)]
 pub(super) struct Preparation {
+    initial_fields: Option<InitialFields>,
     phases: Vec<Phase>,
     phase: usize,
     consumed: HashSet<(usize, String)>,
@@ -169,6 +178,16 @@ impl Preparation {
         let Some(body) = body else {
             return result;
         };
+        if let Some(fills) = parse_initial_rail(body, values) {
+            result.initial_fields = Some(InitialFields {
+                fills,
+                document: None,
+                controls: None,
+                consumed: [false; 2],
+                finished: false,
+            });
+            return result;
+        }
         let mut pieces = body.split(" then ");
         let first = pieces.next().unwrap_or_default().trim_end_matches(',');
         if let Some(phase) = parse_phase(first, values) {
@@ -215,7 +234,7 @@ impl Preparation {
     }
 
     pub(super) fn observe(&mut self, snapshot: &Value, context: Option<(i64, &str)>) {
-        if self.phases.is_empty() && self.time.is_none() {
+        if self.phases.is_empty() && self.time.is_none() && self.initial_fields.is_none() {
             return;
         }
         let choices = public_choices(snapshot);
@@ -225,6 +244,14 @@ impl Preparation {
             loader: loader.to_owned(),
             url: url.to_owned(),
         });
+        if let Some(initial) = &mut self.initial_fields {
+            if initial.document.is_none() {
+                initial.document = document.clone();
+            }
+            initial.finished |= document.is_none() || document != initial.document;
+            self.document = document;
+            return;
+        }
         let pending = self.pending.take();
         let followed_link = pending
             .as_ref()
@@ -318,6 +345,14 @@ impl Preparation {
         self.fallback = None;
         self.choice_reservation = None;
         self.sequence_action = None;
+        if let Some(initial) = &mut self.initial_fields {
+            let selected = initial.select(snapshot, values, available);
+            if selected.is_some() {
+                self.rule = "supplied_fill";
+                self.governed = true;
+            }
+            return selected;
+        }
         if self.phases.is_empty() && self.time.is_none() {
             if self.unsupported_time {
                 self.fallback = Some("unsupported_time_clause");
@@ -464,6 +499,10 @@ impl Preparation {
     }
 
     pub(super) fn dispatched(&mut self, snapshot: &Value, action: &Action, completed: bool) {
+        if let Some(initial) = &mut self.initial_fields {
+            initial.dispatched(action, completed);
+            return;
+        }
         if self.phases.is_empty() && self.time.is_none() {
             return;
         }
@@ -663,6 +702,107 @@ impl Preparation {
     }
 }
 
+impl InitialFields {
+    fn select(
+        &mut self,
+        snapshot: &Value,
+        values: &Map<String, Value>,
+        available: &[Action],
+    ) -> Option<Action> {
+        if self.document.is_none() || self.finished {
+            return None;
+        }
+        let choices = public_choices(snapshot);
+        let pair = self
+            .fills
+            .each_ref()
+            .map(|fill| bind_field(fill, choices, values));
+        let [Some((from_key, from)), Some((to_key, to))] = pair else {
+            self.finished = true;
+            return None;
+        };
+        let pair = [from, to];
+        if from_key != "From station"
+            || to_key != "To station"
+            || !from["formOwner"].is_u64()
+            || from["formOwner"] != to["formOwner"]
+            || from["id"] == to["id"]
+            || pair
+                .iter()
+                .zip(&self.fills)
+                .enumerate()
+                .any(|(index, (choice, fill))| {
+                    let current = choice["current"].as_str().unwrap_or_default();
+                    !current.is_empty() && current != fill.value
+                        || self.consumed[index] && current != fill.value
+                })
+            || self.controls.as_ref().is_some_and(|previous| {
+                pair.iter().zip(previous).any(|(current, previous)| {
+                    initial_field_identity(current) != initial_field_identity(previous)
+                })
+            })
+        {
+            self.finished = true;
+            return None;
+        }
+        if self.controls.is_none() {
+            self.controls = Some([from.clone(), to.clone()]);
+        }
+        for (index, fill) in self.fills.iter().enumerate() {
+            if pair[index]["current"] == fill.value {
+                continue;
+            }
+            let target = pair[index];
+            let matches: Vec<_> = available
+                .iter()
+                .filter(|action| {
+                    action.operation == "fill"
+                        && action.target == target["id"]
+                        && action.value.as_deref() == Some(fill.value.as_str())
+                        && action.preparation_label.is_none()
+                })
+                .collect();
+            if matches.len() == 1 && ordinary(snapshot, matches[0]) {
+                return Some(matches[0].clone());
+            }
+            self.finished = true;
+            return None;
+        }
+        self.finished = true;
+        None
+    }
+
+    fn dispatched(&mut self, action: &Action, completed: bool) {
+        if self.finished {
+            return;
+        }
+        let index = self.controls.as_ref().and_then(|controls| {
+            controls
+                .iter()
+                .position(|choice| choice["id"] == action.target)
+        });
+        if let Some(index) = index {
+            // Dispatch consumes the request field even when acknowledgement is lost.
+            self.consumed[index] = true;
+            self.finished = !completed
+                || action.operation != "fill"
+                || action.value.as_deref() != Some(self.fills[index].value.as_str());
+        } else {
+            self.finished = true;
+        }
+    }
+}
+
+fn initial_field_identity(choice: &Value) -> Value {
+    let mut effect = choice["effect"].clone();
+    // Both endpoints' live formState changes after the first intended fill.
+    // Each ordinary native dispatch still validates the complete fresh effect.
+    if let Some(fields) = effect.as_object_mut() {
+        fields.remove("formState");
+    }
+    serde_json::json!([choice_identity(choice), effect])
+}
+
 fn named(choice: &Value, label: &str) -> bool {
     choice["label"]
         .as_str()
@@ -749,7 +889,9 @@ fn trusted_body<'a>(goal: &'a str, values: &Map<String, Value>) -> Option<&'a st
     } else {
         goal
     };
-    if body.contains(['"', '\'', '`', '“', '”', '‘', '’']) {
+    if body.contains(['"', '\'', '`', '“', '”', '‘', '’'])
+        && parse_initial_rail(body.trim(), values).is_none()
+    {
         return None;
     }
     Some(body.trim())
@@ -769,6 +911,51 @@ fn strip_verb<'a>(input: &'a str, verb: &str) -> Option<&'a str> {
         .get(..verb.len())?
         .eq_ignore_ascii_case(verb)
         .then_some(&input[verb.len()..])
+}
+
+fn parse_initial_rail(body: &str, values: &Map<String, Value>) -> Option<[FillIntent; 2]> {
+    if values.len() != 2 || !positive(body) {
+        return None;
+    }
+    let rest = strip_verb(body, "save a rail itinerary from ")?;
+    let (route, continuation) = rest.split_once('.')?;
+    let (from, to) = route.split_once(" to ")?;
+    let station = |name: &str| {
+        !name.is_empty()
+            && name.trim() == name
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-'))
+            && !name.contains(" to ")
+    };
+    if !station(from)
+        || !station(to)
+        || from == to
+        || values.get("From station").and_then(Value::as_str) != Some(from)
+        || values.get("To station").and_then(Value::as_str) != Some(to)
+    {
+        return None;
+    }
+    if !continuation.is_empty() {
+        let rest = strip_verb(
+            continuation.strip_prefix(' ')?,
+            "pick the earliest direct train after ",
+        )?;
+        let (after, preferences) = rest.split_once(", choose a ")?;
+        parse_minutes(after)?;
+        let preferences =
+            preferences.strip_suffix(" coach, and use that train's listed platform.")?;
+        let (seat, coach) = preferences.split_once(" seat in the ")?;
+        if [seat, coach].iter().any(|label| {
+            label.is_empty() || !label.chars().all(|c| c.is_alphanumeric() || c == '-')
+        }) {
+            return None;
+        }
+    }
+    Some([from, to].map(|value| FillIntent {
+        value: value.to_owned(),
+        replace_label: None,
+    }))
 }
 
 fn parse_phase(text: &str, values: &Map<String, Value>) -> Option<Phase> {
@@ -2129,5 +2316,281 @@ mod tests {
                 assert!(prep.completion_evidence().is_none());
             }
         }
+    }
+
+    const RAIL_GOAL: &str = "Save a rail itinerary from Bath to Bristol. Pick the earliest direct train after 09:00, choose a Window seat in the Quiet coach, and use that train's listed platform.";
+
+    fn rail_page(from: &str, to: &str) -> Value {
+        let mut snapshot = page(json!([
+            input("from", "From station", from),
+            input("to", "To station", to),
+            {"id":"find", "label":"Find trains", "tag":"BUTTON", "inputType":"submit",
+             "operation":"click", "formOwner":1,
+             "validatingSubmit":true,
+             "effect":{"destination":["https://example.test/task","get",""]}}
+        ]));
+        for field in snapshot["choices"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .take(2)
+        {
+            field["formOwner"] = json!(1);
+            field["missingRequiredValue"] = json!(field["current"] == "");
+            field["nativeInvalid"] = json!(field["current"] == "");
+            field["effect"] = json!({
+                "destination":["https://example.test/task","get",""],
+                "signals":["Journey search"],
+                "formState":[["INPUT","text","from",false,from,false,null],
+                             ["INPUT","text","to",false,to,false,null]]
+            });
+        }
+        snapshot
+    }
+
+    #[test]
+    fn t15_u24_rail_initial_pair_precedes_model_without_submitting() {
+        let values = json!({"From station":"Bath","To station":"Bristol"});
+        for (from, to, targets) in [
+            ("", "", vec!["from", "to"]),
+            ("Bath", "", vec!["to"]),
+            ("", "Bristol", vec!["from"]),
+            ("Bath", "Bristol", vec![]),
+        ] {
+            let mut prep = new(RAIL_GOAL, &values);
+            let mut snapshot = rail_page(from, to);
+            for target in targets {
+                let menu = actions(&snapshot, &values, true).unwrap();
+                let fills: Vec<_> = menu
+                    .iter()
+                    .filter(|action| action.operation == "fill" && action.target == target)
+                    .collect();
+                assert_eq!(fills.len(), 2);
+                assert_eq!(
+                    fills
+                        .iter()
+                        .filter(|action| action.preparation_label.is_none())
+                        .count(),
+                    1
+                );
+                let selected = choose(&mut prep, &snapshot, &values).0.unwrap();
+                assert_eq!(selected.target, target);
+                assert_eq!(selected.operation, "fill");
+                assert!(selected.preparation_label.is_none());
+                assert_eq!(prep.rule, "supplied_fill");
+                assert_eq!(
+                    proposal(&snapshot, &selected).unwrap()["classification"],
+                    "ordinary"
+                );
+                assert!(prep.precondition(&snapshot, &selected).is_none());
+                // A stale rejection before input does not consume preparation.
+                assert_eq!(
+                    choose(&mut prep, &snapshot, &values).0.unwrap().target,
+                    target
+                );
+                prep.dispatched(&snapshot, &selected, true);
+                let previous = snapshot;
+                snapshot = rail_page(
+                    if target == "from" {
+                        "Bath"
+                    } else {
+                        previous["choices"][0]["current"].as_str().unwrap()
+                    },
+                    if target == "to" {
+                        "Bristol"
+                    } else {
+                        previous["choices"][1]["current"].as_str().unwrap()
+                    },
+                );
+                // Native owner numbers are local to the current observation.
+                for choice in snapshot["choices"].as_array_mut().unwrap() {
+                    choice["formOwner"] = json!(17);
+                }
+            }
+            let (selected, menu) = choose(&mut prep, &snapshot, &values);
+            assert!(selected.is_none());
+            assert_eq!(prep.rule, "model");
+            assert!(
+                menu.iter()
+                    .any(|action| action.target == "find" && action.operation == "submit")
+            );
+            assert!(!menu.iter().any(|action| action.operation == "fill"));
+            assert!(prep.completion_evidence().is_none());
+        }
+    }
+
+    #[test]
+    fn t15_u25_rail_trust_requires_exact_positive_initial_route() {
+        let values = json!({"From station":"Bath","To station":"Bristol"});
+        let snapshot = rail_page("", "");
+        for goal in [
+            RAIL_GOAL.to_owned(),
+            "Save a rail itinerary from Bath to Bristol.".to_owned(),
+            format!("{RAIL_GOAL}\n\nProvided field values: {values}"),
+        ] {
+            assert!(
+                choose(&mut new(&goal, &values), &snapshot, &values)
+                    .0
+                    .is_some(),
+                "{goal}"
+            );
+        }
+        for goal in [
+            RAIL_GOAL.replace("Bath to Bristol", "Bristol to Bath"),
+            RAIL_GOAL.replace("Save a rail", "Do not save a rail"),
+            RAIL_GOAL.replace("Save a rail", "Later save a rail"),
+            RAIL_GOAL.replace("Window seat", "Window or Aisle seat"),
+            RAIL_GOAL.replace("Window seat", "Window and Aisle seat"),
+            RAIL_GOAL.replace("Window seat", "\"Window\" seat"),
+            RAIL_GOAL.replace("Quiet coach", "‘Quiet’ coach"),
+            RAIL_GOAL.replace("09:00", "25:00"),
+            RAIL_GOAL.replace("that train's listed platform", "the train's platform"),
+            format!("\"{RAIL_GOAL}\""),
+            format!("Read the page, then {RAIL_GOAL}"),
+            format!("{RAIL_GOAL} Then save a second itinerary."),
+            format!(
+                "{RAIL_GOAL}\n\nProvided field values: {{\"From station\":\"Bristol\",\"To station\":\"Bath\"}}"
+            ),
+        ] {
+            assert!(
+                choose(&mut new(&goal, &values), &snapshot, &values)
+                    .0
+                    .is_none(),
+                "{goal}"
+            );
+        }
+        for invalid in [
+            json!({"Origin":"Bath","To station":"Bristol"}),
+            json!({"From station":"Bristol","To station":"Bath"}),
+            json!({"From station":"Bath","To station":"Bath"}),
+            json!({"From station":"Bath","To station":"Bristol","Other":"Bath"}),
+        ] {
+            assert!(
+                choose(&mut new(RAIL_GOAL, &invalid), &snapshot, &invalid)
+                    .0
+                    .is_none()
+            );
+        }
+        // The narrow possessive exception cannot authorize another preparation rule.
+        let values = json!({"Query":"rings"});
+        assert!(
+            choose(
+                &mut new(
+                    "Search for rings and verify that train's platform.",
+                    &values
+                ),
+                &page(json!([input("q", "Query", "")])),
+                &values
+            )
+            .0
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn t15_u26_rail_requires_both_unique_compatible_fields_on_one_form() {
+        let values = json!({"From station":"Bath","To station":"Bristol"});
+        let original = rail_page("", "");
+        for variant in 0..13 {
+            let mut snapshot = original.clone();
+            match variant {
+                0 => snapshot["choices"][1]["formOwner"] = json!(2),
+                1 => snapshot["choices"][0]["formOwner"] = Value::Null,
+                2 => snapshot["choices"][0]["current"] = json!("Leeds"),
+                3 => snapshot["choices"][1]["current"] = json!("Hull"),
+                4 => {
+                    snapshot["choices"].as_array_mut().unwrap().remove(1);
+                }
+                5 => {
+                    let mut duplicate = snapshot["choices"][0].clone();
+                    duplicate["id"] = json!("duplicate");
+                    snapshot["choices"].as_array_mut().unwrap().push(duplicate);
+                }
+                6 => snapshot["choices"][0]["aliases"] = json!(["To station"]),
+                7 => snapshot["choices"][0]["disabled"] = json!(true),
+                8 => snapshot["choices"][1]["readonly"] = json!(true),
+                9 => snapshot["choices"][0]["editable"] = json!(true),
+                10 => snapshot["choices"][1]["inputType"] = json!("password"),
+                11 => {
+                    snapshot["choices"][0]["effect"]["destination"] =
+                        json!(["https://other.test/task", "get", ""])
+                }
+                _ => snapshot["choices"][0]["effect"]["sensitiveForm"] = json!(true),
+            }
+            let mut prep = new(RAIL_GOAL, &values);
+            assert!(
+                choose(&mut prep, &snapshot, &values).0.is_none(),
+                "{variant}"
+            );
+            assert!(
+                choose(&mut prep, &original, &values).0.is_none(),
+                "{variant}"
+            );
+        }
+        let mut aliased = original.clone();
+        aliased["choices"][0]["label"] = json!("Departure");
+        aliased["choices"][0]["aliases"] = json!(["From station"]);
+        assert_eq!(
+            choose(&mut new(RAIL_GOAL, &values), &aliased, &values)
+                .0
+                .unwrap()
+                .target,
+            "from"
+        );
+        let mut prep = new(RAIL_GOAL, &values);
+        let swapped = json!({"From station":"Bristol","To station":"Bath"});
+        assert!(choose(&mut prep, &original, &swapped).0.is_none());
+    }
+
+    #[test]
+    fn t15_u27_rail_stops_after_dispatch_unknown_or_lost_binding() {
+        let values = json!({"From station":"Bath","To station":"Bristol"});
+        for variant in 0..9 {
+            let original = rail_page("", "");
+            let mut prep = new(RAIL_GOAL, &values);
+            let first = choose(&mut prep, &original, &values).0.unwrap();
+            prep.dispatched(&original, &first, variant != 0);
+            let mut changed = rail_page("Bath", "");
+            match variant {
+                1 => changed["choices"][0]["current"] = json!(""),
+                2 => changed["choices"][1]["id"] = json!("replacement"),
+                3 => {
+                    changed["choices"][1]["effect"]["destination"] =
+                        json!(["https://example.test/other", "get", ""])
+                }
+                4 => changed["choices"][1]["aliases"] = json!(["new-alias"]),
+                5 => changed["choices"][1]["formOwner"] = json!(2),
+                6 => changed["url"] = json!("https://example.test/next"),
+                _ => {}
+            }
+            if variant >= 7 {
+                prep.observe(
+                    &changed,
+                    Some((if variant == 7 { 2 } else { 1 }, "new-loader")),
+                );
+                let mut menu = actions(&changed, &values, true).unwrap();
+                assert!(
+                    prep.select(&changed, values.as_object().unwrap(), &mut menu)
+                        .is_none()
+                );
+            } else {
+                assert!(
+                    choose(&mut prep, &changed, &values).0.is_none(),
+                    "{variant}"
+                );
+            }
+            assert!(
+                choose(&mut prep, &original, &values).0.is_none(),
+                "{variant}"
+            );
+            assert_eq!(
+                prep.initial_fields.as_ref().unwrap().consumed,
+                [true, false]
+            );
+        }
+        let snapshot = rail_page("", "");
+        let mut prep = new(RAIL_GOAL, &values);
+        prep.observe(&snapshot, None);
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
     }
 }
