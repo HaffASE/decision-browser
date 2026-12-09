@@ -1,0 +1,56 @@
+name: Decision Browser fe39a3c Ubuntu T17
+
+"on":
+  push:
+    branches: [codex/qualify-fe39a3c-t17-t15]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: candidate-fe39a3c-t17
+  cancel-in-progress: false
+
+jobs:
+  native-linux-amd64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/qualify-fe39a3c-t17-t15' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the reviewed candidate transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Select Node.js for the native verification helper
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24'
+
+      - name: Verify native Ubuntu, exact source and frozen archives
+        run: |
+          set -euo pipefail
+          node ci/qualification-fe39a3c/native/native-preflight.mjs prepare "$GITHUB_WORKSPACE" "$RUNNER_TEMP/native-fe39a3c-evidence"
+
+      - name: Install the pinned Rust verification toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+
+      - name: Run native source, lifecycle and browser verification
+        run: bash ci/qualification-fe39a3c/native/native-tests.sh
+
+      - name: Finalize native evidence
+        if: always()
+        run: node ci/qualification-fe39a3c/native/native-preflight.mjs finalize "$GITHUB_WORKSPACE" "$RUNNER_TEMP/native-fe39a3c-evidence"
+
+      - name: Upload native qualification evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: t17-fe39a3c-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-fe39a3c-evidence/
+          if-no-files-found: warn
+          retention-days: 14
