@@ -148,6 +148,7 @@ struct RelayState {
     t15_fault: Option<t15_ui_settle::Fault>,
     t15_receipt: Option<PathBuf>,
     t15_injected: AtomicBool,
+    t15_network: Mutex<Value>,
 }
 
 struct Interruption {
@@ -330,10 +331,14 @@ fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result
     upstream.get_ref().set_nonblocking(true)?;
     let mut lost_id = None;
     let mut interruption_id = None;
+    let mut network_fault = t15_ui_settle::PostClickGuard::for_fault(state.t15_fault)?;
     while !state.stop.load(Ordering::Acquire) {
         match client.read() {
             Ok(Message::Text(text)) => {
                 let mut command: Value = serde_json::from_str(&text)?;
+                if let Some(fault) = &mut network_fault {
+                    fault.observe_command(&command);
+                }
                 if let Some(input) = input_command(&command) {
                     state.commands.lock().unwrap().push(input.to_owned());
                 }
@@ -374,6 +379,11 @@ fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result
                     }
                 }
                 send(&mut upstream, Message::Text(command.to_string().into()))?;
+                if let Some(fault) = &mut network_fault
+                    && let Some(error) = fault.error_if_ready(state)?
+                {
+                    send(&mut client, error)?;
+                }
             }
             Ok(Message::Close(_)) => break,
             Ok(_) => {}
@@ -384,7 +394,12 @@ fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result
         match upstream.read() {
             Ok(Message::Text(text)) => {
                 let response: Value = serde_json::from_str(&text)?;
-                if interruption_id.is_some() && response["id"].as_u64() == interruption_id {
+                if let Some(fault) = &mut network_fault
+                    && fault.observe_response(&response)?
+                {
+                    // Chrome accepted the real request. Only its reply is held
+                    // until the product has finished dispatching the click.
+                } else if interruption_id.is_some() && response["id"].as_u64() == interruption_id {
                     let interruption = state.interruption.as_ref().unwrap();
                     if interruption.boundary != "settlement" && response.get("error").is_some() {
                         return Err("Chrome rejected the selected input command".into());
@@ -401,6 +416,11 @@ fn relay_client(stream: TcpStream, endpoint: &str, state: &RelayState) -> Result
                     t15_ui_settle::persist(state)?;
                 } else {
                     send(&mut client, Message::Text(text))?;
+                }
+                if let Some(fault) = &mut network_fault
+                    && let Some(error) = fault.error_if_ready(state)?
+                {
+                    send(&mut client, error)?;
                 }
             }
             Ok(Message::Close(_)) => break,
