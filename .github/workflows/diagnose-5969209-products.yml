@@ -1,0 +1,40 @@
+name: Decision Browser 5969209 Products keyless macOS
+
+"on":
+  push:
+    branches: [codex/diagnose-5969209-products]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: products-5969209-keyless-macos
+  cancel-in-progress: false
+
+jobs:
+  keyless-macos-arm64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/diagnose-5969209-products' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: macos-15
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the exact diagnostic transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Observe Products through the keyless local adapter
+        run: python3 ci/diagnose-5969209-products/driver.py --output "$RUNNER_TEMP/products-5969209-evidence"
+
+      - name: Retain every original diagnostic outcome
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: products-5969209-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/products-5969209-evidence/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
