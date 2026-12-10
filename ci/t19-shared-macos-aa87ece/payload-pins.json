@@ -1,0 +1,27 @@
+{
+  "files": {
+    "build_candidate.py": "c03c2b37194493dd56a7927bd164c856150571faffed85a9ca6e8783252e95d9",
+    "db_mcp.py": "51758861ee3ee0044e633cf115a42f2b2dbd3c072ef43a8134f124f863366768",
+    "db_probe.py": "57cbfe12ccb6c268bd24716cd4398dab2f8abc3372c11222244d88a4856a9066",
+    "db_support.py": "1878dc6451bc97c54abdfc6f931fafbf0bc081ac8d2a31dcb0838725974a5c83",
+    "db_tests.py": "2d04587cc5f4946c359f646da347176cd8f31a043fe61487013535542b695978",
+    "db_websockets_requirements.txt": "a629e0ddcf2539639d544d75442454ec3e9f3c4f0d00d7a6707d76937498fcfa",
+    "jev_README.md": "b8db83c3449f381929d8a0f2dca5a1a2e7416a9dca355f18916651b9ccd5a607",
+    "jev_install.py": "1b9b90f9687ab8902a1985e3321506680cbeab0371a61cfc281cd65569baaab7",
+    "jev_probe.py": "166af671cc8ab5030b9154ab84bc3f28bab62e2853183a08334595bb3c385a6c",
+    "jev_requirements.txt": "9dbfe69596f35e8a65cb241cdbcf295c22b684964ce572f68b4280da28f78835",
+    "jev_run.py": "d32f98dd459d01ac4857fa2d4fd43894d7c22774bf90bdc14b520fb8b5ff61d6",
+    "jev_support.py": "e568554f20f20eb20db6013aea6936aad4f571458a564c6d918d63841aeff9da",
+    "jev_test.py": "f7b5e49f7e4c12abbbecc44e943c889105871629067bf620ee15ce948a5cf35a",
+    "prepare_chrome.py": "fed2e5dc68e378efb518d18c38e1fe41af6fa05f1bca1a57df40c54bd282c115",
+    "prepare_pinned_chrome.py": "6486a6310585bdfbb1e07c422a47fa129f0b3c4a3f38f18853bd7c89a03efc32",
+    "run.sh": "88fe7ce13d520036ce14261528085bdc507ce61ea80cc8d7011a39ff082a2d4f",
+    "seal_evidence.py": "d6b1266074c133b32e182ab9f3d8baef360420de77eae6d76fc9105a027619a6",
+    "shared-fixture.html": "78e86135ab1f8047737eef6a76ecd1401b5274cb9f964cf4094c2124cc5c6fac",
+    "shared_runner.py": "d78649d855c69c823664f61a99d0d7d8add63729ba01d87ff70311c9b631f510",
+    "test_shared.py": "910391bf1038d63d0964c14ecf5e87d383959dcb2e41327071e91585e2d91877",
+    "validate_shared.py": "8aa419c34c6136b5ebf3053071abad33e134760d0e550fb684415fa34d3d27db"
+  },
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "source_tree": "7b18e392343d29fada3923189b6623b280e08cb1"
+}
