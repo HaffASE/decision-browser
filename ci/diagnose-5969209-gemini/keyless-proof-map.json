@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "source_commit": "5969209168771e1a389ff9df3363f4e8e0fc5c68",
+  "run_id": "48413359565",
+  "job_id": "148694685033",
+  "artifact_id": "16339895283",
+  "original_zip_sha256": "97ffe6778dd0e98673623828c020a0888a355adf5b8a563160a2fc3c3bdfe85d",
+  "files": {
+    "SHA256SUMS": {
+      "sha256": "bc107ca3f5ee46b062a9bc1596115b863f3a6b2a03a21d9dfddf8398e80d44d7",
+      "bytes": 2749
+    },
+    "attempt-1/adapter.json": {
+      "sha256": "b86ef8e37f8b84aabdf483c9603188873b4ec32744c5a35b4835d62b26e1cb7f",
+      "bytes": 56
+    },
+    "attempt-1/artifacts/39f8cd3de25f286fbed19a4083823fed63599df8f2061063d1db84b3b340b33a.bin": {
+      "sha256": "a2126f92e3ae991acf217f39c25b59f830abd042fd355ecc52469cf1c8d4236c",
+      "bytes": 19
+    },
+    "attempt-1/command.json": {
+      "sha256": "a01274dbdcf1903ebd962bd23649bc0b0440f2fe648c2cd38369d5e0489a343d",
+      "bytes": 494
+    },
+    "attempt-1/result.jsonl": {
+      "sha256": "0c89088d00af1321fbbea3516fb12050f74adf43b52292f38ad849062b21f73e",
+      "bytes": 3213
+    },
+    "attempt-1/stderr.log": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "attempt-1/stdout.log": {
+      "sha256": "b4c3b24d1780d1abd3bccced68b18a23bf7425856312227772f812ed10ddbe3c",
+      "bytes": 726
+    },
+    "attempt-2/adapter.json": {
+      "sha256": "b86ef8e37f8b84aabdf483c9603188873b4ec32744c5a35b4835d62b26e1cb7f",
+      "bytes": 56
+    },
+    "attempt-2/artifacts/009d611c43aae199b06c71084cb0b40136feaba240b5d2b293aabf58569fe58e.bin": {
+      "sha256": "a2126f92e3ae991acf217f39c25b59f830abd042fd355ecc52469cf1c8d4236c",
+      "bytes": 19
+    },
+    "attempt-2/command.json": {
+      "sha256": "ceb866b3a43d2d122cfd44021f9683102d29b16185cdf92a7d76b331adb04be7",
+      "bytes": 494
+    },
+    "attempt-2/result.jsonl": {
+      "sha256": "02002829207143528fb80487ae256c185f6e1fdb42164d89480bb253332348dd",
+      "bytes": 3213
+    },
+    "attempt-2/stderr.log": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "attempt-2/stdout.log": {
+      "sha256": "e66dae9a423297d3dbed83d664f6251f18824e3a65b5fcbb7509f59fa3c6e36c",
+      "bytes": 726
+    },
+    "attempt-3/adapter.json": {
+      "sha256": "b86ef8e37f8b84aabdf483c9603188873b4ec32744c5a35b4835d62b26e1cb7f",
+      "bytes": 56
+    },
+    "attempt-3/artifacts/6e071f909ea74efe574adb869050492d8c7b5365b3b7fc0a7eb57fcba9fbfd0c.bin": {
+      "sha256": "a2126f92e3ae991acf217f39c25b59f830abd042fd355ecc52469cf1c8d4236c",
+      "bytes": 19
+    },
+    "attempt-3/command.json": {
+      "sha256": "c696d9cb5f6bbb4790d47306828dda94871252f037e09046588249409c8057e6",
+      "bytes": 494
+    },
+    "attempt-3/result.jsonl": {
+      "sha256": "69102ae44bae4187b3e969c5140e5b1143ace7e0bdd1557868db0546b1b1be8e",
+      "bytes": 3213
+    },
+    "attempt-3/stderr.log": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "attempt-3/stdout.log": {
+      "sha256": "e5739433978c2945dc1ab9a6aba837c3b0b4ebeb6a9e675c69e738ee1fab0f31",
+      "bytes": 726
+    },
+    "preflight.json": {
+      "sha256": "6fa015f9553c6e3578d0df345ec064b1072286ad34f6d50479e1b56a22018384",
+      "bytes": 1429
+    },
+    "summary.json": {
+      "sha256": "67d395f8bfd7db2bdf16591a9860b515eb8f52b9f52300fa70ba51bf4105cbcd",
+      "bytes": 1607
+    },
+    "unpacked/decision-browser-0.4.0-aarch64-apple-darwin/README.md": {
+      "sha256": "1557b264585c39b28afb98bcf411d75c1944e1e6f272559371fc785191fed34b",
+      "bytes": 7447
+    },
+    "unpacked/decision-browser-0.4.0-aarch64-apple-darwin/LICENSE": {
+      "sha256": "5cb863d54ec7b9d68252f25b3ae542fff81028ad0dfa028874690c526bf9762c",
+      "bytes": 1064
+    },
+    "unpacked/decision-browser-0.4.0-aarch64-apple-darwin/SHA256SUMS": {
+      "sha256": "7a573bfc346ca011423c39191752717de559e784d5b821d3298238cbfd689488",
+      "bytes": 87
+    },
+    "unpacked/decision-browser-0.4.0-aarch64-apple-darwin/THIRD_PARTY_NOTICES.md": {
+      "sha256": "97cf66df8fee1874bf16899b9f4502ca20a8836d826fcb58b9a27a4262c52e27",
+      "bytes": 3491
+    },
+    "unpacked/decision-browser-0.4.0-aarch64-apple-darwin/bin/decision-browser": {
+      "sha256": "cf7ea5ea80f8506b51f10c025b22042a7a95622e20cb0fd3a2e6170d60e96681",
+      "bytes": 6628912
+    },
+    "unpacked/decision-browser-0.4.0-aarch64-apple-darwin/manifest.json": {
+      "sha256": "11a6d8c797f3d2dc725ec9b06e2d246e9e3e6f829aaf862004e0ececf8321786",
+      "bytes": 200
+    }
+  }
+}

@@ -1,4 +1,4 @@
-name: Decision Browser T15 and T18 macOS first attempts
+name: Decision Browser optional Gemini Products diagnostic
 
 "on":
   push:
@@ -9,73 +9,60 @@ permissions:
   actions: read
 
 concurrency:
-  group: decision-browser-b6f5739-macos-first-attempts
+  group: decision-browser-5969209-gemini-diagnostic
   cancel-in-progress: false
 
 jobs:
-  macos:
-    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'f6ab5702c7a85e7d28aef763b054c69cc65e013c' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
+  gemini-products-diagnostic:
+    if: github.repository == 'HaffASE/decision-browser' && github.event.before == '6fa34b94d65d495dc9311d3e5671582ff832e48b' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
     runs-on: macos-15
-    timeout-minutes: 180
+    timeout-minutes: 30
     environment: decision-browser-paid-t15-t18
     defaults:
       run:
         shell: bash
     steps:
-      - name: Check out the exact transport commit
+      - name: Check out the exact reviewed transport
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select Node.js
-        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
-        with:
-          node-version: '24'
-      - name: Download the independently accepted Linux evidence artifact
+      - name: Download the accepted hosted keyless evidence
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           github-token: ${{ github.token }}
-          run-id: '48399663481'
-          artifact-ids: '16332133962'
-          path: ${{ runner.temp }}/linux-evidence-download
+          run-id: '48413359565'
+          artifact-ids: '16339895283'
+          path: ${{ runner.temp }}/products-keyless-proof
           merge-multiple: true
-      - name: Download the independently accepted T17 evidence artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          github-token: ${{ github.token }}
-          run-id: '48393870434'
-          artifact-ids: '16330044564'
-          path: ${{ runner.temp }}/b6f5739-t17-evidence
-          merge-multiple: true
-      - name: Select native Chrome and require macOS arm64
+      - name: Require native hosted macOS arm64 and exact diagnostic stage
         run: |
           set -euo pipefail
           test "$RUNNER_OS" = macOS
           test "$RUNNER_ARCH" = ARM64
+          test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -m)" = arm64
-          chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-          test -x "$chrome"
-          printf 'DECISION_BROWSER_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
-          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-b6f5739-macos" >> "$GITHUB_ENV"
-      - name: Validate source, native assets and complete Linux receipts before key use
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          printf '%s  %s\n' '60bb2d9e5d3df0df5f30dc6fb1a9f6547821afe2b33bc7fc73ec732c70655c27' 'ci/diagnose-5969209-gemini/stage.json' | shasum -a 256 -c -
+          printf 'DECISION_BROWSER_CHROME=%s\n' '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' >> "$GITHUB_ENV"
+          printf 'DIAGNOSTIC_ROOT=%s\n' "$RUNNER_TEMP/products-5969209-gemini-diagnostic" >> "$GITHUB_ENV"
+      - name: Verify exact candidate and complete hosted proof before key use
         run: |
           set -euo pipefail
           umask 077
-          python3 -B ci/qualification-b6f5739/paid/prepare.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-b6f5739/stage.json --t17-evidence "$RUNNER_TEMP/b6f5739-t17-evidence" --linux-archive "$RUNNER_TEMP/linux-evidence-download/qualification-b6f5739-linux.tar.gz"
-      - name: Run the 63 original T15 and 13 original T18 first attempts
+          python3 -B ci/diagnose-5969209-gemini/prepare.py --root "$DIAGNOSTIC_ROOT" --plan ci/diagnose-5969209-gemini/stage.json --keyless-evidence "$RUNNER_TEMP/products-keyless-proof"
+      - name: Run the separately approved bounded Gemini diagnosis
         env:
-          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
           set -euo pipefail
           umask 077
-          python3 -B ci/qualification-b6f5739/paid/run_campaign.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-b6f5739/stage.json --archive "$RUNNER_TEMP/qualification-b6f5739-macos.tar.gz"
-      - name: Retain the scanned first-attempt evidence archive
+          python3 -B ci/diagnose-5969209-gemini/run.py --root "$DIAGNOSTIC_ROOT" --plan ci/diagnose-5969209-gemini/stage.json --archive "$RUNNER_TEMP/products-5969209-gemini-diagnostic.tar.gz"
+      - name: Retain only scanned diagnostic evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: paid-macos-b6f5739-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/qualification-b6f5739-macos.tar.gz
+          name: products-5969209-gemini-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/products-5969209-gemini-diagnostic.tar.gz
           if-no-files-found: warn
           retention-days: 30

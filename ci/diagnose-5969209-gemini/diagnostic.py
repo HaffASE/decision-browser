@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run immutable, single-attempt T18 samples and retain checked evidence."""
+"""Separate bounded Gemini Products diagnosis; no T15 or T18 scoring."""
 import argparse
 import hashlib
 import json
@@ -16,15 +16,13 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-COMMIT = 'b6f5739c2ab8b6e9d6a847a65ec7a1937bdd867f'
+COMMIT = '5969209168771e1a389ff9df3363f4e8e0fc5c68'
 WRAPPER = '81c2887288c9d838b640d7544bc416bb48a73fab9696a5db63fca3ae84ed1894'
-ASSET_HASHES = {'linux': {'package': 'cc98dda596dc4fbe882b0727284457cb0de49e9f2fe244e2b82928a341f36003', 'product': '3b4138669ff17a6b85cd85aa8cfdaa16f7fb3d2862e80f352ef4ffbf589dd938', 'harness': '9b0929e616af88709cc7c7d67c48bce7a530522dc593c81818d6d9885ba0d601'}, 'macos': {'package': '4aa3cc4d02e47278ebfbc3e5263c8aafdc6d8e1e819c90e37613dd5135e023ee', 'product': '2d6694791e354abd51cc3a237417b495ce1acf9471c17b681e401076ac238417', 'harness': '1836b7b7a19f6eb0a5ca66d3f1f6e148ed5e7fd9cd3096e735dc712217ad5b20'}}
+ASSET_HASHES = {'macos': {'package': '3f4503fe00033f8ffab84b99f62d66b011abb2754a9eb0365a0b57d6a6a1fcc3', 'product': 'cf7ea5ea80f8506b51f10c025b22042a7a95622e20cb0fd3a2e6170d60e96681', 'harness': 'fd6f0997ee89282a3f95b4285e09254a10c2d170ce1faf19da567261d9d82c89'}}
 FIXTURES = {'cases': '15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e',
             'workflows': 'c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503'}
-ROUTES = {'jev': {'model': 'jev-latest', 'endpoint': 'https://api.typesafe.ai/v1/systemone'},
-          'luna': {'model': 'gpt-6-luna', 'endpoint': 'https://api.openai.com/v1/decisions'},
-          'gemini': {'model': 'gemini-decision-1', 'endpoint': 'https://opencode.ai/inference/systemone/v1/systemone'}}
-KEYS = {'luna': 'OPENAI_API_KEY', 'gemini': 'OPENCODE_API_KEY'}
+ROUTES = {'gemini': {'model': 'gemini-decision-1', 'endpoint': 'https://opencode.ai/inference/systemone/v1/systemone'}}
+KEYS = {'gemini': 'OPENCODE_API_KEY'}
 HASH = re.compile(r'[a-f0-9]{64}\Z')
 CASE = 'public_google_products'
 START = 'https://about.google/'
@@ -85,7 +83,7 @@ def preflight(manifest, actual_host):
     require(manifest['schema_version'] == 1 and manifest['source_commit'] == COMMIT, 'candidate_changed')
     require(isinstance(manifest['campaign_id'], str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', manifest['campaign_id']), 'invalid_campaign_id')
     system = manifest['platform']
-    require(system in ('linux', 'macos'), 'unsupported_platform')
+    require(system == 'macos', 'unsupported_platform')
     architecture = 'x86_64' if system == 'linux' else 'aarch64'
     require(actual_host['platform'] == system and actual_host['architecture'] == manifest['architecture'] == architecture,
             'native_host_mismatch')
@@ -103,7 +101,8 @@ def preflight(manifest, actual_host):
 
 
 def schedule(system):
-    return [('luna', index) for index in range(1, 4)] + ([('gemini', index) for index in range(1, 11)] if system == 'macos' else [])
+    require(system == 'macos', 'unsupported_platform')
+    return [('gemini', index) for index in range(1, 11)]
 
 
 def records(content, complete):
@@ -147,7 +146,7 @@ def validate(data, route, index, manifest, spec, command, artifacts):
     require(header['harness_sha256'] == manifest['harness']['sha256']
             and header['cases'] == [CASE] and header['max_provider_calls'] == spec['max_provider_calls']
             and header['admission_mode'] == 'task_scope' and header['browser_mode'] == 'isolated'
-            and header['synthetic_step_forms'] is True, 'header_policy_changed')
+            and header['synthetic_step_forms'] is False, 'header_policy_changed')
     require(row['type'] == 'case' and row['case'] == CASE and row['provider'] == route
             and isinstance(row['confirmed'], bool), 'case_identity_changed')
     require(row['reported_provider'] == {'luna': 'openai', 'gemini': 'gemini'}[route], 'provider_route_changed')
@@ -210,8 +209,23 @@ def validate(data, route, index, manifest, spec, command, artifacts):
     if not confirmed:
         require(SEMANTIC_ERROR in command['stderr'], 'unexpected_runner_error')
     diagnostics = [item for item in evidence if item.startswith('browser:')]
-    initial_fault = any('stage=first_' in item or 'stage=initial_' in item for item in diagnostics)
-    settlement = [item for item in diagnostics if 'stage=action_settlement ' in item]
+    stages = [item for item in diagnostics if item.startswith('browser:stage=')]
+    initial_fault = any(item.startswith(('browser:stage=first_', 'browser:stage=initial_')) for item in stages)
+    settlement = [item for item in stages if item.startswith('browser:stage=action_settlement ')]
+    guard_records = [item for item in diagnostics if item.startswith('browser:network_guard')]
+    guard_commands = [item for item in guard_records if not item.startswith('browser:network_guard_request')]
+    input_phases = [item for item in diagnostics if item.startswith('browser:input_phase=')]
+    action_ordinals = [item for item in diagnostics if item.startswith('browser:action_ordinal=')]
+    primary, attribution = diagnostic_attribution(guard_records)
+    recovery = result.get('recovery') or {}
+    historical_signature = (
+        guard_commands == ['browser:network_guard command=Fetch.continueRequest code=invalid_interception_id']
+        and stages == ['browser:stage=action_settlement code=network_guard_failed']
+        and input_phases == ['browser:input_phase=completed']
+        and action_ordinals == ['browser:action_ordinal=1']
+        and result['terminal'] == 'outcome_unknown' and result.get('reason') == 'action_outcome_unknown'
+        and usage['steps'] == inputs == 1 and recovery.get('dispatch') == 'completed'
+        and recovery.get('action_ordinal') == 1 and recovery.get('run_id') == row['run_id'])
     return {'key': f"{manifest['platform']}/{route}/products/{index}", 'route': route, 'attempt': index,
             'run_id': row['run_id'], 'confirmed': confirmed, 'terminal': result['terminal'], 'calls': usage['calls'],
             'initial_load': 'not_confirmed' if initial_fault else 'implied_by_action_progress' if usage['steps'] else 'unknown',
@@ -220,8 +234,30 @@ def validate(data, route, index, manifest, spec, command, artifacts):
             'browser_input_upper_bound': inputs, 'input_count_source': 'budget_evidence' if counts else 'total_step_upper_bound',
             'cdp_dispatch_counter': 'not_retained', 'products_click_count': None,
             'products_click_target': 'not_retained', 'initial_page_snapshot': 'not_retained',
-            'external_effect': 'unknown'}
+            'external_effect': 'unknown', 'browser_diagnostics': diagnostics,
+            'network_guard_diagnostic_seen': bool(guard_records) or any(item.endswith(' code=network_guard_failed') for item in stages),
+            'network_guard_record_count': len(guard_records),
+            'invalid_interception_id_seen': bool(primary), 'target_invalid_interception_id': historical_signature,
+            'target_commands': primary,
+            'request_attribution': attribution}
 
+
+
+def diagnostic_attribution(diagnostics):
+    command = r'Fetch\.(?:continueRequest|continueResponse|failRequest|getResponseBody|fulfillRequest)'
+    primary_pattern = re.compile(r'^browser:network_guard command=(' + command + r') code=invalid_interception_id$')
+    request_pattern = re.compile(r'^browser:network_guard_request command=(' + command + r') code=invalid_interception_id '
+        r'phase=(request|response_aborted|response_error|response_headers) '
+        r'resource=(document|fetch|xhr|image|unknown|other) method=(GET|HEAD|OPTIONS|unknown|other) '
+        r'decision=(allow|block) redirected=(true|false) network_cancellation_observed=(true|false)$')
+    primary = sorted({match.group(1) for item in diagnostics if (match := primary_pattern.fullmatch(item))})
+    attribution = []
+    for item in diagnostics:
+        match = request_pattern.fullmatch(item)
+        if match and match.group(1) in primary:
+            keys = ('command', 'phase', 'resource', 'method', 'decision', 'redirected', 'network_cancellation_observed')
+            attribution.append(dict(zip(keys, match.groups())))
+    return primary, attribution
 
 def sanitized(content, secrets):
     for secret in secrets:
@@ -230,16 +266,16 @@ def sanitized(content, secrets):
 
 
 def attempt(manifest, spec, route, index, output, secrets):
-    stem = f't18-{route}-products-{index}'
+    stem = f'diag-{route}-products-{index}'
     raw, stdout, stderr = [output / (stem + suffix) for suffix in ('.jsonl', '.stdout.log', '.stderr.log')]
     artifacts = output / (stem + '-artifacts')
     artifacts.mkdir(mode=0o700)
-    temporary = Path(tempfile.mkdtemp(prefix='dbt18-', dir='/private/tmp' if platform.system() == 'Darwin' else '/tmp'))
+    temporary = Path(tempfile.mkdtemp(prefix='dbpd-', dir='/private/tmp' if platform.system() == 'Darwin' else '/tmp'))
     stop_file = temporary / 'stop.json'
     environment = {key: os.environ[key] for key in ('PATH', 'HOME', 'DECISION_BROWSER_CHROME', KEYS[route]) if key in os.environ}
     environment.update(TMPDIR=str(temporary), DECISION_BROWSER_MATRIX_ARTIFACT_DIR=str(artifacts), DECISION_BROWSER_MATRIX_STOP_FILE=str(stop_file))
     command = [manifest['harness']['path'], manifest['product']['path'], manifest['product']['sha256'], route,
-               str(raw), '--synthetic-step-forms', CASE]
+               str(raw), CASE]
     reason = None
     began = time.monotonic()
     started_at = now()
@@ -297,7 +333,10 @@ def attempt(manifest, spec, route, index, output, secrets):
         save(output / (stem + '.command.json'), document)
         require(reason is None, reason or 'runner_stopped')
         document['stderr'] = read(stderr)
-        return validate(records(read(raw), True), route, index, manifest, spec, document, artifacts)
+        outcome = validate(records(read(raw), True), route, index, manifest, spec, document, artifacts)
+        retained = [raw, stdout, stderr, output / (stem + '.command.json'), *artifact_files(artifacts)]
+        outcome['retained_evidence_sha256'] = {path.relative_to(output).as_posix(): sha(read(path)) for path in retained}
+        return outcome
     finally:
         for number, old in previous_signals.items():
             signal.signal(number, old)
@@ -310,13 +349,15 @@ def run(manifest_path, output_path, actual_host=None):
     output = output.resolve(strict=True)
     manifest_bytes = read(manifest_path)
     manifest = json.loads(manifest_bytes)
-    save(output / 'manifest.json', manifest)
+    with (output / 'manifest.json').open('xb') as retained_manifest:
+        os.chmod(retained_manifest.name, 0o600)
+        retained_manifest.write(manifest_bytes)
     actual_host = actual_host or host()
     expected = schedule(manifest.get('platform'))
     outcomes = []
     stop_reason = None
     began = now()
-    secret_values = [os.environ[key].encode() for key in ('TYPESAFE_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY') if os.environ.get(key)]
+    secret_values = [os.environ[key].encode() for key in ('OPENCODE_API_KEY',) if os.environ.get(key)]
     try:
         spec = preflight(manifest, actual_host)
         require(all(os.environ.get(KEYS[route]) for route, _ in expected), 'route_credential_missing')
@@ -326,38 +367,63 @@ def run(manifest_path, output_path, actual_host=None):
             require(not any(prior['run_id'] == outcome['run_id'] for prior in outcomes), 'duplicate_run_identity')
             preflight(manifest, actual_host)
             outcomes.append(outcome)
+            if outcome['invalid_interception_id_seen']:
+                if not outcome['target_invalid_interception_id']:
+                    stop_reason = 'different_network_guard_signature'
+                elif (outcome['network_guard_record_count'] == 2
+                      and len(outcome['request_attribution']) == 1
+                      and outcome['request_attribution'][0]['command'] == 'Fetch.continueRequest'):
+                    stop_reason = 'target_invalid_interception_id'
+                else:
+                    stop_reason = 'target_request_attribution_missing_or_ambiguous'
+                break
+            if outcome['network_guard_diagnostic_seen']:
+                stop_reason = 'other_or_incomplete_network_guard_diagnostic'
+                break
+            if not outcome['confirmed']:
+                stop_reason = 'nonverified_or_unknown_outcome'
+                break
     except (Invalid, OSError, ValueError, KeyError, TypeError) as error:
         stop_reason = str(error) if isinstance(error, Invalid) else 'invalid_or_unavailable_evidence'
+    try:
+        require(read(output / 'manifest.json') == manifest_bytes, 'retained_manifest_changed')
+        for outcome in outcomes:
+            for name, expected_sha in outcome['retained_evidence_sha256'].items():
+                path = output / name
+                require(not path.is_symlink() and sha(read(path)) == expected_sha, 'retained_evidence_changed')
+    except (Invalid, OSError, ValueError, KeyError, TypeError):
+        stop_reason = 'retained_evidence_integrity_failed'
     evidence = {}
     for path in output.rglob('*'):
         if path.is_symlink():
             path.unlink()
-            stop_reason = stop_reason or 'unsafe_evidence_reference'
+            stop_reason = 'unsafe_evidence_reference'
         elif path.is_file():
             if path.stat().st_size > MAX_BYTES:
                 path.write_bytes(b'[REDACTED oversized evidence]\n')
                 os.chmod(path, 0o600)
-                stop_reason = stop_reason or 'evidence_file_too_large'
+                stop_reason = 'evidence_file_too_large'
             original = read(path)
             clean = sanitized(original, secret_values)
             if clean != original:
                 path.write_bytes(clean)
                 os.chmod(path, 0o600)
-                stop_reason = stop_reason or 'credential_in_retained_evidence'
+                stop_reason = 'credential_in_retained_evidence'
             evidence[path.relative_to(output).as_posix()] = sha(clean)
-    complete = stop_reason is None and len(outcomes) == len(expected)
-    receipt = {'schema_version': 1, 'kind': 't18_platform', 'source_commit': manifest.get('source_commit'),
+    complete = (stop_reason is None and len(outcomes) == len(expected)) or stop_reason == 'target_invalid_interception_id'
+    status = 'TARGET_CAPTURED' if stop_reason == 'target_invalid_interception_id' else 'LIMIT_REACHED_NO_TARGET' if complete else 'STOPPED'
+    receipt = {'schema_version': 1, 'kind': 'separate_gemini_products_diagnostic', 'source_commit': manifest.get('source_commit'),
                'campaign_id': manifest.get('campaign_id'), 'platform': manifest.get('platform'), 'architecture': manifest.get('architecture'),
                'observability_complete': False,
                'observability_gaps': ['initial_page_snapshot_not_retained', 'products_click_target_not_retained', 'cdp_dispatch_counter_not_retained'],
                'host': actual_host, 'started_at': began, 'ended_at': now(), 'complete': complete,
                'completeness': 'COMPLETE' if complete else 'INCOMPLETE',
-               'qualification': 'PASS' if complete and all(item['confirmed'] for item in outcomes) else 'INCOMPLETE',
+               'diagnostic_status': status, 'scoring_scope': 'EXCLUDED_FROM_T15_T18',
                'stop_reason': stop_reason, 'expected_attempts': len(expected), 'structurally_complete_records': len(outcomes),
                'confirmed_first_attempts': sum(item['confirmed'] for item in outcomes), 'outcomes': outcomes,
                'missing_keys': [f"{manifest.get('platform')}/{route}/products/{index}" for route, index in expected
                                 if not any(item['route'] == route and item['attempt'] == index for item in outcomes)],
-               'manifest_sha256': sha(read(output / 'manifest.json')), 'evidence_sha256': evidence}
+               'manifest_sha256': sha(manifest_bytes), 'evidence_sha256': evidence}
     save(output / 'receipt.json', receipt)
     return receipt
 
@@ -370,7 +436,7 @@ def main():
     args = parser.parse_args()
     try:
         receipt = run(Path(args.manifest), Path(args.output))
-        print(json.dumps({key: receipt[key] for key in ('completeness', 'qualification', 'expected_attempts', 'structurally_complete_records', 'confirmed_first_attempts', 'stop_reason')}))
+        print(json.dumps({key: receipt[key] for key in ('diagnostic_status', 'completeness', 'expected_attempts', 'structurally_complete_records', 'stop_reason')}))
         return 0 if receipt['complete'] else 1
     except (OSError, ValueError, Invalid):
         print(json.dumps({'completeness': 'INCOMPLETE', 'stop_reason': 'preflight_or_output_unavailable'}))

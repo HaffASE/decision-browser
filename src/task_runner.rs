@@ -154,6 +154,7 @@ impl TaskOutcome {
                     "browser:network_guard command={} code={}",
                     error.command, error.code
                 ));
+                self.evidence.push(error.request_evidence());
             }
             source = error.source();
         }
@@ -2203,6 +2204,10 @@ mod tests {
                 during_run: Some(Box::new(NetworkGuardCommandError {
                     command,
                     code: "invalid_interception_id",
+                    request: crate::browser::NetworkGuardRequest::from_paused(
+                        &json!({"params":{"resourceType":"Fetch", "request":{"method":"GET"}}}),
+                        command == "Fetch.continueRequest",
+                    ),
                 })),
                 cleanup: OwnedChromeCleanupError::ProfileRemoveFailed,
             };
@@ -2213,10 +2218,45 @@ mod tests {
             vec![
                 "browser:stage=cleanup_profile code=remove_failed",
                 "browser:network_guard command=Fetch.continueRequest code=invalid_interception_id",
+                "browser:network_guard_request command=Fetch.continueRequest code=invalid_interception_id phase=request resource=fetch method=GET decision=allow redirected=false network_cancellation_observed=false",
                 "browser:stage=cleanup_profile code=remove_failed",
                 "browser:network_guard command=Fetch.failRequest code=invalid_interception_id",
+                "browser:network_guard_request command=Fetch.failRequest code=invalid_interception_id phase=request resource=fetch method=GET decision=block redirected=false network_cancellation_observed=false",
             ]
         );
+    }
+
+    #[test]
+    fn network_guard_request_evidence_excludes_raw_request_context() {
+        let control = Control {
+            cancelled: false,
+            calls: AtomicUsize::new(0),
+        };
+        let mut outcome = execute(&request(), Provider::Fixture, &control);
+        outcome.evidence.clear();
+        let error = NetworkGuardCommandError {
+            command: "Fetch.continueRequest",
+            code: "invalid_interception_id",
+            request: crate::browser::NetworkGuardRequest::from_paused(
+                &json!({"params":{
+                    "requestId":"private-request", "networkId":"private-network",
+                    "resourceType":"private-resource", "responseErrorReason":"private-error",
+                    "redirectedRequestId":"private-redirect",
+                    "request":{"url":"https://private.test/private-path?token=private-query",
+                        "method":"private-method", "headers":{"Authorization":"private-credential"}}
+                }}),
+                false,
+            ),
+        };
+        outcome.note_browser_error(&error);
+        assert_eq!(
+            outcome.evidence,
+            [
+                "browser:network_guard command=Fetch.continueRequest code=invalid_interception_id",
+                "browser:network_guard_request command=Fetch.continueRequest code=invalid_interception_id phase=response_error resource=other method=other decision=block redirected=true network_cancellation_observed=false",
+            ]
+        );
+        assert!(!outcome.evidence.join("\n").contains("private"));
     }
 
     #[test]
@@ -2245,6 +2285,7 @@ mod tests {
             &NetworkGuardCommandError {
                 command: "Fetch.continueRequest",
                 code: "invalid_interception_id",
+                request: crate::browser::NetworkGuardRequest::from_paused(&Value::Null, true),
             }
         ));
     }

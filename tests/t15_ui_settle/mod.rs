@@ -15,6 +15,7 @@ pub(super) enum Fault {
     KeyDownCheckbox,
     NativeMouse,
     NativeEnter,
+    PostClickGuard,
 }
 
 impl Fault {
@@ -30,6 +31,7 @@ impl Fault {
             Self::KeyDownCheckbox => "keydown-checkbox",
             Self::NativeMouse => "native-mouse",
             Self::NativeEnter => "native-enter",
+            Self::PostClickGuard => "post-click-guard",
         }
     }
 
@@ -45,12 +47,14 @@ impl Fault {
             "keydown-checkbox" => Ok(Self::KeyDownCheckbox),
             "native-mouse" => Ok(Self::NativeMouse),
             "native-enter" => Ok(Self::NativeEnter),
+            "post-click-guard" => Ok(Self::PostClickGuard),
             _ => Err("unknown T15 relay fault".into()),
         }
     }
 
     pub(super) fn matches(self, command: &Value) -> bool {
         match self {
+            Self::PostClickGuard => false,
             Self::LoseFill => command["method"] == "Input.insertText",
             Self::LoseSelect | Self::ChangeOptions | Self::DisableGroup | Self::ChangeLabel => {
                 select_command(command)
@@ -106,8 +110,123 @@ impl Fault {
             | Self::MouseDownOptions
             | Self::KeyDownCheckbox
             | Self::NativeMouse
-            | Self::NativeEnter => None,
+            | Self::NativeEnter
+            | Self::PostClickGuard => None,
         }
+    }
+}
+
+// This fault changes one real Chrome reply, never a request or input command.
+// Waiting for the settlement poll makes the error occur after dispatch returns.
+pub(super) struct PostClickGuard {
+    destination: String,
+    paused: Option<(Value, Value)>,
+    command: Option<Value>,
+    release_id: Option<u64>,
+    release_acked: bool,
+    settlement_seen: bool,
+    guard_acked: bool,
+    injected: bool,
+}
+
+impl PostClickGuard {
+    pub(super) fn for_fault(fault: Option<Fault>) -> Result<Option<Self>> {
+        if !matches!(fault, Some(Fault::PostClickGuard)) {
+            return Ok(None);
+        }
+        let destination = std::env::var("T15_RELAY_PRODUCTS_URL")?;
+        let url = reqwest::Url::parse(&destination)?;
+        assert_eq!(url.scheme(), "http");
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        assert_eq!(url.path(), "/products/");
+        Ok(Some(Self {
+            destination,
+            paused: None,
+            command: None,
+            release_id: None,
+            release_acked: false,
+            settlement_seen: false,
+            guard_acked: false,
+            injected: false,
+        }))
+    }
+
+    pub(super) fn observe_command(&mut self, command: &Value) {
+        if command["method"] == "Input.dispatchMouseEvent"
+            && command["params"]["type"] == "mouseReleased"
+        {
+            self.release_id = command["id"].as_u64();
+        }
+        if self.release_acked
+            && command["method"] == "Runtime.evaluate"
+            && command["params"]["expression"]
+                == "globalThis.__matrixSettle?.poll() ?? 'document_changed'"
+        {
+            self.settlement_seen = true;
+        }
+        if command["method"] == "Fetch.continueRequest"
+            && let Some((request, session)) = &self.paused
+            && command["params"]["requestId"] == *request
+            && command["sessionId"] == *session
+        {
+            assert!(self.command.is_none(), "guard command replayed");
+            self.command = Some(command.clone());
+        }
+    }
+
+    pub(super) fn observe_response(&mut self, response: &Value) -> Result<bool> {
+        if response["method"] == "Fetch.requestPaused"
+            && response["params"]["request"]["url"] == self.destination
+            && response["params"]["request"]["method"] == "GET"
+            && response["params"]["resourceType"] == "Document"
+            && response["params"].get("responseStatusCode").is_none()
+            && response["params"].get("responseHeaders").is_none()
+            && response["params"].get("responseErrorReason").is_none()
+        {
+            assert!(self.paused.is_none(), "destination request replayed");
+            self.paused = Some((
+                response["params"]["requestId"].clone(),
+                response["sessionId"].clone(),
+            ));
+        }
+        if self.release_id.is_some() && response["id"].as_u64() == self.release_id {
+            assert!(response.get("error").is_none(), "release rejected");
+            self.release_acked = true;
+        }
+        if let Some(command) = &self.command
+            && response["id"] == command["id"]
+            && response["sessionId"] == command["sessionId"]
+        {
+            assert!(!self.guard_acked, "duplicate guard reply");
+            assert!(response.get("error").is_none(), "real guard command failed");
+            self.guard_acked = true;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(super) fn error_if_ready(&mut self, state: &RelayState) -> Result<Option<Message>> {
+        if self.injected || !self.guard_acked || !self.release_acked || !self.settlement_seen {
+            return Ok(None);
+        }
+        let command = self.command.as_ref().unwrap();
+        self.injected = true;
+        assert!(!state.t15_injected.swap(true, Ordering::SeqCst));
+        *state.t15_network.lock().unwrap() = json!({
+            "command":"Fetch.continueRequest", "cdp_code":-32602,
+            "message":"Invalid InterceptionId.", "phase":"request",
+            "resource":"Document", "method":"GET", "guard_acked":true,
+            "release_acked":true, "settlement_seen":true, "injections":1,
+        });
+        persist(state)?;
+        Ok(Some(Message::Text(
+            json!({
+                "id":command["id"], "sessionId":command["sessionId"],
+                "error":{"code":-32602,"message":"Invalid InterceptionId."}
+            })
+            .to_string()
+            .into(),
+        )))
     }
 }
 
@@ -130,6 +249,7 @@ pub(super) fn persist(state: &RelayState) -> Result<()> {
                 "injected": state.t15_injected.load(Ordering::Acquire),
                 "dropped": state.dropped.load(Ordering::Acquire),
                 "commands": state.commands.lock().unwrap().clone(),
+                "network": state.t15_network.lock().unwrap().clone(),
             })
             .to_string(),
         )?;
@@ -280,7 +400,14 @@ impl Server {
                     ("application/json", "{}".to_owned())
                 } else if path == "/v1/systemone" {
                     assert_eq!(method, "POST");
-                    ("application/json", decision(&body, fault.enters()))
+                    if matches!(fault, Fault::PostClickGuard) {
+                        recorded.lock().unwrap().push(json!({"name":"model"}));
+                    }
+                    ("application/json", decision(&body, fault))
+                } else if matches!(fault, Fault::PostClickGuard) && path == "/products/" {
+                    assert_eq!(method, "GET");
+                    recorded.lock().unwrap().push(json!({"name":"products"}));
+                    ("text/html", "<p id=status>Products</p>".to_owned())
                 } else if path == "/saved" {
                     assert_eq!(method, "POST");
                     let url = reqwest::Url::parse(&format!(
@@ -356,7 +483,7 @@ fn read_http(stream: &mut TcpStream) -> Result<(String, String, Vec<u8>)> {
     Ok((method, path, body))
 }
 
-fn decision(body: &[u8], enter: bool) -> String {
+fn decision(body: &[u8], fault: Fault) -> String {
     let request: Value = serde_json::from_slice(body).unwrap();
     let choices = request["questions"]["action"]["criteria"]
         .as_object()
@@ -364,11 +491,16 @@ fn decision(body: &[u8], enter: bool) -> String {
     let selected = choices
         .iter()
         .find(|(_, label)| {
-            label.as_str().unwrap().starts_with(if enter {
-                "Press Enter in \"Visitor\""
-            } else {
-                "Submit "
-            })
+            label
+                .as_str()
+                .unwrap()
+                .starts_with(if matches!(fault, Fault::PostClickGuard) {
+                    "Click \"Products\""
+                } else if fault.enters() {
+                    "Press Enter in \"Visitor\""
+                } else {
+                    "Submit "
+                })
         })
         .or_else(|| {
             choices
@@ -393,6 +525,10 @@ fn decision(body: &[u8], enter: bool) -> String {
 }
 
 fn page(fault: Fault) -> String {
+    if matches!(fault, Fault::PostClickGuard) {
+        return "<!doctype html><meta charset=utf-8><nav><a href=/products/>Products</a></nav>"
+            .to_owned();
+    }
     let fill = matches!(fault, Fault::LoseFill);
     let controls = if fill {
         r#"<label>Query<input id="query"></label><button>Search</button>"#
@@ -478,7 +614,10 @@ impl Client {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
         }
-        let mut child = Command::new(env!("CARGO_BIN_EXE_decision-browser"))
+        let product = std::env::var_os("T15_TEST_DECISION_BROWSER")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_decision-browser")));
+        let mut child = Command::new(product)
             .args(["serve", "--admission", "task_scope"])
             .env_clear()
             .env("DECISION_BROWSER_PROVIDER", "local")
@@ -496,6 +635,10 @@ impl Client {
             .env("T15_RELAY_ARGS", args)
             .env("T15_RELAY_FAULT", fault.name())
             .env("T15_RELAY_RECEIPT", workspace.0.join("relay.json"))
+            .env(
+                "T15_RELAY_PRODUCTS_URL",
+                format!("{}/products/", server.url),
+            )
             .env("TMPDIR", &workspace.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -600,6 +743,15 @@ impl Drop for Client {
 }
 
 fn request(server: &Server, fault: Fault) -> Value {
+    if matches!(fault, Fault::PostClickGuard) {
+        return json!({
+            "goal":"Click the Products link in the main navigation.",
+            "start_url":format!("{}/",server.url), "mode":"isolated", "values":{},
+            "privacy":{"send_images":false},
+            "checks":[{"kind":"route","expected":format!("{}/products/",server.url)}],
+            "limits":{"max_seconds":20,"max_steps":3,"max_provider_calls":3}
+        });
+    }
     let fill = matches!(fault, Fault::LoseFill);
     json!({
         "goal":if fill {"Search for needle"} else {"Choose the earliest slot after noon with Step-free access."},
@@ -612,6 +764,54 @@ fn request(server: &Server, fault: Fault) -> Value {
             else if fill {"Saved needle"} else {"Saved after"}}],
         "limits":{"max_seconds":20,"max_steps":12,"max_provider_calls":12}
     })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn products_post_click_guard_error_never_replays_navigation() -> Result<()> {
+    let (result, events, receipt) = execute_case(Fault::PostClickGuard)?;
+    assert_eq!(result["terminal"], "outcome_unknown", "{result}");
+    assert_eq!(result["reason"], "action_outcome_unknown");
+    assert_eq!(result["usage"]["steps"], 1);
+    assert_eq!(result["usage"]["calls"], 1);
+    assert_eq!(result["usage"]["stored_bytes"], 0);
+    assert_eq!(result["recovery"]["run_id"], result["run_id"]);
+    assert_eq!(result["recovery"]["dispatch"], "completed");
+    assert_eq!(result["recovery"]["reconciliation"], "unsupported");
+    assert_eq!(result["recovery"]["continuation_available"], false);
+    assert!(result["artifact_ids"].as_array().unwrap().is_empty());
+    assert_eq!(json!(events), json!([{"name":"model"},{"name":"products"}]));
+    assert_eq!(receipt["dropped"], 0);
+    assert_eq!(
+        receipt["network"],
+        json!({
+            "command":"Fetch.continueRequest", "cdp_code":-32602,
+            "message":"Invalid InterceptionId.", "phase":"request",
+            "resource":"Document", "method":"GET", "guard_acked":true,
+            "release_acked":true, "settlement_seen":true, "injections":1,
+        })
+    );
+    let commands = receipt["commands"].as_array().unwrap();
+    for input in ["mouse_move", "mouse_press", "mouse_release"] {
+        assert_eq!(
+            commands.iter().filter(|value| *value == input).count(),
+            1,
+            "{receipt}"
+        );
+    }
+    assert_eq!(commands.len(), 3, "{receipt}");
+    let evidence = result["evidence"].as_array().unwrap();
+    for expected in [
+        "browser:stage=action_settlement code=network_guard_failed",
+        "browser:network_guard command=Fetch.continueRequest code=invalid_interception_id",
+        "browser:network_guard_request command=Fetch.continueRequest code=invalid_interception_id phase=request resource=document method=GET decision=allow redirected=false network_cancellation_observed=false",
+    ] {
+        assert!(
+            evidence.iter().any(|value| value == expected),
+            "missing {expected}: {result}"
+        );
+    }
+    Ok(())
 }
 
 fn execute_case(fault: Fault) -> Result<(Value, Vec<Value>, Value)> {

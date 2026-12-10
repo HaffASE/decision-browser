@@ -46,10 +46,59 @@ impl Error for CdpProtocolError {}
 pub(crate) struct NetworkGuardCommandError {
     pub(crate) command: &'static str,
     pub(crate) code: &'static str,
+    pub(crate) request: NetworkGuardRequest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NetworkGuardRequest {
+    phase: &'static str,
+    resource: &'static str,
+    method: &'static str,
+    decision: &'static str,
+    redirected: bool,
+    network_cancellation_observed: bool,
+}
+
+impl NetworkGuardRequest {
+    pub(crate) fn from_paused(event: &Value, allow: bool) -> Self {
+        let params = &event["params"];
+        Self {
+            phase: match params.get("responseErrorReason") {
+                Some(error) if error == "Aborted" => "response_aborted",
+                Some(_) => "response_error",
+                None if params.get("responseStatusCode").is_some()
+                    || params.get("responseHeaders").is_some() =>
+                {
+                    "response_headers"
+                }
+                None => "request",
+            },
+            resource: match params["resourceType"].as_str() {
+                Some("Document") => "document",
+                Some("Fetch") => "fetch",
+                Some("XHR") => "xhr",
+                Some("Image") => "image",
+                None | Some("") => "unknown",
+                Some(_) => "other",
+            },
+            method: match params["request"]["method"].as_str() {
+                Some("GET") => "GET",
+                Some("HEAD") => "HEAD",
+                Some("OPTIONS") => "OPTIONS",
+                None | Some("") => "unknown",
+                Some(_) => "other",
+            },
+            decision: if allow { "allow" } else { "block" },
+            redirected: params["redirectedRequestId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            network_cancellation_observed: false,
+        }
+    }
 }
 
 impl NetworkGuardCommandError {
-    fn from_response(command: &'static str, error: &Value) -> Self {
+    fn from_response(command: &'static str, error: &Value, request: NetworkGuardRequest) -> Self {
         let code = match (error["code"].as_i64(), error["message"].as_str()) {
             (Some(-32602), Some("Invalid InterceptionId.")) => "invalid_interception_id",
             (Some(-32601), _) => "unsupported_command",
@@ -57,7 +106,25 @@ impl NetworkGuardCommandError {
             (Some(-32000), _) => "cdp_server_error",
             _ => "cdp_protocol_error",
         };
-        Self { command, code }
+        Self {
+            command,
+            code,
+            request,
+        }
+    }
+
+    pub(crate) fn request_evidence(&self) -> String {
+        format!(
+            "browser:network_guard_request command={} code={} phase={} resource={} method={} decision={} redirected={} network_cancellation_observed={}",
+            self.command,
+            self.code,
+            self.request.phase,
+            self.request.resource,
+            self.request.method,
+            self.request.decision,
+            self.request.redirected,
+            self.request.network_cancellation_observed
+        )
     }
 }
 
@@ -333,7 +400,7 @@ struct Cdp {
     next_id: u64,
     deadline: Instant,
     origin_filter: Option<(String, String)>,
-    filter_commands: std::collections::HashMap<u64, FilterCommand>,
+    filter_commands: std::collections::HashMap<u64, PausedNetworkCommand>,
     document_responses: std::collections::HashMap<u64, Value>,
     pending_network: std::collections::HashMap<String, PendingNetwork>,
     initial_navigation: Option<InitialNavigation>,
@@ -441,6 +508,27 @@ enum FilterCommand {
     Required(&'static str),
     DenyReadOnlySubresource,
     ResumeAbortedInitialDocument,
+}
+
+struct PausedNetworkCommand {
+    command: FilterCommand,
+    request: NetworkGuardRequest,
+    session: Option<String>,
+    network_id: Option<String>,
+}
+
+impl PausedNetworkCommand {
+    fn new(command: FilterCommand, request: NetworkGuardRequest, event: &Value) -> Self {
+        Self {
+            command,
+            request,
+            session: event["sessionId"].as_str().map(str::to_owned),
+            network_id: event["params"]["networkId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+        }
+    }
 }
 
 impl FilterCommand {
@@ -815,6 +903,7 @@ impl Cdp {
                     && url.password().is_none()
                     && url.origin().ascii_serialization() == *origin
             });
+        let request = NetworkGuardRequest::from_paused(event, allow);
         if self.filter_commands.len() >= 4096 {
             return Err(failure("network guard queue limit"));
         }
@@ -925,7 +1014,8 @@ impl Cdp {
         } else {
             FilterCommand::Required(method)
         };
-        self.filter_commands.insert(id, command);
+        self.filter_commands
+            .insert(id, PausedNetworkCommand::new(command, request, event));
         Ok(())
     }
 
@@ -934,6 +1024,27 @@ impl Cdp {
         event: &Value,
         limits: Option<ProbeLimits<'_>>,
     ) -> BrowserResult<bool> {
+        // Chrome can share a Network ID across redirect hops. Keep a matching
+        // cancellation as diagnostic evidence for the network chain.
+        if event["method"] == "Network.loadingFailed"
+            && event["params"]["canceled"] == true
+            && event["params"]["errorText"] == "net::ERR_ABORTED"
+            && self
+                .origin_filter
+                .as_ref()
+                .is_some_and(|(session, _)| event["sessionId"] == *session)
+            && let Some(network_id) = event["params"]["requestId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+        {
+            for command in self.filter_commands.values_mut() {
+                if command.session.as_deref() == event["sessionId"].as_str()
+                    && command.network_id.as_deref() == Some(network_id)
+                {
+                    command.request.network_cancellation_observed = true;
+                }
+            }
+        }
         if self
             .origin_filter
             .as_ref()
@@ -994,11 +1105,15 @@ impl Cdp {
             .and_then(|id| self.document_responses.remove(&id))
         {
             use base64::Engine;
-            self.filter_commands.remove(&event["id"].as_u64().unwrap());
+            let mut command = self
+                .filter_commands
+                .remove(&event["id"].as_u64().unwrap())
+                .ok_or_else(|| failure("document response command context missing"))?;
             if let Some(error) = event.get("error") {
                 return Err(NetworkGuardCommandError::from_response(
                     "Fetch.getResponseBody",
                     error,
+                    command.request,
                 )
                 .into());
             }
@@ -1028,8 +1143,8 @@ impl Cdp {
             self.next_id += 1;
             let id = self.next_id;
             self.send_message(Message::Text(json!({"id":id,"method":"Fetch.fulfillRequest","params":response,"sessionId":self.origin_filter.as_ref().unwrap().0}).to_string().into()), limits)?;
-            self.filter_commands
-                .insert(id, FilterCommand::Required("Fetch.fulfillRequest"));
+            command.command = FilterCommand::Required("Fetch.fulfillRequest");
+            self.filter_commands.insert(id, command);
             return Ok(true);
         }
         if event["method"] == "Fetch.requestPaused" {
@@ -1057,15 +1172,18 @@ impl Cdp {
             // the reply. A missing aborted job leaves navigation pending.
             if let Some(error) = event.get("error")
                 && !(matches!(
-                    command,
+                    command.command,
                     FilterCommand::DenyReadOnlySubresource
                         | FilterCommand::ResumeAbortedInitialDocument
                 ) && error["code"] == -32602
                     && error["message"] == "Invalid InterceptionId.")
             {
-                return Err(
-                    NetworkGuardCommandError::from_response(command.method(), error).into(),
-                );
+                return Err(NetworkGuardCommandError::from_response(
+                    command.command.method(),
+                    error,
+                    command.request,
+                )
+                .into());
             }
             return Ok(true);
         }
@@ -2019,8 +2137,11 @@ mod cdp_probe_tests {
         .enumerate()
         {
             let id = index as u64 + 1;
-            cdp.filter_commands
-                .insert(id, FilterCommand::Required(method));
+            let request = NetworkGuardRequest::from_paused(&Value::Null, true);
+            cdp.filter_commands.insert(
+                id,
+                PausedNetworkCommand::new(FilterCommand::Required(method), request, &Value::Null),
+            );
             if method == "Fetch.getResponseBody" {
                 cdp.document_responses.insert(id, json!({}));
             }
@@ -2050,6 +2171,16 @@ mod cdp_probe_tests {
             assert!(cdp.filter_commands.is_empty());
             assert!(cdp.document_responses.is_empty());
         }
+        cdp.document_responses.insert(999, json!({}));
+        let error = cdp
+            .process_network_event(&json!({"id":999,"result":{}}), None)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "document response command context missing"
+        );
+        assert!(cdp.document_responses.is_empty());
+        assert!(cdp.filter_commands.is_empty());
         finished.send(())?;
         peer.join().expect("test WebSocket peer panicked")
     }
@@ -2066,14 +2197,447 @@ mod cdp_probe_tests {
             let error = NetworkGuardCommandError::from_response(
                 "Fetch.continueRequest",
                 &json!({"code":code,"message":message}),
+                NetworkGuardRequest::from_paused(&Value::Null, true),
             );
             assert_eq!(error.code, expected);
             assert!(!format!("{error:?}").contains("private"));
         }
         assert_eq!(
-            NetworkGuardCommandError::from_response("Fetch.failRequest", &Value::Null).code,
+            NetworkGuardCommandError::from_response(
+                "Fetch.failRequest",
+                &Value::Null,
+                NetworkGuardRequest::from_paused(&Value::Null, false)
+            )
+            .code,
             "cdp_protocol_error"
         );
+    }
+
+    #[test]
+    fn network_guard_request_classes_contain_only_fixed_terms() {
+        for (params, expected) in [
+            (json!({}), ("request", "unknown", "unknown", false)),
+            (
+                json!({"resourceType":"Document", "request":{"method":"GET"}}),
+                ("request", "document", "GET", false),
+            ),
+            (
+                json!({"resourceType":"Fetch", "request":{"method":"HEAD"}, "responseStatusCode":200}),
+                ("response_headers", "fetch", "HEAD", false),
+            ),
+            (
+                json!({"resourceType":"XHR", "request":{"method":"OPTIONS"}, "responseHeaders":[]}),
+                ("response_headers", "xhr", "OPTIONS", false),
+            ),
+            (
+                json!({"resourceType":"Image", "request":{"method":"POST"}, "responseErrorReason":"Aborted"}),
+                ("response_aborted", "image", "other", false),
+            ),
+            (
+                json!({"resourceType":"private-resource", "request":{"method":"private-method"},
+                "responseErrorReason":"private-error", "redirectedRequestId":"private-redirect"}),
+                ("response_error", "other", "other", true),
+            ),
+        ] {
+            let mut params = params;
+            params["requestId"] = json!("private-request");
+            params["networkId"] = json!("private-network");
+            params["request"]["url"] = json!("https://private.test/?token=private-query");
+            for allow in [false, true] {
+                let request = NetworkGuardRequest::from_paused(&json!({"params":params}), allow);
+                assert_eq!(
+                    (
+                        request.phase,
+                        request.resource,
+                        request.method,
+                        request.redirected
+                    ),
+                    expected
+                );
+                assert_eq!(request.decision, if allow { "allow" } else { "block" });
+                let error = NetworkGuardCommandError::from_response(
+                    "Fetch.continueRequest",
+                    &json!({"code":-32602,"message":"Invalid InterceptionId.", "data":"private-error"}),
+                    request,
+                );
+                assert!(!format!("{error:?} {}", error.request_evidence()).contains("private"));
+            }
+        }
+    }
+
+    #[test]
+    fn required_network_guard_failure_keeps_the_paused_request_class() -> BrowserResult<()> {
+        let cases = [
+            (
+                "Document",
+                "GET",
+                "https://example.test/private-query",
+                None,
+                "Fetch.continueRequest",
+                "request",
+                "allow",
+            ),
+            (
+                "Image",
+                "GET",
+                "https://example.test/private-query",
+                None,
+                "Fetch.continueRequest",
+                "request",
+                "allow",
+            ),
+            (
+                "XHR",
+                "POST",
+                "https://example.test/private-query",
+                None,
+                "Fetch.continueRequest",
+                "request",
+                "allow",
+            ),
+            (
+                "Document",
+                "GET",
+                "https://example.test/private-query",
+                Some(json!({"responseStatusCode":204})),
+                "Fetch.continueResponse",
+                "response_headers",
+                "allow",
+            ),
+            (
+                "Document",
+                "HEAD",
+                "https://example.test/private-query",
+                Some(json!({"responseErrorReason":"Aborted"})),
+                "Fetch.continueRequest",
+                "response_aborted",
+                "allow",
+            ),
+            (
+                "Fetch",
+                "OPTIONS",
+                "https://example.test/private-query",
+                Some(json!({"responseErrorReason":"private-error"})),
+                "Fetch.continueRequest",
+                "response_error",
+                "allow",
+            ),
+            (
+                "Document",
+                "GET",
+                "https://foreign.test/private-query",
+                None,
+                "Fetch.failRequest",
+                "request",
+                "block",
+            ),
+        ];
+        let methods: Vec<_> = cases.iter().map(|case| case.4).collect();
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for method in methods {
+                let command: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(command["method"], method);
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        for (resource, method, url, response, command, phase, decision) in cases {
+            let mut event = json!({"method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+                "requestId":"private-request", "networkId":"private-network", "resourceType":resource,
+                "request":{"url":url,"method":method}
+            }});
+            if let Some(response) = response {
+                event["params"]
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(response.as_object().unwrap().clone());
+            }
+            cdp.process_network_event(&event, None)?;
+            let error = cdp
+                .process_network_event(
+                    &json!({"id":cdp.next_id, "error":{
+                        "code":-32602,"message":"Invalid InterceptionId.","data":"private-error"
+                    }}),
+                    None,
+                )
+                .unwrap_err();
+            let diagnostic = error.downcast_ref::<NetworkGuardCommandError>().unwrap();
+            assert_eq!(diagnostic.command, command);
+            assert_eq!(diagnostic.code, "invalid_interception_id");
+            assert_eq!(
+                diagnostic.request,
+                NetworkGuardRequest::from_paused(&event, decision == "allow")
+            );
+            assert_eq!(diagnostic.request.phase, phase);
+            assert!(!format!("{error:?} {}", diagnostic.request_evidence()).contains("private"));
+            assert!(cdp.filter_commands.is_empty());
+            assert!(cdp.document_responses.is_empty());
+        }
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn network_guard_cancellation_matches_only_the_live_guarded_network_id() -> BrowserResult<()> {
+        let cases = [
+            (
+                Some("private-network"),
+                "owned",
+                "private-network",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                true,
+            ),
+            (
+                Some("private-network"),
+                "other",
+                "private-network",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "owned",
+                "other-network",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "owned",
+                "private-fetch-id",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                None,
+                "owned",
+                "private-network",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some(""),
+                "owned",
+                "",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "owned",
+                "private-network",
+                "Network.loadingFailed",
+                false,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "owned",
+                "private-network",
+                "Network.loadingFailed",
+                true,
+                "private-error",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "owned",
+                "private-network",
+                "Network.loadingFinished",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "new-owned",
+                "private-network",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "new-owned",
+                false,
+            ),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for _ in 0..cases.len() + 1 {
+                let command: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(command["method"], "Fetch.continueRequest");
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        for (network, session, id, method, canceled, text, guarded_session, expected) in cases {
+            cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+            let mut pause = json!({"method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+                "requestId":"private-fetch-id", "resourceType":"Fetch",
+                "request":{"url":"https://example.test/private-url","method":"GET"}
+            }});
+            if let Some(id) = network {
+                pause["params"]["networkId"] = json!(id);
+            }
+            cdp.process_network_event(&pause, None)?;
+            cdp.origin_filter = Some((
+                guarded_session.to_owned(),
+                "https://example.test".to_owned(),
+            ));
+            cdp.process_network_event(
+                &json!({"method":method,"sessionId":session,"params":{
+                    "requestId":id,"canceled":canceled,"errorText":text
+                }}),
+                None,
+            )?;
+            let error = cdp
+                .process_network_event(
+                    &json!({"id":cdp.next_id,"error":{
+                        "code":-32602,"message":"Invalid InterceptionId."
+                    }}),
+                    None,
+                )
+                .unwrap_err();
+            let diagnostic = error.downcast_ref::<NetworkGuardCommandError>().unwrap();
+            assert_eq!(diagnostic.request.network_cancellation_observed, expected);
+            assert!(
+                diagnostic
+                    .request_evidence()
+                    .ends_with(&format!("network_cancellation_observed={expected}"))
+            );
+            assert!(!format!("{error:?} {}", diagnostic.request_evidence()).contains("private"));
+            assert!(cdp.filter_commands.is_empty());
+            assert!(cdp.document_responses.is_empty());
+        }
+        // A terminal event after the command reply has no request history to update.
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        cdp.process_network_event(&json!({"method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+            "requestId":"private-fetch-id", "networkId":"private-network", "resourceType":"Fetch",
+            "request":{"url":"https://example.test/private-url","method":"GET"}
+        }}), None)?;
+        cdp.process_network_event(&json!({"id":cdp.next_id,"result":{}}), None)?;
+        assert!(!cdp.process_network_event(
+            &json!({"method":"Network.loadingFailed", "sessionId":"owned", "params":{
+                "requestId":"private-network","canceled":true,"errorText":"net::ERR_ABORTED"
+            }}),
+            None
+        )?);
+        assert!(cdp.filter_commands.is_empty());
+        assert!(cdp.pending_network.is_empty());
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn network_guard_document_errors_preserve_response_context_through_fulfillment()
+    -> BrowserResult<()> {
+        for fail_after_body in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+            let (commands, wait_command) = std::sync::mpsc::channel();
+            let (finished, wait_finished) = std::sync::mpsc::channel();
+            let peer = thread::spawn(move || -> BrowserResult<()> {
+                let (stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut socket = tungstenite::accept(stream)?;
+                let body: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(body["method"], "Fetch.getResponseBody");
+                commands.send(body["id"].as_u64().unwrap())?;
+                if fail_after_body {
+                    let fulfill: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                    assert_eq!(fulfill["method"], "Fetch.fulfillRequest");
+                    commands.send(fulfill["id"].as_u64().unwrap())?;
+                }
+                wait_finished.recv_timeout(Duration::from_secs(2))?;
+                socket.get_ref().set_nonblocking(true)?;
+                assert!(
+                    matches!(socket.read(), Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock)
+                );
+                Ok(())
+            });
+            let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+            cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+            let event = json!({"method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+                "requestId":"private-request", "networkId":"private-network", "resourceType":"Document",
+                "request":{"url":"https://example.test/private-query","method":"POST"},
+                "responseStatusCode":200,"responseHeaders":[{"name":"private-header","value":"private-value"}],
+                "redirectedRequestId":"private-redirect"
+            }});
+            cdp.process_network_event(&event, None)?;
+            cdp.process_network_event(
+                &json!({"method":"Network.loadingFailed", "sessionId":"owned", "params":{
+                    "requestId":"private-network", "canceled":true, "errorText":"net::ERR_ABORTED"
+                }}),
+                None,
+            )?;
+            let mut command_id = wait_command.recv_timeout(Duration::from_secs(2))?;
+            if fail_after_body {
+                cdp.process_network_event(&json!({"id":command_id,"result":{"body":"private-body","base64Encoded":false}}), None)?;
+                command_id = wait_command.recv_timeout(Duration::from_secs(2))?;
+            }
+            let error = cdp
+                .process_network_event(
+                    &json!({"id":command_id,"error":{
+                        "code":-32602,"message":"Invalid InterceptionId.","data":"private-error"
+                    }}),
+                    None,
+                )
+                .unwrap_err();
+            let diagnostic = error.downcast_ref::<NetworkGuardCommandError>().unwrap();
+            assert_eq!(
+                diagnostic.command,
+                if fail_after_body {
+                    "Fetch.fulfillRequest"
+                } else {
+                    "Fetch.getResponseBody"
+                }
+            );
+            assert_eq!(diagnostic.code, "invalid_interception_id");
+            let mut request = NetworkGuardRequest::from_paused(&event, true);
+            request.network_cancellation_observed = true;
+            assert_eq!(diagnostic.request, request);
+            assert_eq!(
+                diagnostic.request_evidence(),
+                format!(
+                    "browser:network_guard_request command={} code=invalid_interception_id phase=response_headers resource=document method=other decision=allow redirected=true network_cancellation_observed=true",
+                    diagnostic.command
+                )
+            );
+            assert!(!format!("{error:?} {}", diagnostic.request_evidence()).contains("private"));
+            assert!(cdp.filter_commands.is_empty());
+            assert!(cdp.document_responses.is_empty());
+            finished.send(())?;
+            peer.join().expect("test WebSocket peer panicked")?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -2239,7 +2803,10 @@ mod cdp_probe_tests {
                 cdp.process_network_event(&replacement, None)?;
                 assert!(matches!(
                     cdp.filter_commands.get(&cdp.next_id),
-                    Some(FilterCommand::Required(_))
+                    Some(PausedNetworkCommand {
+                        command: FilterCommand::Required(_),
+                        ..
+                    })
                 ));
                 cdp.process_network_event(&json!({"id":cdp.next_id,"result":{}}), None)?;
             } else {
@@ -2772,8 +3339,14 @@ mod cdp_probe_tests {
                 "requestId":"document-response", "responseCode":200, "responseHeaders":[]
             }),
         );
-        cdp.filter_commands
-            .insert(7, FilterCommand::Required("Fetch.getResponseBody"));
+        cdp.filter_commands.insert(
+            7,
+            PausedNetworkCommand::new(
+                FilterCommand::Required("Fetch.getResponseBody"),
+                NetworkGuardRequest::from_paused(&Value::Null, true),
+                &Value::Null,
+            ),
+        );
         let observation_cutoff = Instant::now();
         cdp.socket.get_mut().deadline = Some(observation_cutoff);
         let cancelled = || Err(failure("cancelled"));

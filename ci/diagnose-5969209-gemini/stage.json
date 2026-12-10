@@ -1,0 +1,7 @@
+{
+  "source_commit": "5969209168771e1a389ff9df3363f4e8e0fc5c68",
+  "previous_commit": "6fa34b94d65d495dc9311d3e5671582ff832e48b",
+  "maximum_attempts": 10,
+  "provider": "gemini",
+  "separate_diagnostic": true
+}
