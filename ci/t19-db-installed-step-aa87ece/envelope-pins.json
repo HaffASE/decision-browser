@@ -1,0 +1,28 @@
+{
+  "files": {
+    ".github/workflows/t19-db-installed-step-aa87ece-keyless.yml": "25b378339af352160da5a301938322f46a7d63d67a91d8d105e2980b7b8d3ea0",
+    "ci/t19-db-installed-step-aa87ece/build/benchmark_gate.rs": "a966d87be933980964d02a07079ea3e9b155fbf1bed7a53c6fd638d51d167fb9",
+    "ci/t19-db-installed-step-aa87ece/build/build_candidate.py": "df256d25d9199630c6681ecce8d4142fda4b9b79db5a513b435a4130e128b468",
+    "ci/t19-db-installed-step-aa87ece/build/original-source-files.json": "e23da9b076a4a0e1d94642a623a19ae6eef2917e0da8d1ed46f4a209b4450870",
+    "ci/t19-db-installed-step-aa87ece/build/prepare_source.py": "99c716d7b9449af378e68e800beff01dda3a39993d38ea0001be9fa39cacb45c",
+    "ci/t19-db-installed-step-aa87ece/envelope/ci_contract.py": "c5c37a7059804ddccab0775819ec93c56b8021226805bf78d63615b2e4ee24ec",
+    "ci/t19-db-installed-step-aa87ece/envelope/prepare_chrome_linux.py": "7403c712e30f903061cadacdf4ef28f7178f5cd7ab8339cd63fe36cb18c45b08",
+    "ci/t19-db-installed-step-aa87ece/envelope/run_cases.py": "85bce5a6882b8cf2d3e20ecaa3643e2587377fd10953f6abab2750e483aa33c1",
+    "ci/t19-db-installed-step-aa87ece/envelope/test_envelope.py": "ef1c7ffe2c3a813d8d5aa9f4545d2cde24c7e215021111e1ff8fd87e942dd6a7",
+    "ci/t19-db-installed-step-aa87ece/envelope/verify_source.py": "4a5e57eeabeabfdef03fcf4f7d836ffe2349d303a6d80e228b76ae1c68178004",
+    "ci/t19-db-installed-step-aa87ece/envelope/verify_upload.py": "2f4c7b7e7dedc67bc6b58914a9cdde8de56555b7c0b20635b64a7a8b97b7bd28",
+    "ci/t19-db-installed-step-aa87ece/probe/README.md": "116aebda8652bae1fe526196364ddae885528af4c9aa51f07976eb922e378a2a",
+    "ci/t19-db-installed-step-aa87ece/probe/db_mcp.py": "517c1dd0890a41fe73f10b5dcebbfccb3fe44476d4b8e5af0b40a233e23865d9",
+    "ci/t19-db-installed-step-aa87ece/probe/db_observer.py": "7055d7ff5a53a6e0978b0a8d07e6dfd67734cb73c80544942cd5b11a990ae097",
+    "ci/t19-db-installed-step-aa87ece/probe/db_support.py": "090a33ffde53090c14822a2f0a5430d1fa25cfc7ef72dc3c622a74c70f7e4ab9",
+    "ci/t19-db-installed-step-aa87ece/probe/db_websockets_requirements.txt": "a629e0ddcf2539639d544d75442454ec3e9f3c4f0d00d7a6707d76937498fcfa",
+    "ci/t19-db-installed-step-aa87ece/probe/fixture.py": "256166ed33cea52ee18ca2f6fc88788354ecfd75029575d68d598f8ebb7e65bf",
+    "ci/t19-db-installed-step-aa87ece/probe/responses.py": "a7b93285502ba8493e1461a66e4e24355425d8f57c8b9f9cc268c758cb33b699",
+    "ci/t19-db-installed-step-aa87ece/probe/run_installed.py": "69d0128f8929b81555ef5c62fb3b84c89b061fc719f3ca3718976ca96a8cb6a1",
+    "ci/t19-db-installed-step-aa87ece/probe/test_probe.py": "aabe756513841fd7755ff82ece17abb6485b4c09d52259e248ac102dc657928c",
+    "ci/t19-db-installed-step-aa87ece/probe/verify_installed.py": "66cdec77ab99c4c1de617bad6ebe6d29cbc9da11eed9501127c0deec48496d2c"
+  },
+  "ref": "refs/heads/codex/t19-db-installed-step-aa87ece-v2-keyless-20261210",
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "source_tree": "7b18e392343d29fada3923189b6623b280e08cb1"
+}
