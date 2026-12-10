@@ -1,0 +1,59 @@
+{
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "source_tree": "7b18e392343d29fada3923189b6623b280e08cb1",
+  "chrome": {
+    "version": "160.0.8195.19",
+    "archive_sha256": "ba295919382ff9695960754ef033405f1143183b7e2801aeafa73371850e7e88",
+    "binary_sha256": "eee6647fcd39aee31cbc3e343fc9bf36193baf72d7d984bd6cbf4d131711fcf9",
+    "previous_official_run": 48581084367,
+    "previous_official_verification_sha256": "79146ad4a7981e64fd90c73b7873f0013591b1fcd6cd4dcc6255357fceb891d7"
+  },
+  "python": "3.13.5",
+  "jev_ra_version": "0.2.8",
+  "jev_ra_wheel_sha256": "e16a07fe2a4fe74f377937658bf4ea2f00bb6fa10cfc10228578e7b60fecd1ed",
+  "browser_harness_version": "0.1.13",
+  "original_requirements_sha256": "100f243ba45a5339eb0c9757d2c37d2ebe70817a4feefe455fd1ad8301c89b7a",
+  "requirements_linux_sha256": "9dbfe69596f35e8a65cb241cdbcf295c22b684964ce572f68b4280da28f78835",
+  "runtime_contract": {
+    "ref": "refs/heads/codex/t19-jev-env-aa87ece-linux-viewport-match-keyless-20261210",
+    "job": "t19-jev-env-linux-amd64",
+    "output": "$GITHUB_WORKSPACE/t19-jev-env-linux-evidence/",
+    "native_attempts": 1,
+    "scored_t19_trials": 0,
+    "external_provider_calls": 0,
+    "paid_calls": 0
+  },
+  "requirements_source_receipt": "requirements-source.json",
+  "prior_native_linux_run_id": 48586109522,
+  "prior_native_linux_verification_sha256": "b94b473c7a69f631b403227298acc51d18ce1a1c8ef0b894af249133520458ab",
+  "owned_chrome_source_sha256": "88919b52b72bf9c8fdc807b5501adc9c5e805e969d7c6d13234999921958a83d",
+  "fixture_page_sha256": "eb60867572128d102007bd7cd49b0ac0398d98402ee51b7d6894afdb34501d97",
+  "environment_capture": {
+    "launch_contract": "src/browser.rs OwnedChrome::launch_with_headless(true)",
+    "renderer_fields": [
+      "url",
+      "title",
+      "status",
+      "innerWidth",
+      "innerHeight",
+      "outerWidth",
+      "outerHeight",
+      "devicePixelRatio",
+      "language",
+      "languages",
+      "timeZone"
+    ],
+    "browser_method": "Browser.getVersion",
+    "read_only_observation": true,
+    "effective_settings_forced": true,
+    "netlog_launch_flag": false
+  },
+  "viewport_configuration": {
+    "JEV_RA_VIEWPORT": "900x557",
+    "scope": "mcp_child_only",
+    "config_source_sha256": "a19546e8e253f0ea2488e0c6774daf7cf698248fe568151661f2d8b45529369a",
+    "session_source_sha256": "937d50f9533e9e97b9466d7fb594729fc702fba0a966c010265525b08b237045"
+  },
+  "db_reference_file": "db-environment-reference.json",
+  "db_reference_sha256": "54c3d183620100ff53e9f43702085f38b6e4974a2b5377c185d6b3bb8aa3ce8f"
+}
