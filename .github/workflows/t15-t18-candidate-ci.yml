@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   linux:
-    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'aa87ece2878ded0b08362456d49e79d7a4ffd799' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
+    if: github.repository == 'HaffASE/decision-browser' && github.event.before == '957c1e148ef168d93633d1aa402e14e21ca89fca' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     environment: decision-browser-paid-t15-t18
@@ -49,7 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          printf '%s  %s\n' 'ebadc31d083f96f8bd6e7b1ec3872671612ea573cfa0b75f6b0b2512e880c305' 'ci/qualification-aa87ece/stage.json' | shasum -a 256 -c -
+          printf '%s  %s\n' '763719f8041685d66cba5591cf9ca6fa806461e9c9f72af66f1fa36e132a912b' 'ci/qualification-aa87ece/stage.json' | shasum -a 256 -c -
           python3 -B ci/qualification-aa87ece/paid/prepare.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-aa87ece/stage.json --native-evidence ci/qualification-aa87ece/native-acceptance
       - name: Run the 63 original T15 and 3 original T18 first attempts
         env:
