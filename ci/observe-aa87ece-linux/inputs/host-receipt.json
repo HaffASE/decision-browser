@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "source_tree": "7b18e392343d29fada3923189b6623b280e08cb1",
+  "runtime_verdict": "PASS",
+  "github_run_id": 48551865811,
+  "artifact_id": 16408782587,
+  "official_zip_sha256": "421c71a748031c1ac0c04cce2dc8f67ae119da82307679f3b4d9eb06c7e3fef9",
+  "original_receipt_sha256": "feabd9185d2e19f9c36d1855ca644c5bbd01105d7f5920bcdc64d45598f04884",
+  "host": {
+    "platform": "linux",
+    "arch": "x64",
+    "uname": "x86_64",
+    "dpkg": "amd64",
+    "runner_os": "Linux",
+    "runner_arch": "X64",
+    "runner_environment": "github-hosted",
+    "os_id": "ubuntu",
+    "os_version": "22.04",
+    "image_os": "ubuntu22",
+    "image_version": "20261129.378.1"
+  },
+  "external_model_calls": 0,
+  "paid_provider_calls": 0
+}
