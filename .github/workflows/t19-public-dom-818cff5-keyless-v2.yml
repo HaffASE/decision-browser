@@ -1,0 +1,97 @@
+name: Decision Browser 818cff5 native public T19 documentation witnesses v2
+
+"on":
+  push:
+    branches: [codex/t19-public-dom-818cff5-keyless-v2-20261211]
+
+permissions:
+  contents: read
+
+jobs:
+  public-linux-amd64:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/codex/t19-public-dom-818cff5-keyless-v2-20261211' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1 }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Set up Python for the verified Chrome archive
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13.5'
+
+      - name: Verify exact source and permitted additions
+        run: python -B ci/t19-public-dom-818cff5/validate_source.py --platform linux --output "$RUNNER_TEMP/t19-public-dom-linux"
+
+      - name: Set up Node for the read-only browser witness
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24.11.1'
+          package-manager-cache: false
+
+      - name: Check the sealed transport and independent verifier
+        run: |
+          python -B ci/t19-public-dom-818cff5/test_payload.py
+          python -B ci/t19-public-dom-818cff5/probe/test_verify.py
+          node --check ci/t19-public-dom-818cff5/probe/probe.mjs
+
+      - name: Observe five first public documentation transitions
+        run: python -B ci/t19-public-dom-818cff5/run.py --platform linux --output "$RUNNER_TEMP/t19-public-dom-linux"
+
+      - name: Retain original public documentation evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: t19-public-dom-818cff5-v2-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/t19-public-dom-linux/
+          if-no-files-found: warn
+          retention-days: 14
+
+  public-macos-arm64:
+    needs: public-linux-amd64
+    if: ${{ !cancelled() && needs.public-linux-amd64.result != 'skipped' && github.event_name == 'push' && github.ref == 'refs/heads/codex/t19-public-dom-818cff5-keyless-v2-20261211' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1 }}
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Set up Python for the verified Chrome archive
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13.5'
+          architecture: 'arm64'
+
+      - name: Verify exact source and permitted additions
+        run: python -B ci/t19-public-dom-818cff5/validate_source.py --platform macos --output "$RUNNER_TEMP/t19-public-dom-macos"
+
+      - name: Set up Node for the read-only browser witness
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24.11.1'
+          package-manager-cache: false
+
+      - name: Check the sealed transport and independent verifier
+        run: |
+          python -B ci/t19-public-dom-818cff5/test_payload.py
+          python -B ci/t19-public-dom-818cff5/probe/test_verify.py
+          node --check ci/t19-public-dom-818cff5/probe/probe.mjs
+
+      - name: Observe five first public documentation transitions
+        run: python -B ci/t19-public-dom-818cff5/run.py --platform macos --output "$RUNNER_TEMP/t19-public-dom-macos"
+
+      - name: Retain original public documentation evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: t19-public-dom-818cff5-v2-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/t19-public-dom-macos/
+          if-no-files-found: warn
+          retention-days: 14

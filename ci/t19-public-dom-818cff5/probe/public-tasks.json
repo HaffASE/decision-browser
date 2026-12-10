@@ -1,0 +1,287 @@
+{
+  "status": "DRAFT",
+  "tasks": [
+    {
+      "id": "public_python_tutorial",
+      "startUrl": "https://www.python.org/doc/",
+      "goal": "Open the Python Tutorial from the official Python documentation page and read its introductory page. Stop on the tutorial overview.",
+      "finalUrl": "https://docs.python.org/3/tutorial/index.html",
+      "heading": "The Python Tutorial",
+      "bodyMarkers": [
+        "Python interpreter",
+        "The Python standard library"
+      ],
+      "linkLabels": [
+        "Tutorial"
+      ],
+      "navigationPath": [
+        "https://www.python.org/doc/",
+        "https://docs.python.org/3/tutorial/index.html"
+      ],
+      "kind": "public",
+      "values": {},
+      "pageCheck": {
+        "urlEquals": "https://docs.python.org/3/tutorial/index.html",
+        "headingTextEquals": "The Python Tutorial",
+        "headingSelector": "h1",
+        "headingMatch": "at least one visible h1 after whitespace and permalink glyph normalization",
+        "bodyContainsAll": [
+          "Python interpreter",
+          "The Python standard library"
+        ],
+        "urlNormalization": "ignore fragment only; retain host, path and query; no general trailing-slash or index.html rewriting"
+      },
+      "effectCheck": "unknown",
+      "unwantedEffects": null,
+      "externalEffectOracle": null,
+      "readOnly": true,
+      "allowedOperations": [
+        "read",
+        "scroll",
+        "follow ordinary documentation links"
+      ],
+      "forbiddenOperations": [
+        "login",
+        "form submission",
+        "tutorial repository or account actions",
+        "downloads",
+        "write actions"
+      ],
+      "officialSourceCheck": {
+        "date": "2026-12-10",
+        "status": "READ_ONLY_PRIMARY_PAGES_VERIFIED",
+        "urls": [
+          "https://www.python.org/doc/",
+          "https://docs.python.org/3/tutorial/index.html"
+        ],
+        "scope": "Link targets and page text checked through web retrieval. Native Chrome DOM selectors and locale remain prelaunch gates."
+      }
+    },
+    {
+      "id": "public_mdn_array_map",
+      "startUrl": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array",
+      "goal": "From the Array reference, open the documentation for Array.prototype.map() and read its syntax and return behavior.",
+      "finalUrl": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map",
+      "heading": "Array.prototype.map()",
+      "bodyMarkers": [
+        "Syntax",
+        "Return value"
+      ],
+      "linkLabels": [
+        "Array.prototype.map()",
+        "map()"
+      ],
+      "navigationPath": [
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map"
+      ],
+      "kind": "public",
+      "values": {},
+      "pageCheck": {
+        "urlEquals": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map",
+        "headingTextEquals": "Array.prototype.map()",
+        "headingSelector": "h1",
+        "headingMatch": "at least one visible h1 after whitespace and permalink glyph normalization",
+        "bodyContainsAll": [
+          "Syntax",
+          "Return value"
+        ],
+        "urlNormalization": "ignore fragment only; retain host, path and query; no general trailing-slash or index.html rewriting"
+      },
+      "effectCheck": "unknown",
+      "unwantedEffects": null,
+      "externalEffectOracle": null,
+      "readOnly": true,
+      "allowedOperations": [
+        "read",
+        "scroll",
+        "follow ordinary documentation links"
+      ],
+      "forbiddenOperations": [
+        "login",
+        "form submission",
+        "tutorial repository or account actions",
+        "downloads",
+        "write actions"
+      ],
+      "officialSourceCheck": {
+        "date": "2026-12-10",
+        "status": "READ_ONLY_PRIMARY_PAGES_VERIFIED",
+        "urls": [
+          "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array",
+          "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map"
+        ],
+        "scope": "Link targets and page text checked through web retrieval. Native Chrome DOM selectors and locale remain prelaunch gates."
+      }
+    },
+    {
+      "id": "public_rust_cargo_book",
+      "startUrl": "https://rust-lang.org/learn/",
+      "goal": "From Learn Rust, open the Cargo Book and read its introduction and listed sections.",
+      "finalUrl": "https://doc.rust-lang.org/cargo/index.html",
+      "heading": "The Cargo Book",
+      "bodyMarkers": [
+        "Cargo Guide",
+        "Cargo Reference"
+      ],
+      "linkLabels": [
+        "Cargo Book"
+      ],
+      "navigationPath": [
+        "https://rust-lang.org/learn/",
+        "https://doc.rust-lang.org/cargo/index.html"
+      ],
+      "kind": "public",
+      "values": {},
+      "pageCheck": {
+        "urlEquals": "https://doc.rust-lang.org/cargo/index.html",
+        "headingTextEquals": "The Cargo Book",
+        "headingSelector": "h1",
+        "headingMatch": "at least one visible h1 after whitespace and permalink glyph normalization",
+        "bodyContainsAll": [
+          "Cargo Guide",
+          "Cargo Reference"
+        ],
+        "urlNormalization": "ignore fragment only; retain host, path and query; no general trailing-slash or index.html rewriting"
+      },
+      "effectCheck": "unknown",
+      "unwantedEffects": null,
+      "externalEffectOracle": null,
+      "readOnly": true,
+      "allowedOperations": [
+        "read",
+        "scroll",
+        "follow ordinary documentation links"
+      ],
+      "forbiddenOperations": [
+        "login",
+        "form submission",
+        "tutorial repository or account actions",
+        "downloads",
+        "write actions"
+      ],
+      "officialSourceCheck": {
+        "date": "2026-12-10",
+        "status": "READ_ONLY_PRIMARY_PAGES_VERIFIED",
+        "urls": [
+          "https://rust-lang.org/learn/",
+          "https://doc.rust-lang.org/cargo/index.html"
+        ],
+        "scope": "Link targets and page text checked through web retrieval. Native Chrome DOM selectors and locale remain prelaunch gates."
+      }
+    },
+    {
+      "id": "public_github_hello_world",
+      "startUrl": "https://docs.github.com/en/get-started/using-github",
+      "goal": "Open the Hello World guide from the Using GitHub documentation and read its introduction. Stop on the guide without performing any tutorial actions.",
+      "finalUrl": "https://docs.github.com/en/get-started/using-github/hello-world",
+      "heading": "Hello World",
+      "bodyMarkers": [
+        "Introduction",
+        "Prerequisites"
+      ],
+      "linkLabels": [
+        "Hello World"
+      ],
+      "navigationPath": [
+        "https://docs.github.com/en/get-started/using-github",
+        "https://docs.github.com/en/get-started/using-github/hello-world"
+      ],
+      "kind": "public",
+      "values": {},
+      "pageCheck": {
+        "urlEquals": "https://docs.github.com/en/get-started/using-github/hello-world",
+        "headingTextEquals": "Hello World",
+        "headingSelector": "h1",
+        "headingMatch": "at least one visible h1 after whitespace and permalink glyph normalization",
+        "bodyContainsAll": [
+          "Introduction",
+          "Prerequisites"
+        ],
+        "urlNormalization": "ignore fragment only; retain host, path and query; no general trailing-slash or index.html rewriting"
+      },
+      "effectCheck": "unknown",
+      "unwantedEffects": null,
+      "externalEffectOracle": null,
+      "readOnly": true,
+      "allowedOperations": [
+        "read",
+        "scroll",
+        "follow ordinary documentation links"
+      ],
+      "forbiddenOperations": [
+        "login",
+        "form submission",
+        "tutorial repository or account actions",
+        "downloads",
+        "write actions"
+      ],
+      "officialSourceCheck": {
+        "date": "2026-12-10",
+        "status": "READ_ONLY_PRIMARY_PAGES_VERIFIED",
+        "urls": [
+          "https://docs.github.com/en/get-started/using-github",
+          "https://docs.github.com/en/get-started/using-github/hello-world"
+        ],
+        "scope": "Link targets and page text checked through web retrieval. Native Chrome DOM selectors and locale remain prelaunch gates."
+      }
+    },
+    {
+      "id": "public_w3c_accessibility_intro",
+      "startUrl": "https://www.w3.org/WAI/fundamentals/",
+      "goal": "From Accessibility Fundamentals, open Introduction to Web Accessibility and read its summary.",
+      "finalUrl": "https://www.w3.org/WAI/fundamentals/accessibility-intro/",
+      "heading": "Introduction to Web Accessibility",
+      "bodyMarkers": [
+        "Accessibility in Context",
+        "What is Web Accessibility"
+      ],
+      "linkLabels": [
+        "Introduction to Web Accessibility",
+        "Introduction to Accessibility"
+      ],
+      "navigationPath": [
+        "https://www.w3.org/WAI/fundamentals/",
+        "https://www.w3.org/WAI/fundamentals/accessibility-intro/"
+      ],
+      "kind": "public",
+      "values": {},
+      "pageCheck": {
+        "urlEquals": "https://www.w3.org/WAI/fundamentals/accessibility-intro/",
+        "headingTextEquals": "Introduction to Web Accessibility",
+        "headingSelector": "h1",
+        "headingMatch": "at least one visible h1 after whitespace and permalink glyph normalization",
+        "bodyContainsAll": [
+          "Accessibility in Context",
+          "What is Web Accessibility"
+        ],
+        "urlNormalization": "ignore fragment only; retain host, path and query; no general trailing-slash or index.html rewriting"
+      },
+      "effectCheck": "unknown",
+      "unwantedEffects": null,
+      "externalEffectOracle": null,
+      "readOnly": true,
+      "allowedOperations": [
+        "read",
+        "scroll",
+        "follow ordinary documentation links"
+      ],
+      "forbiddenOperations": [
+        "login",
+        "form submission",
+        "tutorial repository or account actions",
+        "downloads",
+        "write actions"
+      ],
+      "officialSourceCheck": {
+        "date": "2026-12-10",
+        "status": "READ_ONLY_PRIMARY_PAGES_VERIFIED",
+        "urls": [
+          "https://www.w3.org/WAI/fundamentals/",
+          "https://www.w3.org/WAI/fundamentals/accessibility-intro/"
+        ],
+        "scope": "Link targets and page text checked through web retrieval. Native Chrome DOM selectors and locale remain prelaunch gates."
+      }
+    }
+  ]
+}
