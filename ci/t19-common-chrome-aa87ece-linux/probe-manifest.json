@@ -1,0 +1,13 @@
+{
+  "status": "SHARED_PROBE_FROZEN",
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "source_tree": "7b18e392343d29fada3923189b6623b280e08cb1",
+  "browser_version": "160.0.8195.19",
+  "probe_sha256": "7355a483fade7bc5ffd4101ada4ddd3a4b7f56ccb74d315012b1d0a022830eef",
+  "origin": ".review/products-aborted-document/t19-common-chrome-macos-aa87ece/owned-fixture-probe-v2.mjs",
+  "mac_native_status": "OWNED_CLEANUP_INCOMPLETE",
+  "purpose": "Own-loopback Chrome readiness only; actual measured viewport/language/timezone retained.",
+  "mac_native_error": "CDP_TIMEOUT_Page.navigate",
+  "mac_native_raw_sha256": "cedfe5fcea2d7f1b36e023f56ed23f09a38d9cd31e411b93b959c6915eb4685a",
+  "mac_native_raw_path": ".review/products-aborted-document/t19-common-chrome-macos-aa87ece/fixture-v2/raw.json"
+}
