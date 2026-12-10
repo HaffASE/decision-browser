@@ -1,0 +1,117 @@
+{
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "source_tree": "7b18e392343d29fada3923189b6623b280e08cb1",
+  "status": "INERT_SOURCE_PAYLOAD",
+  "files": {
+    "run.sh": {
+      "sha256": "f77cb4fb295b4716d4a256eb312336e81bf0cd23820ca41764334012522c6ce8",
+      "bytes": 2903,
+      "mode": 420
+    },
+    "validate_native.py": {
+      "sha256": "27cc38634206e0fc52aa872562a30e1a5646058dcde22224100ce944d6b4ae94",
+      "bytes": 5741,
+      "mode": 420
+    },
+    "frozen-sources.json": {
+      "sha256": "b70d4378444377cd0b99973a872b9a81a5bbdc29cbdf90155d906b821779a682",
+      "bytes": 948,
+      "mode": 420
+    },
+    "test_payload.py": {
+      "sha256": "bc7968f4efd702db97f18eee0ccb8097af5ef05f93d6f6b2028f5d7e4c9582a8",
+      "bytes": 6590,
+      "mode": 420
+    },
+    "fetch_t17.py": {
+      "sha256": "857d07c3916575681177de3f4f331f98bbe97b4d55760d84da6de3fe7fdb880c",
+      "bytes": 5352,
+      "mode": 420
+    },
+    "prepare_native.py": {
+      "sha256": "8fca22ae223cc55a0c290ffc10c9b95dea0834082559a29feccfb58e664d45f4",
+      "bytes": 4449,
+      "mode": 420
+    },
+    "mac-source-handoff.json": {
+      "sha256": "1e149606218a7f9382d45cf8719cf4ea2edbcd7ed6675f24232c1f270fa21cc3",
+      "bytes": 1124,
+      "mode": 420
+    },
+    "extract_codex.py": {
+      "sha256": "01e27b5e48b6c156d5e3776bdd8ce775dab33124bcbb1d8ac054142aa01e8654",
+      "bytes": 1533,
+      "mode": 420
+    },
+    "fixture/Cargo.toml": {
+      "sha256": "215abe8fdb1781dd6c0519f91984b6647730ea2f07dcdfaaa80b670344e8631c",
+      "bytes": 170,
+      "mode": 420
+    },
+    "fixture/Cargo.lock": {
+      "sha256": "5b4369a94a559e072f6eb7901fd081723edf6ccdb2d35834c3fecbfc29f6bc9d",
+      "bytes": 21552,
+      "mode": 420
+    },
+    "harness/support.py": {
+      "sha256": "0a76f1696b6d7fab587ad8b006b60e334cd9ac3d51f4c830b2247f98b3272676",
+      "bytes": 11387,
+      "mode": 420
+    },
+    "harness/launch.py": {
+      "sha256": "4b467901a459caa6866d081f1db4139400fcf908c100904ee4508e538b64a596",
+      "bytes": 17693,
+      "mode": 420
+    },
+    "harness/native_install.py": {
+      "sha256": "1d29a933aa72234221fe480b0b765209f2000292ac8e8c3ff78538e04d4f8b98",
+      "bytes": 4514,
+      "mode": 420
+    },
+    "harness/verify.py": {
+      "sha256": "e045bb5bab090ca63ed6f849ade9ac0929ad541874b3e663496840703e896c79",
+      "bytes": 9706,
+      "mode": 420
+    },
+    "harness/mcp_recording_proxy.py": {
+      "sha256": "f8e7d0c1ab305245a4404bb5342a9249d12c3f3af17ccbc1894ff404bbc8a9ad",
+      "bytes": 1360,
+      "mode": 420
+    },
+    "harness/binding.py": {
+      "sha256": "042c8e3863e47581287672ae340bbd27e7642006d38fce380ec90ef9c45fb893",
+      "bytes": 3031,
+      "mode": 420
+    },
+    "harness/priorities.py": {
+      "sha256": "4974692da7c4061a03dc94bbcd668b806063aa376d811e673a20099e9e087038",
+      "bytes": 1790,
+      "mode": 420
+    },
+    "fixture/src/main.rs": {
+      "sha256": "ffb309a125c7fbb47edefe501177c36af88a2fa8d8f0632ec935fc4183ae1c4e",
+      "bytes": 2325,
+      "mode": 420
+    },
+    "fixture/frozen/fixtures/workflows.html": {
+      "sha256": "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503",
+      "bytes": 8229,
+      "mode": 420
+    },
+    "fixture/frozen/fixtures/cases.json": {
+      "sha256": "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e",
+      "bytes": 46079,
+      "mode": 420
+    },
+    "fixture/frozen/src/matrix_fixtures.rs": {
+      "sha256": "059123d79ae7f939de3485d85f444dd9a909ac673836e44ae70b84e6650c8f25",
+      "bytes": 55899,
+      "mode": 420
+    },
+    "fixture/frozen/examples/browser-control/settle.html": {
+      "sha256": "4c2f7e29787052dfe7dcf1a10847aec7e599bf588d6bbabbd5ef4098d4c1f9f8",
+      "bytes": 3129,
+      "mode": 420
+    }
+  }
+}

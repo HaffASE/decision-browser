@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>UI settlement fixture</title>
+<style>
+  body { font: 18px system-ui; margin: 32px; }
+  button, input { font: inherit; }
+  #result { position: relative; width: fit-content; margin-top: 16px; }
+  #overlay { position: absolute; inset: 0; background: white; }
+</style>
+<body>
+<main>__CONTENT__</main>
+<span id="noise" aria-hidden="true" hidden></span>
+<script>
+const scenario = __SCENARIO__;
+const delay = __DELAY__;
+const status = document.getElementById('status');
+const later = action => setTimeout(action, delay);
+async function record(path, data = '') {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: data
+  });
+  if (!response.ok) throw new Error('Fixture rejected action');
+  return response.json();
+}
+if (scenario === 'counter' || scenario === 'background_stream') {
+  document.querySelector('form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const result = await record('increment');
+    later(() => { status.textContent = `Count: ${result.count}`; });
+  });
+}
+if (scenario === 'autocomplete') {
+  const field = document.getElementById('search');
+  const options = document.getElementById('suggestions');
+  let timer;
+  field.addEventListener('input', () => {
+    clearTimeout(timer);
+    options.hidden = true;
+    field.setAttribute('aria-expanded', 'false');
+    timer = later(() => {
+      options.hidden = field.value !== 'orbital';
+      field.setAttribute('aria-expanded', String(!options.hidden));
+    });
+  });
+  document.querySelector('form').addEventListener('submit', async event => {
+    event.preventDefault();
+    await record('select', new URLSearchParams({ q: field.value }));
+    options.hidden = true;
+    field.setAttribute('aria-expanded', 'false');
+    status.textContent = 'Selected: Orbital mechanics';
+  });
+}
+if (scenario === 'delayed_menu') {
+  document.querySelector('form').addEventListener('submit', async event => {
+    event.preventDefault();
+    await record('open');
+    later(() => { document.getElementById('sections').hidden = false; });
+  });
+}
+if (scenario === 'loading_overlay') {
+  document.getElementById('load').addEventListener('submit', async event => {
+    event.preventDefault();
+    await record('load');
+    document.getElementById('result').hidden = false;
+    later(() => {
+      document.getElementById('confirm').disabled = false;
+      document.getElementById('overlay').hidden = true;
+    });
+  });
+  document.getElementById('confirmation').addEventListener('submit', async event => {
+    event.preventDefault();
+    await record('confirm');
+    status.textContent = 'Result confirmed';
+  });
+}
+if (scenario === 'background_stream') {
+  const events = new EventSource('stream');
+  events.onmessage = event => { document.getElementById('noise').textContent = event.data; };
+  let tick = 0;
+  setInterval(() => { document.getElementById('noise').dataset.tick = String(++tick); }, 10);
+  addEventListener('pagehide', () => events.close(), { once: true });
+}
+</script>
+</body>
+</html>
