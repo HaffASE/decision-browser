@@ -1,4 +1,4 @@
-name: Decision Browser T15 and T18 Linux first attempts
+name: Decision Browser T15 and T18 macOS first attempts
 
 "on":
   push:
@@ -9,13 +9,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: decision-browser-aa87ece-linux-first-attempts
+  group: decision-browser-aa87ece-macos-first-attempts
   cancel-in-progress: false
 
 jobs:
-  linux:
-    if: github.repository == 'HaffASE/decision-browser' && github.event.before == '957c1e148ef168d93633d1aa402e14e21ca89fca' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
-    runs-on: ubuntu-22.04
+  macos:
+    if: github.repository == 'HaffASE/decision-browser' && github.event.before == '4c797513d1e80d7745b0a8e39bfce14166262914' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
+    runs-on: macos-15
     timeout-minutes: 180
     environment: decision-browser-paid-t15-t18
     defaults:
@@ -31,27 +31,35 @@ jobs:
         uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
         with:
           node-version: '24'
-      - name: Select native Chrome and require Ubuntu amd64
+      - name: Download the independently accepted Linux evidence artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: '48643969837'
+          artifact-ids: '16456077015'
+          path: ${{ runner.temp }}/linux-evidence-download
+          merge-multiple: true
+      - name: Select native Chrome and require macOS arm64
         run: |
           set -euo pipefail
-          test "$RUNNER_OS" = Linux
-          test "$RUNNER_ARCH" = X64
-          test "$(uname -m)" = x86_64
-          test "$(dpkg --print-architecture)" = amd64
-          . /etc/os-release
-          test "$ID" = ubuntu
-          test "$VERSION_ID" = 22.04
-          chrome=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = arm64
+          chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
           test -x "$chrome"
           printf 'DECISION_BROWSER_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
-          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-aa87ece-linux" >> "$GITHUB_ENV"
-      - name: Validate source, archives, native executable and browser before key use
+          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-aa87ece-macos" >> "$GITHUB_ENV"
+      - name: Restore exact macOS inputs with one-use transport key
+        env:
+          AA87_MAC_ASSET_KEY: ${{ secrets.DB_T15_T18_MAC_ASSETS_48643969837 }}
+        run: node ci/qualification-aa87ece/restore-macos.cjs
+      - name: Validate source, native assets and complete Linux receipts before key use
         run: |
           set -euo pipefail
           umask 077
-          printf '%s  %s\n' '763719f8041685d66cba5591cf9ca6fa806461e9c9f72af66f1fa36e132a912b' 'ci/qualification-aa87ece/stage.json' | shasum -a 256 -c -
-          python3 -B ci/qualification-aa87ece/paid/prepare.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-aa87ece/stage.json --native-evidence ci/qualification-aa87ece/native-acceptance
-      - name: Run the 63 original T15 and 3 original T18 first attempts
+          printf '%s  %s\n' 'd045fa138d3eca44a5ec26415e4528491b3ae428b99a68d822acab76367ca39e' 'ci/qualification-aa87ece/stage.json' | shasum -a 256 -c -
+          python3 -B ci/qualification-aa87ece/paid/prepare.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-aa87ece/stage.json --native-evidence ci/qualification-aa87ece/native-acceptance --linux-archive "$RUNNER_TEMP/linux-evidence-download/qualification-aa87ece-linux.tar.gz"
+      - name: Run the 63 original T15 and 13 original T18 first attempts
         env:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -59,12 +67,16 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          python3 -B ci/qualification-aa87ece/paid/run_campaign.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-aa87ece/stage.json --archive "$RUNNER_TEMP/qualification-aa87ece-linux.tar.gz"
-      - name: Retain the scanned first-attempt evidence archive
+          python3 -B ci/qualification-aa87ece/paid/run_campaign.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-aa87ece/stage.json --archive "$RUNNER_TEMP/qualification-aa87ece-macos.tar.gz"
+      - name: Check evidence for local workstation paths
+        id: mac_privacy
         if: always()
+        run: python3 -B ci/qualification-aa87ece/check-mac-evidence.py "$RUNNER_TEMP/qualification-aa87ece-macos.tar.gz"
+      - name: Retain the scanned first-attempt evidence archive
+        if: always() && steps.mac_privacy.outcome == 'success'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: paid-linux-aa87ece-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/qualification-aa87ece-linux.tar.gz
+          name: paid-macos-aa87ece-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qualification-aa87ece-macos.tar.gz
           if-no-files-found: warn
           retention-days: 30
