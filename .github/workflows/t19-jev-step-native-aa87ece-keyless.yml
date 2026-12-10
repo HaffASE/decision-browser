@@ -1,0 +1,71 @@
+name: Decision Browser aa87ece native Jev step controls
+
+"on":
+  push:
+    branches: [codex/t19-jev-step-native-aa87ece-keyless-20261210]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  t19-jev-step-linux-amd64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/t19-jev-step-native-aa87ece-keyless-20261210' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact create-only transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and text-only additions
+        run: python3 -B ci/t19-jev-step-native-aa87ece/envelope/verify_source.py --platform linux
+      - name: Set up pinned Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13.5'
+      - name: Check CI receipt and failure handling offline
+        run: python -B ci/t19-jev-step-native-aa87ece/envelope/test_envelope.py
+      - name: Run the original native Linux controls once
+        run: python -B ci/t19-jev-step-native-aa87ece/envelope/run_cases.py --platform linux
+      - name: Retain original native Linux evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: t19-jev-step-linux-aa87ece-${{ github.run_id }}-1
+          path: ${{ github.workspace }}/t19-jev-step-linux-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  t19-jev-step-macos-arm64:
+    needs: t19-jev-step-linux-amd64
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/t19-jev-step-native-aa87ece-keyless-20261210' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1 && needs.t19-jev-step-linux-amd64.result == 'success'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact create-only transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and text-only additions
+        run: python3 -B ci/t19-jev-step-native-aa87ece/envelope/verify_source.py --platform macos
+      - name: Set up pinned Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13.5'
+      - name: Check CI receipt and failure handling offline
+        run: python -B ci/t19-jev-step-native-aa87ece/envelope/test_envelope.py
+      - name: Run the original native macOS controls once
+        run: python -B ci/t19-jev-step-native-aa87ece/envelope/run_cases.py --platform macos
+      - name: Retain original native macOS evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: t19-jev-step-macos-aa87ece-${{ github.run_id }}-1
+          path: ${{ github.workspace }}/t19-jev-step-macos-evidence/
+          if-no-files-found: error
+          retention-days: 14

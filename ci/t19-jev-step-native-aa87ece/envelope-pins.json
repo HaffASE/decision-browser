@@ -1,0 +1,28 @@
+{
+  "files": {
+    ".github/workflows/t19-jev-step-native-aa87ece-keyless.yml": "154cad2d2f130d8c066bf4ce20c196bff0bf04fc58fdfdd3adca5649e8ee62d0",
+    "ci/t19-jev-step-native-aa87ece/cases/native_cases.py": "e330a0dd301692322993c129b9cc36f2ed07b7c650f0dc3ca7213154ac148c76",
+    "ci/t19-jev-step-native-aa87ece/cases/step_gate_v5.py": "4d179e8de2ad155ad75f168d77cea47ec62d4b84066d45b405c811695c969a49",
+    "ci/t19-jev-step-native-aa87ece/cases/test_cases_offline.py": "07ae20e2d5622226172ad5e01d3824f0dceea4e2cf5843f2d3d44f1274965dbd",
+    "ci/t19-jev-step-native-aa87ece/envelope/ci_contract.py": "f4026fe98a59c2d8720980a0e7f6459dda9f1860835d54a338ef4e58a8269a67",
+    "ci/t19-jev-step-native-aa87ece/envelope/prepare_chrome_linux.py": "7403c712e30f903061cadacdf4ef28f7178f5cd7ab8339cd63fe36cb18c45b08",
+    "ci/t19-jev-step-native-aa87ece/envelope/prepare_chrome_macos.py": "fed2e5dc68e378efb518d18c38e1fe41af6fa05f1bca1a57df40c54bd282c115",
+    "ci/t19-jev-step-native-aa87ece/envelope/run_cases.py": "de456b2cc415997ab96e93e7bccf89afae89bb300285640b0fecda7688d949a3",
+    "ci/t19-jev-step-native-aa87ece/envelope/test_envelope.py": "c01b68752ffd82d2a8f2e68f5a3936a1e938567438fc032e91e1ebc6a3dee97c",
+    "ci/t19-jev-step-native-aa87ece/envelope/verify_source.py": "373b58378100c153a18ed0326fbedd00fe3ff7b266a3f9d065944638dd6c6946",
+    "ci/t19-jev-step-native-aa87ece/envelope/verify_upload.py": "70b8adcf8c272cf635b4d06670d7e860a00150e11ba860027017b1ea8dbdc618",
+    "ci/t19-jev-step-native-aa87ece/launcher/README.md": "8637c973aaf531677c489d93b15e939a38ead02ca124f47b0c2d2cd4f917d495",
+    "ci/t19-jev-step-native-aa87ece/launcher/comparison.py": "4699038c7bb1c0cd677394d8a46bd6fdbfb30b82e52c4fa32a5d8f3e808b2691",
+    "ci/t19-jev-step-native-aa87ece/launcher/fixture.py": "6cbb05cef2843c4bf8fd9758519fb90f73e9dd09edc9c85eebabfc5dd80ad48e",
+    "ci/t19-jev-step-native-aa87ece/launcher/jev_install.py": "1b9b90f9687ab8902a1985e3321506680cbeab0371a61cfc281cd65569baaab7",
+    "ci/t19-jev-step-native-aa87ece/launcher/jev_requirements.txt": "9dbfe69596f35e8a65cb241cdbcf295c22b684964ce572f68b4280da28f78835",
+    "ci/t19-jev-step-native-aa87ece/launcher/jev_support.py": "965f358a001aa06a5a22008c24b3efe4716bc6b7c0d241896c3912c6517e191d",
+    "ci/t19-jev-step-native-aa87ece/launcher/native_probe.py": "8abfdd949b8c51e128c752b179ee247aee82a62d030d80a48b4b281c28d9a254",
+    "ci/t19-jev-step-native-aa87ece/launcher/run_native.py": "760ec239c0ee0f24c67a2860ab401348ce04e32b1a51c66076ad07202658ac89",
+    "ci/t19-jev-step-native-aa87ece/launcher/test_launcher.py": "c568335eb6ee1371a597639695a949b6b79f6b304552772574e617bdd7b2a14e",
+    "ci/t19-jev-step-native-aa87ece/launcher/verify_native.py": "e529bb59c910c4fce5c5d268a465c7abe774c12fb84da81f92886a8a2ab62a66"
+  },
+  "ref": "refs/heads/codex/t19-jev-step-native-aa87ece-keyless-20261210",
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "source_tree": "7b18e392343d29fada3923189b6623b280e08cb1"
+}
