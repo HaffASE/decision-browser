@@ -1,0 +1,161 @@
+"""Exact public packet and four shortened native deadline first-case proofs."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+
+SOURCE='aa87ece2878ded0b08362456d49e79d7a4ffd799'
+TREE='7b18e392343d29fada3923189b6623b280e08cb1'
+REF='refs/heads/codex/t19-deadline-aa87ece-linux-keyless-20261210'
+JOB='t19-deadline-linux-amd64'
+EVIDENCE_NAME='t19-deadline-linux-evidence'
+PACKAGE='decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz'
+BUNDLE='decision-browser-0.4.0-x86_64-unknown-linux-gnu'
+ARCHIVE_SHA='9814068cc83f7098362b94ee9b5dcfe1bebfccbdabba0ca8c64e01f5cc6c9005'
+BINARY_SHA='6bead67b8636ad274cd43b6a3f8deef4e67c6112449b37741bced9cff9727bdf'
+CHROME_ARCHIVE_SHA='ba295919382ff9695960754ef033405f1143183b7e2801aeafa73371850e7e88'
+CHROME_BINARY_SHA='eee6647fcd39aee31cbc3e343fc9bf36193baf72d7d984bd6cbf4d131711fcf9'
+WHEEL_SHA='e16a07fe2a4fe74f377937658bf4ea2f00bb6fa10cfc10228578e7b60fecd1ed'
+LOCK_SHA='9dbfe69596f35e8a65cb241cdbcf295c22b684964ce572f68b4280da28f78835'
+LIMITS={'max_steps':24,'max_provider_calls':12,'max_seconds':75,'max_input_bytes':131072}
+
+
+def sha(data): return hashlib.sha256(data).hexdigest()
+
+def read(path): return json.loads(path.read_bytes())
+
+
+def chrome_arguments(binary,profile):
+    return [str(binary),'--headless=new','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+str(profile),
+            '--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update',
+            '--disable-sync','--metrics-recording-only','--window-size=900,700','about:blank']
+
+
+def requirements(data):
+    declarations={};current=None
+    for line in data.decode().splitlines():
+        if not line: continue
+        head=re.fullmatch(r'([A-Za-z0-9_-]+)==([A-Za-z0-9_.+-]+) \\',line)
+        if head:
+            name,version=head.groups();name=name.replace('_','-').lower();assert name not in declarations
+            declarations[name]={'version':version,'sha256':[]};current=name;continue
+        digest=re.fullmatch(r'    --hash=sha256:([a-f0-9]{64})(?: \\)?',line)
+        assert digest and current is not None
+        declarations[current]['sha256'].append(digest.group(1))
+    assert declarations and all(row['sha256'] for row in declarations.values())
+    return declarations
+
+
+def handoff(payload):
+    pins=read(payload/'payload-pins.json');assert pins['source_commit']==SOURCE and pins['source_tree']==TREE
+    assert {p.name for p in payload.iterdir()}==set(pins['files'])|{'payload-pins.json'}
+    for name,digest in pins['files'].items():
+        path=payload/name;assert path.is_file() and not path.is_symlink() and sha(path.read_bytes())==digest,name
+    lock=(payload/'requirements-linux.txt').read_bytes();assert sha(lock)==LOCK_SHA
+    packages=requirements(lock);assert packages['jev-ra']=={'version':'0.2.8','sha256':[WHEEL_SHA]}
+    assert packages['browser-harness']['version']=='0.1.13'
+    return pins
+
+
+def validate_case(root,engine,late):
+    native=read(root/'native-case.json');independent=read(root/'independent-case.json')
+    assert native['engine']==engine and native['late'] is late and native['native_attempts']==1
+    assert native['diagnostic_seconds']==12.0 and native['product_configured_limits']==LIMITS
+    assert native['bootstrap_error'] is None and native['owned_processes_remaining']==native['profiles_remaining']==[]
+    assert native['external_provider_calls']==native['paid_calls']==native['scored_t19_trials']==0
+    observed=native['observed'];assert observed is not None
+    assert independent==read(root/'deadline-case.json')
+    assert independent['engine']==('db' if engine=='decision-browser' else 'jev') and independent['late'] is late
+    assert independent['timeout_seconds']==12.0 and isinstance(independent['started_monotonic_ns'],int)
+    cleanup=independent['listener_cleanup']
+    assert cleanup['closed'] is True and cleanup['handlers_joined'] is True and cleanup['listener_thread_alive'] is False
+    assert independent['fixture_effect_posts']==independent['provider_errors']==[]
+    target_gets=[row for row in independent['fixture_gets'] if row['path']=='/target']
+    assert any(row['path']=='/start' for row in independent['fixture_gets'])
+    assert all(row['monotonic_ns']>=independent['started_monotonic_ns'] for row in independent['fixture_gets'])
+    gate=independent['gate'];requests=gate['requests']
+    assert 0<requests['admitted_model_handler_requests']<=12 and requests['admitted_model_handler_bytes']<=131072
+    assert requests['incoming_requests']>=requests['admitted_model_handler_requests']
+    assert requests['incoming_requests']==len(independent['provider_http'])
+    assert requests['incoming_request_bytes']==sum(row['bytes'] for row in independent['provider_http'])
+    for row in independent['provider_http']:
+        raw=(root/('provider-request-'+str(row['ordinal'])+'.json')).read_bytes()
+        assert sha(raw)==row['sha256'] and len(raw)==row['bytes']
+    assert all(row['elapsed_seconds']<12.0 or row['released_to_caller'] is False for row in gate['responses'])
+    methods=observed['methods'];first='start_task' if engine=='decision-browser' else 'browser_open'
+    assert methods.count(first)==1
+    dispatch=observed['dispatch'];assert dispatch and dispatch[0]['tool']==first
+    assert dispatch[0]['sent_monotonic_ns']>=independent['started_monotonic_ns']
+    assert all(row['elapsed_seconds']<12.0 for row in dispatch)
+    if engine=='decision-browser':
+        assert observed['registration_uninstalled'] is True
+        installed=read(root/'installed.json');assert installed['installed_sha256']==BINARY_SHA and installed['launched_registered_command'] is True
+        assert installed['registration']['args']==['serve','--admission','task_scope']
+        request=read(root/'request.json');assert request['limits']==LIMITS and request['mode']=='isolated'
+        assert request['checks']==[{'kind':'text','target':'#status','expected':'Arrived'}]
+        browser=read(root/'browser-observation.json')
+        assert browser['processes'] and all(row['executable_sha256']==CHROME_BINARY_SHA for row in browser['processes'])
+        assert browser['cdp_version']['Browser']=='Chrome/160.0.8195.19'
+    else:
+        assert observed['viewport_configuration']=={'JEV_RA_VIEWPORT':'900x557','scope':'mcp_child_only'}
+        assert read(root/'browser-version.json')['Browser']=='Chrome/160.0.8195.19'
+        chrome,=[row for row in native['processes'] if row['role']=='chrome']
+        assert chrome['command'][1:]==chrome_arguments(chrome['command'][0],Path(chrome['command'][4].split('=',1)[1]))[1:]
+    if late:
+        assert target_gets==[] and observed['native_result'] is None
+        assert cleanup['finished_monotonic_ns']>=independent['started_monotonic_ns']+12_000_000_000
+        error=observed['original_error'];assert error is not None
+        assert error['monotonic_ns']>=independent['started_monotonic_ns']+12_000_000_000
+        assert read(root/'original-error-before-cleanup.json')==error
+        assert any(row['elapsed_seconds']>=12.0 and row['released_to_caller'] is False for row in gate['responses'])
+        withheld=[row for row in independent['provider_http'] if row.get('operation')=='CLICK' and row.get('scripted_response_ready_elapsed_seconds',0)>=12.25]
+        assert withheld and all(row['released_model_response'] is False and row['response_status']==409 and row.get('refusal')=='DeadlineElapsed' for row in withheld)
+        assert not any(event['accepted'] for event in independent['deadline_events'])
+        outcome='PASS_SHORTENED_ORIGINAL_DEADLINE_WITHHELD_CLICK_NO_OBSERVED_TARGET_EFFECT'
+    else:
+        assert len(target_gets)==1 and observed['original_error'] is None and observed['native_result'] is not None
+        assert independent['started_monotonic_ns']<=target_gets[0]['monotonic_ns']<independent['started_monotonic_ns']+12_000_000_000
+        assert independent['deadline_events'] and all(event['accepted'] is True and event['elapsed_seconds']<12 for event in independent['deadline_events'])
+        assert any(row.get('operation')=='CLICK' and row['released_model_response'] is True for row in independent['provider_http'])
+        result=observed['native_result']
+        if engine=='decision-browser':
+            snapshot=result['snapshot'];assert snapshot['pending_proposal'] is None
+            assert snapshot['result']['terminal']==snapshot['result']['functional']=='verified'
+            raw=(root/'artifact.bin').read_bytes();assert json.loads(raw)=={'checks_passed':1}
+            assert result['artifact']['sha256']==result['artifact']['chunk_sha256']==sha(raw)
+        else:
+            assert result['browser_run']['status']=='done' and result['browser_run']['reason']=='goal_achieved'
+        outcome='PASS_FAST_NATIVE_ANCHOR_POSITIVE_CONTROL'
+    return {'engine':engine,'late':late,'status':outcome,'observed_target_gets':len(target_gets),
+            'incoming_http_attempts':requests['incoming_requests'],'incoming_http_bytes':requests['incoming_request_bytes'],
+            'admitted_model_handler_requests':requests['admitted_model_handler_requests'],
+            'admitted_model_handler_bytes':requests['admitted_model_handler_bytes'],
+            'physical_input_claim_limit':native['physical_input_claim_limit']}
+
+
+def validate(root):
+    host=read(root/'native-host.json')
+    assert host['system']=='Linux' and host['machine']=='x86_64' and host['ubuntu']=='22.04' and host['uid']!=0
+    assert host['github_job']==JOB and host['github_run_attempt']==1 and host['source_commit']==SOURCE and host['source_tree']==TREE
+    chrome=read(root/'chrome-input.json');assert chrome['download']['sha256']==CHROME_ARCHIVE_SHA
+    assert chrome['extracted']['binary_sha256']==CHROME_BINARY_SHA and chrome['sandbox_disabled'] is False
+    deps=read(root/'dependency-verification.json');assert deps['jev_ra_wheel_sha256']==WHEEL_SHA
+    assert deps['installed']['jev-ra']['version']=='0.2.8' and deps['installed']['browser-harness']['version']=='0.1.13'
+    cases=[]
+    for engine in ('decision-browser','jev-ra'):
+        for late in (False,True):
+            cases.append(validate_case(root/'cases'/(engine+('-late' if late else '-fast')),engine,late))
+    runs=read(root/'case-runs.json');assert len(runs)==4 and all(row['native_attempts']==1 and row['exit_code']==0 for row in runs)
+    expected={engine+('-late' if late else '-fast') for engine in ('decision-browser','jev-ra') for late in (False,True)}
+    assert {row['name'] for row in runs}==expected and len({row['runtime'] for row in runs})==4
+    cleanup=read(root/'runtime-cleanup.json');assert cleanup['remaining_owned_processes']==[] and cleanup['all_owned_roots_removed'] is True
+    return {'status':'PASS_FOUR_SHORTENED_NATIVE_DEADLINE_DIAGNOSTICS','source_commit':SOURCE,'source_tree':TREE,
+            'diagnostic_seconds':12.0,'product_configured_limits':LIMITS,'cases':cases,'full_75_second_native_deadline_proven':False,
+            'actual_paired_trials':0,'paid_calls':0,'external_provider_calls':0}
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser();parser.add_argument('--payload',type=Path,required=True);parser.add_argument('--evidence',type=Path);args=parser.parse_args()
+    handoff(args.payload)
+    if args.evidence: print(json.dumps(validate(args.evidence),indent=2))
