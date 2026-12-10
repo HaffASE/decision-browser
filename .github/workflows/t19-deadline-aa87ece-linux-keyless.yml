@@ -1,0 +1,105 @@
+name: Decision Browser aa87ece Ubuntu T19 native MCP deadline diagnostic
+
+"on":
+  push:
+    branches: [codex/t19-deadline-aa87ece-linux-keyless-v2-20261210]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  t19-deadline-linux-amd64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/t19-deadline-aa87ece-linux-keyless-v2-20261210' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify exact source and permitted additions
+        shell: bash
+        run: |
+          python3.10 -B - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import platform
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True)
+
+          env = os.environ
+          event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
+          head = env["GITHUB_SHA"]
+          source = "aa87ece2878ded0b08362456d49e79d7a4ffd799"
+          tree = "7b18e392343d29fada3923189b6623b280e08cb1"
+          ref = "refs/heads/codex/t19-deadline-aa87ece-linux-keyless-v2-20261210"
+          release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
+          assert platform.machine() == "x86_64" and env["RUNNER_ARCH"] == "X64"
+          assert env["RUNNER_OS"] == "Linux" and env["RUNNER_ENVIRONMENT"] == "github-hosted"
+          assert release["ID"].strip('"') == "ubuntu" and release["VERSION_ID"].strip('"') == "22.04"
+          assert env["GITHUB_REPOSITORY"] == "HaffASE/decision-browser" and env["GITHUB_EVENT_NAME"] == "push"
+          assert env["GITHUB_REF"] == event["ref"] == ref and env["GITHUB_RUN_ATTEMPT"] == "1"
+          assert event["before"] == "0" * 40 and event["after"] == head and event["forced"] is False
+          assert git("rev-parse", "HEAD").strip() == head and git("rev-list", "--parents", "-n", "1", head).split() == [head, source]
+          assert git("rev-parse", source + "^{tree}").strip() == tree
+          paths = {".github/workflows/t19-deadline-aa87ece-linux-keyless.yml"}
+          paths.update("ci/t19-deadline-aa87ece-linux/" + name for name in (
+              "db_observer.py",
+              "deadline_case.py",
+              "fetch_t17.py",
+              "install_dependencies.py",
+              "manifest.json",
+              "mcp_client.py",
+              "native_helpers.py",
+              "payload-pins.json",
+              "prepare_chrome.py",
+              "prepare_pinned_chrome.py",
+              "probe.py",
+              "requirements-linux.txt",
+              "requirements-source.json",
+              "run.sh",
+              "run_native.py",
+              "seal_evidence.py",
+              "supervisor.py",
+              "test_payload.py",
+              "validate.py",
+              "wire_limiter.py",
+          ))
+          changes = git("diff", "--name-status", "--no-renames", "-z", source, head).split("\0")[:-1]
+          assert changes[::2] == ["A"] * len(paths) and set(changes[1::2]) == paths
+          assert not git("status", "--porcelain", "--untracked-files=all")
+          print(json.dumps({"source_commit": source, "source_tree": tree,
+                            "transport_commit": head, "added_files": len(paths), "run_attempt": 1}))
+          PY
+
+      - name: Set up Python for the isolated native probe
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13.5'
+
+      - name: Fetch the retained exact Ubuntu package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B ci/t19-deadline-aa87ece-linux/fetch_t17.py --output "$RUNNER_TEMP/t19-deadline-aa87ece-input"
+
+      - name: Run first control and late-response cases through both native clients
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B ci/t19-deadline-aa87ece-linux/test_payload.py
+          bash ci/t19-deadline-aa87ece-linux/run.sh
+
+      - name: Retain original task evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: t19-deadline-aa87ece-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ github.workspace }}/t19-deadline-linux-evidence/
+          if-no-files-found: error
+          retention-days: 14
