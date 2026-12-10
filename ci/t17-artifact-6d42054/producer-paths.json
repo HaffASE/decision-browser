@@ -1,0 +1,11 @@
+[
+  ".github/workflows/t17-artifact-6d42054.yml",
+  "ci/t17-artifact-6d42054/fetch_t17.py",
+  "ci/t17-artifact-6d42054/inputs/candidate_manifest.json",
+  "ci/t17-artifact-6d42054/native.py",
+  "ci/t17-artifact-6d42054/payload-pins.json",
+  "ci/t17-artifact-6d42054/producer-paths.json",
+  "ci/t17-artifact-6d42054/run.py",
+  "ci/t17-artifact-6d42054/test_fetch.py",
+  "ci/t17-artifact-6d42054/test_pipeline.py"
+]

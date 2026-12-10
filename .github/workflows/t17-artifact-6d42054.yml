@@ -1,0 +1,77 @@
+name: Decision Browser 6d42054 Ubuntu T17 artifact supplement
+
+"on":
+  push:
+    branches: [codex/t17-artifact-6d42054-20261210]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: t17-artifact-6d42054
+  cancel-in-progress: false
+
+jobs:
+  native-t17-artifact:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/t17-artifact-6d42054-20261210' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the exact inert supplement transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Select preinstalled Python 3.12 from runner tool cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,re,subprocess
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TOOL_CACHE'])/'Python'
+          versions=sorted((p for p in root.iterdir() if re.fullmatch(r'3\.12\.\d+',p.name)),key=lambda p:int(p.name.split('.')[2]))
+          assert versions
+          python=versions[-1]/'x64/bin/python3'
+          assert python.is_file() and os.access(python,os.X_OK)
+          version=subprocess.check_output([str(python),'--version'],text=True).strip()
+          assert re.fullmatch(r'Python 3\.12\.\d+',version)
+          with Path(os.environ['GITHUB_ENV']).open('a') as handle:handle.write('T17_PYTHON='+str(python)+'\n')
+          print(version)
+          PY
+
+      - name: Fetch only the existing exact official T17 input artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$T17_PYTHON" -B ci/t17-artifact-6d42054/fetch_t17.py --output "$RUNNER_TEMP/t17-supplement-inputs"
+
+      - name: Check offline download and native-pipeline fixtures
+        env:
+          T17_SUPPLEMENT_INPUTS: ${{ runner.temp }}/t17-supplement-inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$T17_PYTHON" -B ci/t17-artifact-6d42054/test_fetch.py
+          "$T17_PYTHON" -B ci/t17-artifact-6d42054/test_pipeline.py
+
+      - name: Run exactly one installed registration activation and retain its bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$T17_PYTHON" -B ci/t17-artifact-6d42054/run.py --root "$GITHUB_WORKSPACE" --inputs "$RUNNER_TEMP/t17-supplement-inputs" --output "$RUNNER_TEMP/t17-supplement-evidence"
+
+      - name: Upload only sealed supplemental evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: t17-artifact-6d42054-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/t17-artifact-supplement.tar.gz
+            ${{ runner.temp }}/t17-artifact-archive.json
+          if-no-files-found: warn
+          retention-days: 14
