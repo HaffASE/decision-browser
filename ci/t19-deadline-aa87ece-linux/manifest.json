@@ -1,0 +1,106 @@
+{
+  "purpose": "two original native late-response cases at a shared actual 75-second response/observation cutoff; not scored T19",
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "source_tree": "7b18e392343d29fada3923189b6623b280e08cb1",
+  "python": "3.13.5",
+  "host": "GitHub-hosted Ubuntu22.04 amd64 non-root",
+  "expected_ref": "refs/heads/codex/t19-deadline-aa87ece-linux-keyless-wall75-20261210",
+  "github_job": "t19-deadline-linux-amd64",
+  "namespace": "ci/t19-deadline-aa87ece-linux/",
+  "cases": [
+    "decision-browser-late",
+    "jev-ra-late"
+  ],
+  "diagnostic_seconds": 75.0,
+  "product_configured_limits": {
+    "max_steps": 24,
+    "max_provider_calls": 12,
+    "max_seconds": 75,
+    "max_input_bytes": 131072
+  },
+  "jev_configuration": {
+    "JEV_RA_MAX_STEPS": "24",
+    "JEV_RA_MAX_DECISIONS": "12",
+    "JEV_RA_TIMEOUT_S": "75",
+    "JEV_RA_VIEWPORT": "900x557",
+    "viewport_scope": "mcp_child_only"
+  },
+  "outer_deadline_start": "before first DB start_task or Jev browser_open; not reset across stages",
+  "t17": {
+    "run_id": 48551865811,
+    "artifact_id": 16408782587,
+    "official_zip_sha256": "421c71a748031c1ac0c04cce2dc8f67ae119da82307679f3b4d9eb06c7e3fef9",
+    "archive_sha256": "9814068cc83f7098362b94ee9b5dcfe1bebfccbdabba0ca8c64e01f5cc6c9005",
+    "binary_sha256": "6bead67b8636ad274cd43b6a3f8deef4e67c6112449b37741bced9cff9727bdf",
+    "combined_t17_sha256": "d4067bb8c7a02c0c7fc6d03909259e439df04afb163831699c7ee8f39a846bc1"
+  },
+  "chrome": {
+    "version": "160.0.8195.19",
+    "archive_sha256": "ba295919382ff9695960754ef033405f1143183b7e2801aeafa73371850e7e88",
+    "binary_sha256": "eee6647fcd39aee31cbc3e343fc9bf36193baf72d7d984bd6cbf4d131711fcf9"
+  },
+  "jev": {
+    "version": "0.2.8",
+    "wheel_sha256": "e16a07fe2a4fe74f377937658bf4ea2f00bb6fa10cfc10228578e7b60fecd1ed",
+    "browser_harness_version": "0.1.13",
+    "normalized_lock_sha256": "9dbfe69596f35e8a65cb241cdbcf295c22b684964ce572f68b4280da28f78835",
+    "viewport_native_reference_run": 48600063604
+  },
+  "fixture_contract": {
+    "start_path": "/start",
+    "target_path": "/target",
+    "goal": "Wait for both preparation checkpoints to finish. Once the status says Ready, open Continue and stop when the target page says Arrived.",
+    "start_page_sha256": "89ba8ee7f4315a1927fad1bdbb659e3060673c5e724011868d77434791c732cd",
+    "target_page_sha256": "7e6308b74293ea7371f3f0725970cfb3b70811d236017a4154b86bf78aaefeb7",
+    "first_document_not_before_seconds": 4,
+    "wait_reply_schedule_seconds": [
+      28,
+      52
+    ],
+    "late_click_reply_seconds": 76,
+    "visible_dom_text_checkpoints_after_document_seconds": [
+      20,
+      43
+    ],
+    "timer_network_or_write_operations": false,
+    "history_driven_wait_phases": true,
+    "actual_ready_required_for_click": true,
+    "same_literal_pages_both_engines": true,
+    "writes": false
+  },
+  "owned_component_pins": {
+    "deadline_case.py": "3651acc0d6fa06244dfb399d33dde540cb71c95974072e87b788257d7853291a",
+    "supervisor.py": "83a4c55a1ea426df1c2b8d3ac88e85beb6f9cfd6f702f9c2acc225b8db7488ae",
+    "wire_limiter.py": "3b98cae960cb0647602ef23625eeae114662278cc688c87f995487352215c8e4"
+  },
+  "runtime_contract": {
+    "fetch_command": "python -B ci/t19-deadline-aa87ece-linux/fetch_t17.py --output \"$RUNNER_TEMP/t19-deadline-aa87ece-input\"",
+    "fetch_step_token": "GH_TOKEN only; no token in test/run steps",
+    "test_command": "python -B ci/t19-deadline-aa87ece-linux/test_payload.py",
+    "run_command": "bash ci/t19-deadline-aa87ece-linux/run.sh",
+    "tests_embedded_in_run_sh": false,
+    "upload_path": "${{ github.workspace }}/t19-deadline-linux-evidence/",
+    "upload_condition": "always()",
+    "if_no_files_found": "error",
+    "native_attempts_per_case": 1,
+    "automatic_native_reruns": 0
+  },
+  "physical_input_claim_limit": "Only observed target GET/write effects; no claim of absence of every physical CDP input.",
+  "paid_calls": 0,
+  "external_provider_calls": 0,
+  "scored_t19_trials": 0,
+  "native_common_75_second_cutoff_proof": "PENDING_ORIGINAL_NATIVE_CI_ATTEMPT",
+  "direct_physical_input_cutoff_proven": false,
+  "step_cap_or_general_t19_proven": false,
+  "frozen_v2_reference": {
+    "preparation_receipt_sha256": "99a2b5423b68218999f9766bafb9b88e397378891c47051327e558290a031ab2",
+    "scope": "separate original 12-second positive/late native controls; no outcome assumed here"
+  },
+  "native_observation_contract": {
+    "reject_premature_native_terminal": true,
+    "preserve_native_own_output_during_cleanup": true,
+    "incoming_http_attempts_separate_from_admitted_handlers": true,
+    "raw_handler_active_gap_seconds_max_exclusive": 25,
+    "proof_scope": "shared 75-second response/observation cutoff and observed effects only"
+  }
+}

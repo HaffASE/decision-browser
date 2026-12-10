@@ -1,0 +1,11 @@
+{
+  "status": "HASH_ONLY_ORIGINAL_LOCK_PROVENANCE",
+  "original_lock_sha256": "100f243ba45a5339eb0c9757d2c37d2ebe70817a4feefe455fd1ad8301c89b7a",
+  "normalized_lock_sha256": "9dbfe69596f35e8a65cb241cdbcf295c22b684964ce572f68b4280da28f78835",
+  "normalization": "replace exactly one Jev local-wheel direct-reference token with the same pinned distribution version",
+  "distribution": "jev-ra",
+  "version": "0.2.8",
+  "wheel_sha256": "e16a07fe2a4fe74f377937658bf4ea2f00bb6fa10cfc10228578e7b60fecd1ed",
+  "replaced_tokens": 1,
+  "original_bytes_private": true
+}
