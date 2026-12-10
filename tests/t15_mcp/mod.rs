@@ -193,6 +193,194 @@ struct Run {
     forms: Vec<Value>,
 }
 
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_profile_completes_ready_requested_form_after_premature_done() {
+    let fixture = matrix_fixtures::start("profile_form").unwrap();
+    let adapter = Adapter::priorities(vec![
+        "Fill \"Full name\"",
+        "Fill \"Email\"",
+        "Select \"Express\"",
+    ]);
+    let mut client = adapter.client();
+    let mut request = request(&fixture);
+    request["limits"]["max_seconds"] = json!(fixture.timeout_seconds);
+    let result = run(&mut client, request, &[]);
+    let oracle = fixture.oracle().unwrap();
+    if let Some(directory) = std::env::var_os("T15_TEST_PROFILE_EVIDENCE_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        assert!(directory.is_absolute());
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("profile.json"),
+            serde_json::to_vec_pretty(&json!({"result":result.result,"initial":result.initial,
+                "oracle":oracle,"decisions":*adapter.decisions.lock().unwrap(),
+                "forms":result.forms,"scopes":result.scopes}))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    assert_verified(&mut client, &result);
+    assert_eq!(result.result["usage"]["steps"], 4);
+    assert_eq!(result.result["usage"]["calls"], 4);
+    assert_rule_count(&result.result, "explicit_form_completion", 1);
+    assert!(result.scopes.is_empty());
+    assert_eq!(oracle["success"], true);
+    assert_eq!(oracle["observed"], oracle["expected"]);
+    assert_eq!(oracle["observed"].as_array().unwrap().len(), 1);
+    let choices = adapter.decisions.lock().unwrap();
+    assert_eq!(choices.len(), 4);
+    assert!(
+        choices.last().unwrap()["selected"]
+            .as_str()
+            .unwrap()
+            .starts_with("DONE")
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_profile_model_submit_waits_for_requested_delivery() {
+    let fixture = matrix_fixtures::start("profile_form").unwrap();
+    // Prefer any offered submit over changing Delivery: a valid default must
+    // not be mistaken for the explicitly requested option.
+    let adapter = Adapter::new(|options| {
+        [
+            "Submit ",
+            "Fill \"Full name\"",
+            "Fill \"Email\"",
+            "Select \"Express\"",
+            "DONE",
+        ]
+        .iter()
+        .find_map(|prefix| {
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with(prefix))
+        })
+        .unwrap()
+    });
+    let mut client = adapter.client();
+    let mut request = request(&fixture);
+    request["limits"]["max_seconds"] = json!(fixture.timeout_seconds);
+    let result = run(&mut client, request, &[]);
+    assert_verified(&mut client, &result);
+    assert_eq!(result.result["usage"]["steps"], 4);
+    assert_eq!(result.result["usage"]["calls"], 4);
+    assert!(result.scopes.is_empty());
+    let oracle = fixture.oracle().unwrap();
+    assert_eq!(oracle["success"], true);
+    assert_eq!(oracle["observed"], oracle["expected"]);
+    assert_eq!(oracle["observed"].as_array().unwrap().len(), 1);
+    let choices = adapter.decisions.lock().unwrap();
+    assert_eq!(choices.len(), 4);
+    assert!(
+        choices[2]["selected"]
+            .as_str()
+            .unwrap()
+            .starts_with("Select \"Express\"")
+    );
+    assert!(
+        choices[3]["selected"]
+            .as_str()
+            .unwrap()
+            .starts_with("Submit \"Confirm profile\"")
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_profile_revalidates_ready_form_without_replaying_stale_submission() {
+    for (name, mutation) in [
+        (
+            "value",
+            "document.querySelector('#delivery').value='standard'",
+        ),
+        (
+            "control",
+            "{const field=document.querySelector('#email');field.replaceWith(field.cloneNode(true))}",
+        ),
+        (
+            "owner",
+            "{const form=document.createElement('form');document.body.append(form);form.append(document.querySelector('#profile button'))}",
+        ),
+    ] {
+        let fixture = matrix_fixtures::start("profile_form").unwrap();
+        let temporary =
+            std::env::temp_dir().join(format!("t15-profile-{}-{name}", std::process::id()));
+        std::fs::create_dir(&temporary).unwrap();
+        let profile = temporary.clone();
+        let url = fixture.url.clone();
+        let mut call = 0;
+        let adapter = Adapter::new(move |options| {
+            let prefix = match call {
+                0 => "Fill \"Full name\"",
+                1 => "Fill \"Email\"",
+                2 => "Select \"Express\"",
+                _ => "DONE",
+            };
+            if call == 3 {
+                evaluate_owned_chrome(
+                    &profile,
+                    &url,
+                    &format!("(() => {{ {mutation}; return true; }})()"),
+                );
+            }
+            call += 1;
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with(prefix))
+                .unwrap()
+        });
+        let mut client = adapter.client_with_tmpdir(Some(&temporary));
+        let mut request = request(&fixture);
+        request["limits"]["max_seconds"] = json!(fixture.timeout_seconds);
+        let result = run(&mut client, request, &[]);
+        let oracle = fixture.oracle().unwrap();
+        if let Some(directory) = std::env::var_os("T15_TEST_PROFILE_EVIDENCE_DIR") {
+            let directory = std::path::PathBuf::from(directory);
+            assert!(directory.is_absolute());
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(
+                directory.join(format!("stale-{name}.json")),
+                serde_json::to_vec_pretty(&json!({"result":result.result,"initial":result.initial,
+                    "oracle":oracle,"decisions":*adapter.decisions.lock().unwrap(),
+                    "forms":result.forms,"scopes":result.scopes}))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        assert_ne!(
+            result.result["terminal"], "verified",
+            "{name}: {}",
+            result.result
+        );
+        assert!(result.result["artifact_ids"].as_array().unwrap().is_empty());
+        assert_eq!(oracle["observed"], json!([]), "{name}: {oracle}");
+        assert_eq!(
+            result.result["usage"]["steps"], 3,
+            "{name}: {}",
+            result.result
+        );
+        assert!(result.result["usage"]["calls"].as_u64().unwrap() >= 4);
+        assert_eq!(
+            decisions_for_rule(&result.result, "explicit_form_completion").len(),
+            1
+        );
+        assert!(
+            evidence_records(&result.result)
+                .iter()
+                .any(|line| trace_field(line, "stage") == Some("dispatch")
+                    && trace_field(line, "status") == Some("not_dispatched")),
+            "{name}: {}",
+            result.result
+        );
+        assert!(result.scopes.is_empty());
+        drop(client);
+        std::fs::remove_dir_all(temporary).unwrap();
+    }
+}
+
 fn run(client: &mut Client, request: Value, expected: &[&str]) -> Run {
     run_answering(client, request, |scope, index| {
         assert!(index < expected.len(), "unexpected proposal: {scope}");
@@ -994,6 +1182,170 @@ fn t15_rail_prepares_both_stations_before_model_choice() {
     );
     drop(client);
     std::fs::remove_dir_all(temporary).unwrap();
+}
+
+fn select_after_unable(policy: &'static str, changed_control: bool) {
+    let fixture = matrix_fixtures::start_product("select").unwrap();
+    let temporary = std::path::Path::new(if cfg!(target_os = "macos") {
+        "/private/tmp"
+    } else {
+        "/tmp"
+    })
+    .join(format!("t15select-unable-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let browser_directory = temporary.clone();
+    let fixture_url = fixture.url.clone();
+    let mut calls = 0;
+    let adapter = Adapter::with_request(move |request, options| {
+        calls += 1;
+        let current = inspect_owned_chrome(
+            &browser_directory,
+            &fixture_url,
+            "({order:document.querySelector('#sort')?.value,status:document.querySelector('#status')?.textContent})",
+        );
+        assert_eq!(current["order"], "newest");
+        assert_eq!(current["status"], "Not sorted");
+        if calls == 1 && changed_control {
+            assert_eq!(
+                inspect_owned_chrome(
+                    &browser_directory,
+                    &fixture_url,
+                    "(()=>{document.querySelector('button').textContent='Apply changed ordering';return true})()"
+                ),
+                true
+            );
+        }
+        if calls > 1 {
+            let feedback = if policy == "done_unable" {
+                "completion_feedback"
+            } else {
+                "ordered_submit_feedback"
+            };
+            assert!(request["state"]["page"][feedback].is_string(), "{request}");
+        }
+        let prefix = if calls == 1 {
+            if policy == "done_unable" {
+                "DONE"
+            } else {
+                "UNABLE"
+            }
+        } else if policy == "unable" || policy == "done_unable" {
+            "UNABLE"
+        } else if policy == "done" {
+            "DONE"
+        } else {
+            "Submit \"Apply order\""
+        };
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with(prefix))
+            .unwrap_or_else(|| panic!("native ordered choice missing {prefix}: {options:?}"))
+    });
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let mut original_request = request(&fixture);
+    if policy == "budget" {
+        original_request["limits"]["max_provider_calls"] = json!(1);
+    }
+    let run = run_answering(
+        &mut client,
+        original_request.clone(),
+        |_, _| json!({"action":"decline"}),
+    );
+    let oracle = fixture.oracle().unwrap();
+    let artifact = if run.result["artifact_ids"].as_array().unwrap().is_empty() {
+        Vec::new()
+    } else {
+        super::artifact_bytes(&mut client, &run.result, "structured", 128)
+    };
+    if let Some(directory) = std::env::var_os("T15_TEST_SELECT_EVIDENCE_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let name = format!(
+            "select-unable-{policy}{}",
+            if changed_control { "-changed" } else { "" }
+        );
+        let evidence = json!({"request":original_request,"initial":run.initial,"result":run.result,
+            "scopes":run.scopes,"forms":run.forms,"oracle":oracle,
+            "decisions":*adapter.decisions.lock().unwrap(),
+            "artifact":{"bytes":artifact.len(),"sha256":super::artifact_hash(&artifact)}});
+        std::fs::write(
+            directory.join(format!("{name}.json")),
+            serde_json::to_vec_pretty(&evidence).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(directory.join(format!("{name}.bin")), &artifact).unwrap();
+    }
+    assert_eq!(run.initial["result"]["run_id"], run.result["run_id"]);
+    assert!(run.forms.is_empty() && run.scopes.is_empty());
+    if policy != "apply" || changed_control {
+        assert_eq!(
+            run.result["terminal"], "verification_failed",
+            "{}",
+            run.result
+        );
+        assert_eq!(
+            run.result["usage"]["calls"],
+            if changed_control || policy == "budget" {
+                1
+            } else {
+                2
+            }
+        );
+        assert_eq!(run.result["usage"]["steps"], 1);
+        assert_eq!(oracle["observed"], json!([]));
+        assert!(artifact.is_empty());
+    } else {
+        assert_eq!(run.result["terminal"], "verified", "{}", run.result);
+        assert_eq!(run.result["usage"]["calls"], 2);
+        assert_eq!(run.result["usage"]["steps"], 2);
+        assert_eq!(oracle["success"], true);
+        assert_eq!(
+            oracle["observed"],
+            json!([{"name":"sort","order":"newest","query":null}])
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&artifact).unwrap(),
+            json!({"checks_passed":2})
+        );
+    }
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_select_reconsiders_one_unable_before_native_apply() {
+    select_after_unable("apply", false);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_select_repeated_unable_stops_without_submit() {
+    select_after_unable("unable", false);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_select_changed_apply_cancels_unable_reconsideration() {
+    select_after_unable("apply", true);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_select_unable_then_done_does_not_reenter_terminal_recovery() {
+    select_after_unable("done", false);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_select_done_then_unable_does_not_start_another_recovery() {
+    select_after_unable("done_unable", false);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_select_unable_preserves_original_provider_call_limit() {
+    select_after_unable("budget", false);
 }
 
 #[test]

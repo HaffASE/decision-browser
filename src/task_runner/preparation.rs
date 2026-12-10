@@ -3,6 +3,9 @@ use crate::browser::{ActionPrecondition, FormActionPrecondition};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+mod form_completion;
+use form_completion::FormCompletion;
+
 #[derive(Clone, Debug)]
 struct FillIntent {
     value: String,
@@ -56,6 +59,9 @@ struct OrderedChoice {
     submitted: bool,
     stopped: bool,
 }
+
+#[derive(Debug, PartialEq)]
+pub(super) struct OrderedSubmitBinding(Value);
 
 #[derive(Clone)]
 struct LinkTransition {
@@ -159,6 +165,7 @@ impl ChoiceReservation {
 
 #[derive(Default)]
 pub(super) struct Preparation {
+    form_completion: Option<FormCompletion>,
     initial_fields: Option<InitialFields>,
     ordered_choice: Option<OrderedChoice>,
     phases: Vec<Phase>,
@@ -190,6 +197,7 @@ impl Preparation {
         let Some(body) = body else {
             return result;
         };
+        result.form_completion = FormCompletion::new(body, values);
         if let Some(fills) = parse_initial_rail(body, values) {
             result.initial_fields = Some(InitialFields {
                 fills,
@@ -263,6 +271,7 @@ impl Preparation {
             && self.time.is_none()
             && self.initial_fields.is_none()
             && self.ordered_choice.is_none()
+            && self.form_completion.is_none()
         {
             return;
         }
@@ -273,6 +282,9 @@ impl Preparation {
             loader: loader.to_owned(),
             url: url.to_owned(),
         });
+        if let Some(form) = &mut self.form_completion {
+            form.observe(snapshot, document.as_ref());
+        }
         if let Some(initial) = &mut self.initial_fields {
             if initial.document.is_none() {
                 initial.document = document.clone();
@@ -388,6 +400,9 @@ impl Preparation {
         self.fallback = None;
         self.choice_reservation = None;
         self.sequence_action = None;
+        if let Some(form) = &self.form_completion {
+            form.constrain(snapshot, available);
+        }
         if let Some(initial) = &mut self.initial_fields {
             let selected = initial.select(snapshot, values, available);
             if selected.is_some() {
@@ -511,11 +526,72 @@ impl Preparation {
         None
     }
 
+    pub(super) fn ready_ordered_submit(
+        &self,
+        snapshot: &Value,
+        offered: &[Action],
+    ) -> Option<OrderedSubmitBinding> {
+        let ordered = self.ordered_choice.as_ref()?;
+        if ordered.submitted || ordered.stopped || !ordered.same_document {
+            return None;
+        }
+        let document = ordered.document.as_ref()?;
+        let controls = ordered.current.as_ref()?;
+        let bound = bind_choices(&ordered.intent, public_choices(snapshot))?;
+        if bound.len() != 1 || !bound[0].current_matches {
+            return None;
+        }
+        let mut submits = offered.iter().filter(|action| {
+            action.operation == "submit"
+                && action.target == controls[1]["id"]
+                && action.preparation_label.is_none()
+                && ordinary(snapshot, action)
+        });
+        submits.next()?;
+        if submits.next().is_some() {
+            return None;
+        }
+        // Snapshot-local formOwner numbers may change; the actual native form,
+        // complete effects, exact controls and selected value must stay the same.
+        Some(OrderedSubmitBinding(serde_json::json!([
+            document.world,
+            document.loader,
+            document.url,
+            controls.each_ref().map(|choice| serde_json::json!([
+                choice_identity(choice),
+                choice["nativeFormId"],
+                choice["effect"],
+                choice["current"]
+            ]))
+        ])))
+    }
+
+    pub(super) fn continue_after_done(
+        &mut self,
+        snapshot: &Value,
+        offered: &[Action],
+    ) -> Option<Action> {
+        let action = self
+            .form_completion
+            .as_mut()?
+            .continue_after_done(snapshot, offered)?;
+        self.governed = true;
+        self.rule = "explicit_form_completion";
+        Some(action)
+    }
+
     pub(super) fn precondition(
         &self,
         snapshot: &Value,
         action: &Action,
     ) -> Option<ActionPrecondition> {
+        if let Some(condition) = self
+            .form_completion
+            .as_ref()
+            .and_then(|form| form.precondition(action))
+        {
+            return Some(condition);
+        }
         if let Some(ordered) = &self.ordered_choice {
             return ordered.precondition(action);
         }
@@ -557,6 +633,9 @@ impl Preparation {
     }
 
     pub(super) fn dispatched(&mut self, snapshot: &Value, action: &Action, completed: bool) {
+        if let Some(form) = &mut self.form_completion {
+            form.dispatched(snapshot, action);
+        }
         if let Some(ordered) = &mut self.ordered_choice {
             ordered.dispatched(action, completed);
             return;
@@ -2875,6 +2954,79 @@ mod tests {
 
     const ORDERING_GOAL: &str =
         "Select Descending, apply the order, and verify that the status says Ordered descending.";
+
+    #[test]
+    fn ordered_unable_binding_is_ready_exact_and_unsubmitted() {
+        let values = json!({});
+        let mut prep = new(ORDERING_GOAL, &values);
+        let initial = ordering_page("Ascending");
+        let (selection, menu) = choose(&mut prep, &initial, &values);
+        assert!(prep.ready_ordered_submit(&initial, &menu).is_none());
+        prep.dispatched(&initial, &selection.unwrap(), true);
+        let ready = ordering_page("Descending");
+        let (_, menu) = choose(&mut prep, &ready, &values);
+        let binding = prep.ready_ordered_submit(&ready, &menu).unwrap();
+        let mut fresh = ready.clone();
+        for choice in fresh["choices"].as_array_mut().unwrap() {
+            choice["formOwner"] = json!(17);
+        }
+        let (_, menu) = choose(&mut prep, &fresh, &values);
+        assert_eq!(prep.ready_ordered_submit(&fresh, &menu), Some(binding));
+        assert!(prep.ready_ordered_submit(&fresh, &[]).is_none());
+        let submit = menu
+            .iter()
+            .find(|action| action.operation == "submit")
+            .unwrap();
+        prep.dispatched(&fresh, submit, false);
+        let (_, menu) = choose(&mut prep, &fresh, &values);
+        assert!(prep.ready_ordered_submit(&fresh, &menu).is_none());
+    }
+
+    #[test]
+    fn ordered_unable_binding_detects_changed_controls_and_effects() {
+        let values = json!({});
+        for variant in 0..8 {
+            let mut prep = new(ORDERING_GOAL, &values);
+            let ready = ordering_page("Descending");
+            let (_, menu) = choose(&mut prep, &ready, &values);
+            let binding = prep.ready_ordered_submit(&ready, &menu).unwrap();
+            let mut changed = ready.clone();
+            match variant {
+                0 => changed["choices"][0]["current"] = json!("Ascending"),
+                1 => changed["choices"][1]["label"] = json!("Apply changed ordering"),
+                2 => changed["choices"][1]["disabled"] = json!(true),
+                3 => changed["choices"][0]["options"][1]["disabled"] = json!(true),
+                4 => {
+                    let mut duplicate = changed["choices"][1].clone();
+                    duplicate["id"] = json!("other-apply");
+                    changed["choices"].as_array_mut().unwrap().push(duplicate);
+                }
+                5 => changed["url"] = json!("https://example.test/other"),
+                6 => {
+                    for choice in changed["choices"].as_array_mut().unwrap() {
+                        choice["effect"]["formState"] =
+                            json!(["Descending", "changed-hidden-field"]);
+                    }
+                }
+                _ => changed["choices"][1]["nativeFormId"] = json!(4),
+            }
+            let (_, menu) = choose(&mut prep, &changed, &values);
+            assert_ne!(
+                prep.ready_ordered_submit(&changed, &menu),
+                Some(binding),
+                "{variant}"
+            );
+        }
+        for goal in [
+            "Apply the order.",
+            "Do not select Descending, apply the order.",
+        ] {
+            let mut prep = new(goal, &values);
+            let ready = ordering_page("Descending");
+            let (_, menu) = choose(&mut prep, &ready, &values);
+            assert!(prep.ready_ordered_submit(&ready, &menu).is_none());
+        }
+    }
 
     #[test]
     fn t15_u28_ordered_selection_precedes_one_model_submit() {

@@ -1159,6 +1159,53 @@ mod tests {
     }
 
     #[test]
+    fn unconfirmed_route_prerequisite_survives_public_result_compaction() {
+        let mut server = server();
+        retained(&mut server);
+        let reason = crate::browser::RouteReconciliationPrerequisite::FrameLoader.evidence();
+        let mut evidence = (0..1000)
+            .map(|index| format!("action_trace:decision={index} stage=dispatch status=completed"))
+            .collect::<Vec<_>>();
+        evidence.push(reason.clone());
+        evidence.push("browser:action_ordinal=1".to_owned());
+        server.finished(TaskOutcome {
+            terminal: "outcome_unknown".to_owned(),
+            functional: "failed".to_owned(),
+            visual_diagnostic: "not_requested".to_owned(),
+            reason: Some("action_outcome_unknown".to_owned()),
+            last_url: None,
+            usage: json!({"steps":1,"calls":1,"stored_bytes":0}),
+            timings: json!({}),
+            evidence: evidence.clone(),
+            recovery: None,
+            artifacts: Vec::new(),
+        });
+        let run = server.run.as_ref().unwrap();
+        let published = run.snapshot();
+        let wire = published["structuredContent"]["result"]["evidence"]
+            .as_array()
+            .unwrap();
+        assert!(wire.len() <= MAX_EVIDENCE_ITEMS);
+        assert!(wire.iter().any(|value| value == &reason));
+        let records: Vec<String> = serde_json::from_str(
+            wire[0]
+                .as_str()
+                .unwrap()
+                .strip_prefix(EVIDENCE_RECORDS_PREFIX)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(records, evidence);
+        assert_eq!(run.result["terminal"], "outcome_unknown");
+        assert_eq!(run.result["reason"], "action_outcome_unknown");
+        assert!(run.artifacts.is_empty());
+        assert_eq!(
+            reason,
+            "browser:route_reconciliation_unmet prerequisite=frame_loader"
+        );
+    }
+
+    #[test]
     fn final_evidence_overflow_retains_denial_and_original_artifact_accounting() {
         let mut server = server();
         retained(&mut server);

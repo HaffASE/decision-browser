@@ -1,7 +1,7 @@
 use crate::browser::{
     BrowserResult, ExistingTabPresentation, MatrixPage, NetworkGuardCommandError, RecoveryEvidence,
-    browser_diagnostics, run_existing_task_scenario_with_presentation, run_extraction_scenario,
-    run_task_scenario,
+    RouteReconciliation, browser_diagnostics, run_existing_task_scenario_with_presentation,
+    run_extraction_scenario, run_task_scenario,
 };
 use crate::native_policy::{Classification, classify, validate_url};
 use crate::provider::Provider;
@@ -1472,6 +1472,8 @@ pub(crate) fn execute_with_existing_tab(
                 let mut history = Vec::<String>::new();
                 let mut page_history = PageHistory::default();
                 let mut done_recovery = DoneRecovery::Available;
+                let mut ordered_unable_reconsidered = false;
+                let mut ordered_unable_pending = None;
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
                 let mut control_offset = 0usize;
@@ -1636,6 +1638,26 @@ pub(crate) fn execute_with_existing_tab(
                             .as_ref()
                             .map_or(255, |session| session.max_choices()),
                     );
+                    let reconsidering_ordered_unable =
+                        if let Some(previous) = ordered_unable_pending.take() {
+                            if preparation
+                                .ready_ordered_submit(&snapshot, &offered)
+                                .as_ref()
+                                != Some(&previous)
+                            {
+                                outcome.evidence.push(
+                                    "ordered_submit:unable_reconsideration_cancelled".to_owned(),
+                                );
+                                finish(&mut outcome, true, true);
+                                return Ok(());
+                            }
+                            outcome
+                                .evidence
+                                .push("ordered_submit:unable_binding_revalidated".to_owned());
+                            true
+                        } else {
+                            false
+                        };
                     let reconsidering_done = done_recovery == DoneRecovery::Pending;
                     let base_labels = base_labels(&offered, reconsidering_done);
                     private_text(&json!(base_labels), &blocked)?;
@@ -1660,7 +1682,7 @@ pub(crate) fn execute_with_existing_tab(
                             labels.clone_from(&base_labels);
                         }
                         // Optional context shares the remaining budget with later decisions.
-                        let state = page_history.decision_state(
+                        let mut state = page_history.decision_state(
                             &snapshot,
                             &history,
                             &blocked,
@@ -1670,6 +1692,18 @@ pub(crate) fn execute_with_existing_tab(
                                     <= remaining_input / calls_left)
                             },
                         )?;
+                        if reconsidering_ordered_unable {
+                            state["ordered_submit_feedback"] = json!(
+                                "The previous UNABLE stopped before applying the requested order. A fresh observation confirms the requested option is selected and the same native Apply control is still available and unsubmitted. Choose an offered action to proceed, or UNABLE to stop."
+                            );
+                            if private_text(&state, &blocked).is_err()
+                                || session.decision_request_bytes(goal, &state, &labels)?.len()
+                                    > remaining_input
+                            {
+                                finish(&mut outcome, true, true);
+                                return Ok(());
+                            }
+                        }
                         if labels != base_labels
                             && session.decision_request_bytes(goal, &state, &labels)?.len()
                                 > remaining_input / calls_left
@@ -1691,6 +1725,11 @@ pub(crate) fn execute_with_existing_tab(
                             outcome.evidence.push("model:done_reconsidered".to_owned());
                         }
                         budget.calls += 1;
+                        if reconsidering_ordered_unable {
+                            outcome
+                                .evidence
+                                .push("ordered_submit:unable_reconsidered".to_owned());
+                        }
                         let answer = session
                             .decide_with_timeout(
                                 goal,
@@ -1721,6 +1760,17 @@ pub(crate) fn execute_with_existing_tab(
                             .clone()
                     };
                     alive(budget.deadline)?;
+                    if selected.operation == "done"
+                        && session.is_some()
+                        && !requested.is_empty()
+                        && let Some(completion) =
+                            preparation.continue_after_done(&snapshot, &offered)
+                    {
+                        outcome
+                            .evidence
+                            .push("model:done_with_ready_requested_form".to_owned());
+                        selected = completion;
+                    }
                     if selected.operation == "more_controls" {
                         control_offset += offered
                             .iter()
@@ -1737,7 +1787,32 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     if matches!(selected.operation.as_str(), "done" | "unable") {
                         let model_with_checks = session.is_some() && !requested.is_empty();
-                        if done_recovery.request(&selected.operation, model_with_checks, &budget) {
+                        if selected.operation == "unable"
+                            && !ordered_unable_reconsidered
+                            && done_recovery == DoneRecovery::Available
+                            && model_with_checks
+                            && budget.calls < budget.max_calls
+                            && budget.steps < budget.max_steps
+                            && budget.input_bytes < budget.max_input
+                            && budget.output_bytes < budget.max_output
+                            && let Some(binding) =
+                                preparation.ready_ordered_submit(&snapshot, &offered)
+                        {
+                            ordered_unable_reconsidered = true;
+                            ordered_unable_pending = Some(binding);
+                            outcome.evidence.push("model:unable".to_owned());
+                            outcome
+                                .evidence
+                                .push("ordered_submit:unable_reobserve".to_owned());
+                            continue;
+                        }
+                        if !ordered_unable_reconsidered
+                            && done_recovery.request(
+                                &selected.operation,
+                                model_with_checks,
+                                &budget,
+                            )
+                        {
                             continue;
                         }
                         if model_with_checks {
@@ -2070,7 +2145,7 @@ pub(crate) fn execute_with_existing_tab(
                             active_recovery_proof.set(Some(proof));
                             outcome.recovery.as_mut().expect("action recovery").proof = Some(proof);
                             match reconciled {
-                                Ok(true) => {
+                                Ok(RouteReconciliation::Confirmed) => {
                                     outcome
                                         .recovery
                                         .as_mut()
@@ -2082,7 +2157,9 @@ pub(crate) fn execute_with_existing_tab(
                                     history.push(selected.description.clone());
                                     continue;
                                 }
-                                Ok(false) => {}
+                                Ok(RouteReconciliation::Unconfirmed(prerequisite)) => {
+                                    outcome.evidence.push(prerequisite.evidence());
+                                }
                                 Err(recovery_error) => {
                                     outcome.note_browser_error(recovery_error.as_ref());
                                 }

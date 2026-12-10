@@ -28,6 +28,77 @@ enum RouteSettlementFailure {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouteReconciliationPrerequisite {
+    SettlementWitness,
+    OriginGuard,
+    RouteWitness,
+    RouteValid,
+    AnchorRequest,
+    ExpectedRoute,
+    DifferentSourceRoute,
+    NetworkCorrelation,
+    NativeDefaultClick,
+    PendingRouteRequest,
+    OnlyPendingRoute,
+    CommittedLoader,
+    MainFrame,
+    FrameLoader,
+    FrameRoute,
+    ReachableFrame,
+    ReplacementCommit,
+    OriginalDocumentNotAborted,
+    RendererRoute,
+    RendererReady,
+    NetworkSettled,
+    GuardCommandsSettled,
+    DocumentResponsesSettled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouteReconciliation {
+    Confirmed,
+    Unconfirmed(RouteReconciliationPrerequisite),
+}
+
+#[cfg(test)]
+impl RouteReconciliation {
+    fn is_confirmed(self) -> bool {
+        self == Self::Confirmed
+    }
+}
+
+impl RouteReconciliationPrerequisite {
+    pub(crate) fn evidence(self) -> String {
+        let prerequisite = match self {
+            Self::SettlementWitness => "settlement_witness",
+            Self::OriginGuard => "origin_guard",
+            Self::RouteWitness => "route_witness",
+            Self::RouteValid => "route_valid",
+            Self::AnchorRequest => "anchor_request",
+            Self::ExpectedRoute => "expected_route",
+            Self::DifferentSourceRoute => "different_source_route",
+            Self::NetworkCorrelation => "network_correlation",
+            Self::NativeDefaultClick => "native_default_click",
+            Self::PendingRouteRequest => "pending_route_request",
+            Self::OnlyPendingRoute => "only_pending_route",
+            Self::CommittedLoader => "committed_loader",
+            Self::MainFrame => "main_frame",
+            Self::FrameLoader => "frame_loader",
+            Self::FrameRoute => "frame_route",
+            Self::ReachableFrame => "reachable_frame",
+            Self::ReplacementCommit => "replacement_commit",
+            Self::OriginalDocumentNotAborted => "original_document_not_aborted",
+            Self::RendererRoute => "renderer_route",
+            Self::RendererReady => "renderer_ready",
+            Self::NetworkSettled => "network_settled",
+            Self::GuardCommandsSettled => "guard_commands_settled",
+            Self::DocumentResponsesSettled => "document_responses_settled",
+        };
+        format!("browser:route_reconciliation_unmet prerequisite={prerequisite}")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RecoveryEvidence {
     pub(crate) input_phase: &'static str,
     pub(crate) input_completion: &'static str,
@@ -1163,12 +1234,23 @@ impl MatrixPage {
         error: &(dyn Error + 'static),
         expected: &str,
         guard: &dyn Fn() -> BrowserResult<()>,
-    ) -> BrowserResult<bool> {
+    ) -> BrowserResult<RouteReconciliation> {
+        macro_rules! prerequisite {
+            ($condition:expr, $name:ident) => {
+                if !($condition) {
+                    return Ok(RouteReconciliation::Unconfirmed(
+                        RouteReconciliationPrerequisite::$name,
+                    ));
+                }
+            };
+        }
         let result = (|| {
             let settlement_failure = self.route_settlement_failure(error);
             self.completed_route = false;
             let Some(settlement_failure) = settlement_failure else {
-                return Ok(false);
+                return Ok(RouteReconciliation::Unconfirmed(
+                    RouteReconciliationPrerequisite::SettlementWitness,
+                ));
             };
             let needs_replacement =
                 settlement_failure == RouteSettlementFailure::AbortedInterception;
@@ -1180,24 +1262,27 @@ impl MatrixPage {
                 .is_some_and(|(session, origin)| {
                     session == &self.session && origin == &self.origin
                 });
-            let eligible = self.cdp.route_navigation.as_ref().is_some_and(|route| {
-                !route.invalidated
-                    && route.anchor_requested
-                    && route.expected == expected
-                    && route.expected != self.observed_url
-                    && route.network_id.is_some()
-                    && (needs_replacement
-                        || route.native_default_click
-                            && route
-                                .network_id
-                                .as_ref()
-                                .is_some_and(|id| self.cdp.pending_network.contains_key(id)))
-            });
-            if !guarded
-                || !eligible
-                || (!needs_replacement && !self.cdp.has_only_pending_route(expected))
-            {
-                return Ok(false);
+            prerequisite!(guarded, OriginGuard);
+            let Some(route) = self.cdp.route_navigation.as_ref() else {
+                return Ok(RouteReconciliation::Unconfirmed(
+                    RouteReconciliationPrerequisite::RouteWitness,
+                ));
+            };
+            prerequisite!(!route.invalidated, RouteValid);
+            prerequisite!(route.anchor_requested, AnchorRequest);
+            prerequisite!(route.expected == expected, ExpectedRoute);
+            prerequisite!(route.expected != self.observed_url, DifferentSourceRoute);
+            prerequisite!(route.network_id.is_some(), NetworkCorrelation);
+            if !needs_replacement {
+                prerequisite!(route.native_default_click, NativeDefaultClick);
+                prerequisite!(
+                    route
+                        .network_id
+                        .as_ref()
+                        .is_some_and(|id| self.cdp.pending_network.contains_key(id)),
+                    PendingRouteRequest
+                );
+                prerequisite!(self.cdp.has_only_pending_route(expected), OnlyPendingRoute);
             }
             let deadline = self
                 .cdp
@@ -1210,9 +1295,7 @@ impl MatrixPage {
                     .route_navigation
                     .as_ref()
                     .ok_or_else(|| failure("route witness missing"))?;
-                if route.invalidated {
-                    return Ok(false);
-                }
+                prerequisite!(!route.invalidated, RouteValid);
                 if !needs_replacement || route.replacement_committed() {
                     break;
                 }
@@ -1239,34 +1322,46 @@ impl MatrixPage {
             )?;
             let observed = Self::eval_result(observed)?;
             guard()?;
-            let exact_commit = self.cdp.route_navigation.as_ref().is_some_and(|route| {
-                !route.invalidated
-                    && route.native_default_click
-                    && route.committed_loader.is_some()
-                    && frame["id"] == route.frame
-                    && frame["loaderId"].as_str() == route.committed_loader.as_deref()
-                    && Cdp::frame_document_url(frame).as_deref() == Some(expected)
-                    && frame.get("unreachableUrl").is_none()
-                    && if needs_replacement {
-                        route.replacement_committed()
-                    } else {
-                        !route.document_aborted()
-                    }
-            });
-            let confirmed = exact_commit
-                && observed["url"] == expected
-                && matches!(observed["ready"].as_str(), Some("interactive" | "complete"))
-                && self.cdp.pending_network.is_empty()
-                && self.cdp.filter_commands.is_empty()
-                && self.cdp.document_responses.is_empty();
-            if confirmed {
-                self.reconciled_route = Some(if needs_replacement {
-                    "aborted_document_replacement"
-                } else {
-                    "pending_document_commit"
-                });
+            let Some(route) = self.cdp.route_navigation.as_ref() else {
+                return Ok(RouteReconciliation::Unconfirmed(
+                    RouteReconciliationPrerequisite::RouteWitness,
+                ));
+            };
+            prerequisite!(!route.invalidated, RouteValid);
+            prerequisite!(route.native_default_click, NativeDefaultClick);
+            prerequisite!(route.committed_loader.is_some(), CommittedLoader);
+            prerequisite!(frame["id"] == route.frame, MainFrame);
+            prerequisite!(
+                frame["loaderId"].as_str() == route.committed_loader.as_deref(),
+                FrameLoader
+            );
+            prerequisite!(
+                Cdp::frame_document_url(frame).as_deref() == Some(expected),
+                FrameRoute
+            );
+            prerequisite!(frame.get("unreachableUrl").is_none(), ReachableFrame);
+            if needs_replacement {
+                prerequisite!(route.replacement_committed(), ReplacementCommit);
+            } else {
+                prerequisite!(!route.document_aborted(), OriginalDocumentNotAborted);
             }
-            Ok(confirmed)
+            prerequisite!(observed["url"] == expected, RendererRoute);
+            prerequisite!(
+                matches!(observed["ready"].as_str(), Some("interactive" | "complete")),
+                RendererReady
+            );
+            prerequisite!(self.cdp.pending_network.is_empty(), NetworkSettled);
+            prerequisite!(self.cdp.filter_commands.is_empty(), GuardCommandsSettled);
+            prerequisite!(
+                self.cdp.document_responses.is_empty(),
+                DocumentResponsesSettled
+            );
+            self.reconciled_route = Some(if needs_replacement {
+                "aborted_document_replacement"
+            } else {
+                "pending_document_commit"
+            });
+            Ok(RouteReconciliation::Confirmed)
         })();
         result.map_err(|error| {
             at_browser_stage(
@@ -3071,6 +3166,19 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn route_reconciliation_reports_first_unmet_guard_without_accepting_visible_destination()
+    -> BrowserResult<()> {
+        for case in [
+            AbortedRouteCase::FrameProbeLoaderMismatch,
+            AbortedRouteCase::ReadyProbeLoading,
+            AbortedRouteCase::FrameAndReadyMismatch,
+        ] {
+            check_aborted_route_replacement(case)?;
+        }
+        Ok(())
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum AbortedRouteCase {
         Replacement,
@@ -3084,6 +3192,9 @@ mod tests {
         SecondReplacement,
         WrongFrameProbeSession,
         ReadyProbeWithoutSession,
+        FrameProbeLoaderMismatch,
+        ReadyProbeLoading,
+        FrameAndReadyMismatch,
     }
 
     fn check_aborted_route_replacement(case: AbortedRouteCase) -> BrowserResult<()> {
@@ -3225,6 +3336,14 @@ mod tests {
             let tree = receive!("Page.getFrameTree");
             let mut reply =
                 json!({"sessionId":"owned","id":tree["id"],"result":{"frameTree":{"frame":frame}}});
+            if matches!(
+                case,
+                AbortedRouteCase::FrameProbeLoaderMismatch
+                    | AbortedRouteCase::FrameAndReadyMismatch
+            ) {
+                reply["result"]["frameTree"]["frame"]["loaderId"] =
+                    json!("private-conflicting-loader");
+            }
             if case == AbortedRouteCase::WrongFrameProbeSession {
                 reply["sessionId"] = json!("foreign");
             }
@@ -3237,6 +3356,12 @@ mod tests {
             let mut reply = json!({"sessionId":"owned","id":ready["id"],"result":{"result":{
                 "value":{"url":EXPECTED,"ready":"complete"}
             }}});
+            if matches!(
+                case,
+                AbortedRouteCase::ReadyProbeLoading | AbortedRouteCase::FrameAndReadyMismatch
+            ) {
+                reply["result"]["result"]["value"]["ready"] = json!("loading");
+            }
             if case == AbortedRouteCase::ReadyProbeWithoutSession {
                 reply.as_object_mut().unwrap().remove("sessionId");
             }
@@ -3308,6 +3433,32 @@ mod tests {
                 Ok(())
             }
         });
+        let unmet = match actual.as_ref() {
+            Ok(RouteReconciliation::Unconfirmed(prerequisite)) => Some(*prerequisite),
+            _ => None,
+        };
+        let expected_unmet = match case {
+            AbortedRouteCase::SecondReplacement => {
+                Some(RouteReconciliationPrerequisite::RouteValid)
+            }
+            AbortedRouteCase::FrameProbeLoaderMismatch
+            | AbortedRouteCase::FrameAndReadyMismatch => {
+                Some(RouteReconciliationPrerequisite::FrameLoader)
+            }
+            AbortedRouteCase::ReadyProbeLoading => {
+                Some(RouteReconciliationPrerequisite::RendererReady)
+            }
+            _ => None,
+        };
+        assert_eq!(unmet, expected_unmet, "{case:?}");
+        if let Some(prerequisite) = unmet {
+            let evidence = prerequisite.evidence();
+            assert!(evidence.starts_with("browser:route_reconciliation_unmet prerequisite="));
+            assert!(!evidence.contains("private"));
+            assert!(!evidence.contains(ORIGIN));
+            assert!(!evidence.contains(EXPECTED));
+            assert_eq!(evidence.matches("prerequisite=").count(), 1);
+        }
         let proof = page.recovery_evidence();
         if case == AbortedRouteCase::Replacement {
             assert_eq!(proof.input_completion, "acknowledged");
@@ -3322,12 +3473,18 @@ mod tests {
             assert_eq!(proof.effect_correlation, "unknown");
             assert_eq!(proof.route_basis, "none");
         }
-        assert!(!page.reconcile_completed_route(error.as_ref(), EXPECTED, &|| Ok(()))?);
+        assert_eq!(
+            page.reconcile_completed_route(error.as_ref(), EXPECTED, &|| Ok(()))?,
+            RouteReconciliation::Unconfirmed(RouteReconciliationPrerequisite::SettlementWitness)
+        );
         drop(page);
         peer.join().expect("test browser peer panicked")?;
         let expected = match case {
             AbortedRouteCase::Replacement => Ok(true),
-            AbortedRouteCase::SecondReplacement => Ok(false),
+            AbortedRouteCase::SecondReplacement
+            | AbortedRouteCase::FrameProbeLoaderMismatch
+            | AbortedRouteCase::ReadyProbeLoading
+            | AbortedRouteCase::FrameAndReadyMismatch => Ok(false),
             AbortedRouteCase::Cancelled => Err("cancelled"),
             AbortedRouteCase::WrongBodySession | AbortedRouteCase::BodyWithoutSession => {
                 Err("document response session mismatch")
@@ -3337,7 +3494,9 @@ mod tests {
             _ => Err("network settlement deadline exceeded"),
         };
         assert_eq!(
-            actual.map_err(|error| error.to_string()),
+            actual
+                .map(RouteReconciliation::is_confirmed)
+                .map_err(|error| error.to_string()),
             expected.map_err(str::to_owned),
             "{case:?}"
         );
@@ -5340,7 +5499,10 @@ mod tests {
                 assert_eq!(page.input_phase(), "completed");
                 let witness = page.cdp.route_navigation.as_ref().unwrap();
                 assert!(witness.anchor_requested && !witness.invalidated);
-                assert!(page.reconcile_completed_route(error.as_ref(), &expected, &|| Ok(()))?);
+                assert!(
+                    page.reconcile_completed_route(error.as_ref(), &expected, &|| Ok(()))?
+                        .is_confirmed()
+                );
                 let proof = page.recovery_evidence();
                 assert_eq!(proof.input_phase, "completed");
                 assert_eq!(proof.released_controls, "acknowledged");
@@ -5348,7 +5510,11 @@ mod tests {
                 assert_eq!(proof.origin_guard, "verified_at_reconciliation");
                 assert_eq!(proof.effect_correlation, "exact_native_route");
                 assert_eq!(proof.route_basis, "pending_document_commit");
-                assert!(!page.reconcile_completed_route(error.as_ref(), &expected, &|| Ok(()))?);
+                assert!(
+                    !page
+                        .reconcile_completed_route(error.as_ref(), &expected, &|| Ok(()))?
+                        .is_confirmed()
+                );
                 page.snapshot()?;
                 assert!(page.read_public_checks(&[
                     json!({"kind":"text","target":"#status","expected":"Exact destination"})
@@ -5390,11 +5556,11 @@ mod tests {
                     } else {
                         expected.clone()
                     };
-                    assert!(!page.reconcile_completed_route(
-                        error.as_ref(),
-                        &requested,
-                        &|| Ok(())
-                    )?);
+                    assert!(
+                        !page
+                            .reconcile_completed_route(error.as_ref(), &requested, &|| Ok(()))?
+                            .is_confirmed()
+                    );
                     let proof = page.recovery_evidence();
                     assert_eq!(proof.effect_correlation, "unknown");
                     assert_eq!(proof.cdp, "unknown");
