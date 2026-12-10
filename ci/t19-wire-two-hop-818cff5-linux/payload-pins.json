@@ -1,0 +1,157 @@
+{
+  "files": {
+    ".github/workflows/t19-wire-two-hop-818cff5-linux-keyless.yml": {
+      "bytes": 2522,
+      "mode": "100644",
+      "sha256": "7b8542716f7d356743f2631493b44f5bfad32893b9a7fdfc685e51fac30d2555"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/contract.py": {
+      "bytes": 1875,
+      "mode": "100644",
+      "sha256": "b9cfdb09d5531799ad1d992752826cec0dab0f533392341ba5ba9d6d456c1db0"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/fetch_t17.py": {
+      "bytes": 5352,
+      "mode": "100644",
+      "sha256": "42cdd0bad6ecde87149e0b6d2fe0db7ce6862b8fc954481d552934580562d66f"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/gate/https_gate.py": {
+      "bytes": 16513,
+      "mode": "100644",
+      "sha256": "93ed5bb8ba1aaaebbd2f4dbbf543150052c3b29a36be85bcbe78756875e15690"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/gate/verify_gate.py": {
+      "bytes": 5286,
+      "mode": "100644",
+      "sha256": "0bdeb02875964bce1d4e2ef1fec61b5a2a946fcc19fc46ab5597aacb43d562f4"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/gate/wire_limiter.py": {
+      "bytes": 2488,
+      "mode": "100644",
+      "sha256": "3b98cae960cb0647602ef23625eeae114662278cc688c87f995487352215c8e4"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/install_dependencies.py": {
+      "bytes": 5488,
+      "mode": "100644",
+      "sha256": "1ed436e8d13f38b895b61c5b76e5ddde61459e69108d9290e58d0a7d0ac87277"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/db_mcp.py": {
+      "bytes": 2390,
+      "mode": "100644",
+      "sha256": "517c1dd0890a41fe73f10b5dcebbfccb3fe44476d4b8e5af0b40a233e23865d9"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/db_observer.py": {
+      "bytes": 6286,
+      "mode": "100644",
+      "sha256": "fffb9224ebf7757770941d7989b3e9104a6f48a2e65312ea1ebef25d2815cc80"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/db_probe.py": {
+      "bytes": 10626,
+      "mode": "100644",
+      "sha256": "b6866a65eb109c512765b401fb7ade329759933d6417bf06c2b3957beeffef1d"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/db_support.py": {
+      "bytes": 3504,
+      "mode": "100644",
+      "sha256": "3bff0a072d8ed9d1cdba497f8f96284cabe73fb81afde39c101e3cc7920ba957"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/fixture_logic.py": {
+      "bytes": 3670,
+      "mode": "100644",
+      "sha256": "f6554a6845f7a896254e1d886fa3edac12c7facedadd515ed1d21f1438bf97bf"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/jev_mcp.py": {
+      "bytes": 2100,
+      "mode": "100644",
+      "sha256": "57244c1144e12b8b98091c353438b283dc808afe2ac808a6dbe301294c103c01"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/jev_probe.py": {
+      "bytes": 11618,
+      "mode": "100644",
+      "sha256": "c9e35159e52209c27c1677ededec8d583e605296c33314613c8d4724622a2679"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/jev_support.py": {
+      "bytes": 438,
+      "mode": "100644",
+      "sha256": "6d80bca100a6ece9f19a6f34b0e2d27f3af07e43b54b594bb69f448885a4aa78"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/native_case.py": {
+      "bytes": 4411,
+      "mode": "100644",
+      "sha256": "f66b75d5c9114dbd423c3536da8fa40761f7144f1e661e9872896d6e5020ca5e"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/original-function-provenance.json": {
+      "bytes": 5989,
+      "mode": "100644",
+      "sha256": "7fc78844d6e5c95a6078537a20f3fdcd3d456bb7f2ce7cfabbf59a27101e6e14"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/run_native.py": {
+      "bytes": 9629,
+      "mode": "100644",
+      "sha256": "7f85f0bc21fabde8d9fdcc0fc7c3c3c108e4f3e33724f620ea88975410bab804"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/supervisor.py": {
+      "bytes": 290,
+      "mode": "100644",
+      "sha256": "9d3dd08c93ae70aca7c85ce63b8f557bed3d2c4d630ab039b4aff9dbb3439252"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/test_packet.py": {
+      "bytes": 5038,
+      "mode": "100644",
+      "sha256": "329d201078c3f1918424ac39190be15013bdccdf734f1adfd61d786d39c4aa92"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/test_verify_native.py": {
+      "bytes": 7095,
+      "mode": "100644",
+      "sha256": "b110dd0355d8a610fefa0042070189e0f0ef92e0e1c1ba1ae6845691270abc1c"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/verify_native.py": {
+      "bytes": 7632,
+      "mode": "100644",
+      "sha256": "924ef188e92a4ef3ac2f8ee18ce774a244e349fb2f3c34652d0ba5c3dc85f50a"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/native/wire_limiter.py": {
+      "bytes": 2488,
+      "mode": "100644",
+      "sha256": "3b98cae960cb0647602ef23625eeae114662278cc688c87f995487352215c8e4"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/prepare_chrome.py": {
+      "bytes": 8063,
+      "mode": "100644",
+      "sha256": "7403c712e30f903061cadacdf4ef28f7178f5cd7ab8339cd63fe36cb18c45b08"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/requirements-linux.txt": {
+      "bytes": 56219,
+      "mode": "100644",
+      "sha256": "9dbfe69596f35e8a65cb241cdbcf295c22b684964ce572f68b4280da28f78835"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/requirements-source.json": {
+      "bytes": 560,
+      "mode": "100644",
+      "sha256": "e471bf025c45b992a69bd210e2103a64087348d46094ea92a4f2449f21c3e214"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/run.py": {
+      "bytes": 9448,
+      "mode": "100644",
+      "sha256": "5159f31fdf6c190f3c01637a414a8378414254c0bdffa6a1f82484a0f319ecde"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/test_payload.py": {
+      "bytes": 4542,
+      "mode": "100644",
+      "sha256": "355dcc79afa7a0f866c3fb0a7d69d71f5f80171b59b9411da8cdf7293e6ae355"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/validate_source.py": {
+      "bytes": 3647,
+      "mode": "100644",
+      "sha256": "0b429f0ac59dd17a2388f48b80c11377d58abfd124fe7a3aa17a783f0be58782"
+    },
+    "ci/t19-wire-two-hop-818cff5-linux/verify_inputs.py": {
+      "bytes": 2589,
+      "mode": "100644",
+      "sha256": "a30e89b5b1868a33fa617507d7f5842a5bcf5ed7dac79b585ac17b4212e507c0"
+    }
+  },
+  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "source_tree": "a83a674f10d9f9527a5e733b73ace7a9232b3787",
+  "status": "SEALED_EXACT_SOURCE_TWO_HOP_TRANSPORT"
+}
