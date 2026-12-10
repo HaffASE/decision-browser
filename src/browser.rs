@@ -17,7 +17,7 @@ use tungstenite::{Message, WebSocket};
 mod matrix_browser;
 pub(crate) use matrix_browser::{
     ActionPrecondition, BrowserDiagnostic, ExistingTabPresentation, FormActionPrecondition,
-    browser_diagnostics, explicit_existing_chrome_available,
+    RecoveryEvidence, browser_diagnostics, explicit_existing_chrome_available,
     run_existing_task_scenario_with_presentation, run_extraction_scenario,
 };
 pub use matrix_browser::{

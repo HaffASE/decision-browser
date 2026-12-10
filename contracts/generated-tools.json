@@ -721,6 +721,9 @@
                 "observe_and_repropose",
                 "stop"
               ]
+            },
+            "proof": {
+              "$ref": "#/$defs/RecoveryProof"
             }
           },
           "required": [
@@ -731,6 +734,204 @@
             "reconciliation",
             "continuation_available",
             "next_action"
+          ]
+        },
+        "RecoveryProof": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Version 1 observations retained before browser cleanup. Unknown values carry no proof. Proposal correlation is a SHA-256 identifier and never grants permission. CDP and guard states describe the recorded observation time.",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "snapshot": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "target_fingerprint": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "click",
+                "submit",
+                "fill",
+                "select",
+                "enter",
+                "wait",
+                "scroll"
+              ]
+            },
+            "proposal_binding": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_applicable",
+                "sha256"
+              ]
+            },
+            "proposal_correlation": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "input_phase": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "before_input",
+                "before_focus",
+                "before_scroll",
+                "before_native_activation",
+                "before_key_down",
+                "before_key_up",
+                "before_insert_text",
+                "before_select",
+                "before_mouse_move",
+                "before_mouse_press",
+                "before_mouse_release",
+                "completed"
+              ]
+            },
+            "input_completion": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_dispatched",
+                "acknowledged"
+              ]
+            },
+            "released_controls": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_used",
+                "acknowledged"
+              ]
+            },
+            "cdp": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "failed",
+                "responsive_at_reconciliation"
+              ]
+            },
+            "origin_guard": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "configured",
+                "failed",
+                "verified_at_reconciliation"
+              ]
+            },
+            "effect_correlation": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "exact_native_route"
+              ]
+            },
+            "route_basis": {
+              "type": "string",
+              "enum": [
+                "none",
+                "pending_document_commit",
+                "aborted_document_replacement"
+              ]
+            },
+            "failure_stage": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "action_approval",
+                    "action_dispatch",
+                    "action_settlement",
+                    "action_reconciliation",
+                    "action_observation",
+                    "final_checks",
+                    "other",
+                    "task_lifecycle"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "failure_code": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "cdp_command_timeout",
+                    "cdp_protocol_error",
+                    "cdp_transport_failed",
+                    "network_settlement_timeout",
+                    "network_guard_failed",
+                    "mouse_release_ack_timeout",
+                    "cancelled",
+                    "budget_limit",
+                    "origin_changed",
+                    "document_changed",
+                    "target_unavailable",
+                    "target_changed_after_hover",
+                    "target_semantics_changed",
+                    "other",
+                    "admission_declined",
+                    "admission_expired",
+                    "route_reconciliation_failed",
+                    "dispatch_failed"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "snapshot",
+            "target_fingerprint",
+            "operation",
+            "proposal_binding",
+            "proposal_correlation",
+            "input_phase",
+            "input_completion",
+            "released_controls",
+            "cdp",
+            "origin_guard",
+            "effect_correlation",
+            "route_basis",
+            "failure_stage",
+            "failure_code"
           ]
         }
       },
@@ -1151,6 +1352,9 @@
                 "observe_and_repropose",
                 "stop"
               ]
+            },
+            "proof": {
+              "$ref": "#/$defs/RecoveryProof"
             }
           },
           "required": [
@@ -1161,6 +1365,204 @@
             "reconciliation",
             "continuation_available",
             "next_action"
+          ]
+        },
+        "RecoveryProof": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Version 1 observations retained before browser cleanup. Unknown values carry no proof. Proposal correlation is a SHA-256 identifier and never grants permission. CDP and guard states describe the recorded observation time.",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "snapshot": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "target_fingerprint": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "click",
+                "submit",
+                "fill",
+                "select",
+                "enter",
+                "wait",
+                "scroll"
+              ]
+            },
+            "proposal_binding": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_applicable",
+                "sha256"
+              ]
+            },
+            "proposal_correlation": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "input_phase": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "before_input",
+                "before_focus",
+                "before_scroll",
+                "before_native_activation",
+                "before_key_down",
+                "before_key_up",
+                "before_insert_text",
+                "before_select",
+                "before_mouse_move",
+                "before_mouse_press",
+                "before_mouse_release",
+                "completed"
+              ]
+            },
+            "input_completion": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_dispatched",
+                "acknowledged"
+              ]
+            },
+            "released_controls": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_used",
+                "acknowledged"
+              ]
+            },
+            "cdp": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "failed",
+                "responsive_at_reconciliation"
+              ]
+            },
+            "origin_guard": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "configured",
+                "failed",
+                "verified_at_reconciliation"
+              ]
+            },
+            "effect_correlation": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "exact_native_route"
+              ]
+            },
+            "route_basis": {
+              "type": "string",
+              "enum": [
+                "none",
+                "pending_document_commit",
+                "aborted_document_replacement"
+              ]
+            },
+            "failure_stage": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "action_approval",
+                    "action_dispatch",
+                    "action_settlement",
+                    "action_reconciliation",
+                    "action_observation",
+                    "final_checks",
+                    "other",
+                    "task_lifecycle"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "failure_code": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "cdp_command_timeout",
+                    "cdp_protocol_error",
+                    "cdp_transport_failed",
+                    "network_settlement_timeout",
+                    "network_guard_failed",
+                    "mouse_release_ack_timeout",
+                    "cancelled",
+                    "budget_limit",
+                    "origin_changed",
+                    "document_changed",
+                    "target_unavailable",
+                    "target_changed_after_hover",
+                    "target_semantics_changed",
+                    "other",
+                    "admission_declined",
+                    "admission_expired",
+                    "route_reconciliation_failed",
+                    "dispatch_failed"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "snapshot",
+            "target_fingerprint",
+            "operation",
+            "proposal_binding",
+            "proposal_correlation",
+            "input_phase",
+            "input_completion",
+            "released_controls",
+            "cdp",
+            "origin_guard",
+            "effect_correlation",
+            "route_basis",
+            "failure_stage",
+            "failure_code"
           ]
         }
       },
@@ -1574,6 +1976,9 @@
                 "observe_and_repropose",
                 "stop"
               ]
+            },
+            "proof": {
+              "$ref": "#/$defs/RecoveryProof"
             }
           },
           "required": [
@@ -1584,6 +1989,204 @@
             "reconciliation",
             "continuation_available",
             "next_action"
+          ]
+        },
+        "RecoveryProof": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Version 1 observations retained before browser cleanup. Unknown values carry no proof. Proposal correlation is a SHA-256 identifier and never grants permission. CDP and guard states describe the recorded observation time.",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "snapshot": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "target_fingerprint": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "click",
+                "submit",
+                "fill",
+                "select",
+                "enter",
+                "wait",
+                "scroll"
+              ]
+            },
+            "proposal_binding": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_applicable",
+                "sha256"
+              ]
+            },
+            "proposal_correlation": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "input_phase": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "before_input",
+                "before_focus",
+                "before_scroll",
+                "before_native_activation",
+                "before_key_down",
+                "before_key_up",
+                "before_insert_text",
+                "before_select",
+                "before_mouse_move",
+                "before_mouse_press",
+                "before_mouse_release",
+                "completed"
+              ]
+            },
+            "input_completion": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_dispatched",
+                "acknowledged"
+              ]
+            },
+            "released_controls": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_used",
+                "acknowledged"
+              ]
+            },
+            "cdp": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "failed",
+                "responsive_at_reconciliation"
+              ]
+            },
+            "origin_guard": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "configured",
+                "failed",
+                "verified_at_reconciliation"
+              ]
+            },
+            "effect_correlation": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "exact_native_route"
+              ]
+            },
+            "route_basis": {
+              "type": "string",
+              "enum": [
+                "none",
+                "pending_document_commit",
+                "aborted_document_replacement"
+              ]
+            },
+            "failure_stage": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "action_approval",
+                    "action_dispatch",
+                    "action_settlement",
+                    "action_reconciliation",
+                    "action_observation",
+                    "final_checks",
+                    "other",
+                    "task_lifecycle"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "failure_code": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "cdp_command_timeout",
+                    "cdp_protocol_error",
+                    "cdp_transport_failed",
+                    "network_settlement_timeout",
+                    "network_guard_failed",
+                    "mouse_release_ack_timeout",
+                    "cancelled",
+                    "budget_limit",
+                    "origin_changed",
+                    "document_changed",
+                    "target_unavailable",
+                    "target_changed_after_hover",
+                    "target_semantics_changed",
+                    "other",
+                    "admission_declined",
+                    "admission_expired",
+                    "route_reconciliation_failed",
+                    "dispatch_failed"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "snapshot",
+            "target_fingerprint",
+            "operation",
+            "proposal_binding",
+            "proposal_correlation",
+            "input_phase",
+            "input_completion",
+            "released_controls",
+            "cdp",
+            "origin_guard",
+            "effect_correlation",
+            "route_basis",
+            "failure_stage",
+            "failure_code"
           ]
         }
       },
@@ -2519,6 +3122,9 @@
                 "observe_and_repropose",
                 "stop"
               ]
+            },
+            "proof": {
+              "$ref": "#/$defs/RecoveryProof"
             }
           },
           "required": [
@@ -2529,6 +3135,204 @@
             "reconciliation",
             "continuation_available",
             "next_action"
+          ]
+        },
+        "RecoveryProof": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Version 1 observations retained before browser cleanup. Unknown values carry no proof. Proposal correlation is a SHA-256 identifier and never grants permission. CDP and guard states describe the recorded observation time.",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 1
+            },
+            "snapshot": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "target_fingerprint": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "click",
+                "submit",
+                "fill",
+                "select",
+                "enter",
+                "wait",
+                "scroll"
+              ]
+            },
+            "proposal_binding": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_applicable",
+                "sha256"
+              ]
+            },
+            "proposal_correlation": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "input_phase": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "before_input",
+                "before_focus",
+                "before_scroll",
+                "before_native_activation",
+                "before_key_down",
+                "before_key_up",
+                "before_insert_text",
+                "before_select",
+                "before_mouse_move",
+                "before_mouse_press",
+                "before_mouse_release",
+                "completed"
+              ]
+            },
+            "input_completion": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_dispatched",
+                "acknowledged"
+              ]
+            },
+            "released_controls": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not_used",
+                "acknowledged"
+              ]
+            },
+            "cdp": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "failed",
+                "responsive_at_reconciliation"
+              ]
+            },
+            "origin_guard": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "configured",
+                "failed",
+                "verified_at_reconciliation"
+              ]
+            },
+            "effect_correlation": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "exact_native_route"
+              ]
+            },
+            "route_basis": {
+              "type": "string",
+              "enum": [
+                "none",
+                "pending_document_commit",
+                "aborted_document_replacement"
+              ]
+            },
+            "failure_stage": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "action_approval",
+                    "action_dispatch",
+                    "action_settlement",
+                    "action_reconciliation",
+                    "action_observation",
+                    "final_checks",
+                    "other",
+                    "task_lifecycle"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "failure_code": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "cdp_command_timeout",
+                    "cdp_protocol_error",
+                    "cdp_transport_failed",
+                    "network_settlement_timeout",
+                    "network_guard_failed",
+                    "mouse_release_ack_timeout",
+                    "cancelled",
+                    "budget_limit",
+                    "origin_changed",
+                    "document_changed",
+                    "target_unavailable",
+                    "target_changed_after_hover",
+                    "target_semantics_changed",
+                    "other",
+                    "admission_declined",
+                    "admission_expired",
+                    "route_reconciliation_failed",
+                    "dispatch_failed"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "snapshot",
+            "target_fingerprint",
+            "operation",
+            "proposal_binding",
+            "proposal_correlation",
+            "input_phase",
+            "input_completion",
+            "released_controls",
+            "cdp",
+            "origin_guard",
+            "effect_correlation",
+            "route_basis",
+            "failure_stage",
+            "failure_code"
           ]
         }
       },

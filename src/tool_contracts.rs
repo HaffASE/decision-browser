@@ -82,7 +82,7 @@ pub(crate) fn task_digest(request: &Value) -> String {
     crate::sha256_hex(&serde_json::to_vec(&request).expect("validated task JSON"))
 }
 
-fn matches_schema(value: &Value, schema: &Value, root: &Value) -> bool {
+pub(crate) fn matches_schema(value: &Value, schema: &Value, root: &Value) -> bool {
     if let Some(reference) = schema["$ref"].as_str() {
         let Some(target) = reference
             .strip_prefix('#')
@@ -476,6 +476,47 @@ mod tests {
             assert!(matches_schema(&recovery, schema, root));
             assert!(matches_schema(&Value::Null, schema, root));
             assert!(matches_schema(&json!("legacy recovery text"), schema, root));
+            let mut with_proof = recovery.clone();
+            let proof = crate::task_runner::ActionRecovery {
+                action_ordinal: Some(1),
+                dispatch: crate::task_runner::RecoveryDispatch::MayHaveBeenDispatched,
+                reconciliation: crate::task_runner::RecoveryReconciliation::Unresolved,
+                continuation_available: false,
+                next_action: crate::task_runner::RecoveryNextAction::InspectResult,
+                proof: Some(crate::task_runner::RecoveryProof::default()),
+            }
+            .to_value()["proof"]
+                .clone();
+            with_proof["proof"] = proof.clone();
+            assert!(matches_schema(&with_proof, schema, root));
+            for field in [
+                "input_phase",
+                "input_completion",
+                "released_controls",
+                "cdp",
+                "origin_guard",
+                "effect_correlation",
+                "route_basis",
+                "proposal_binding",
+                "failure_code",
+            ] {
+                let mut invalid = with_proof.clone();
+                invalid["proof"][field] = json!("page-derived private canary");
+                assert!(
+                    !matches_schema(&invalid, schema, root),
+                    "{} {field}",
+                    tool["name"]
+                );
+            }
+            for field in proof.as_object().unwrap().keys() {
+                let mut incomplete = with_proof.clone();
+                incomplete["proof"].as_object_mut().unwrap().remove(field);
+                assert!(
+                    !matches_schema(&incomplete, schema, root),
+                    "{} {field}",
+                    tool["name"]
+                );
+            }
             let mut invalid = recovery;
             invalid["target"] = json!("page-derived text");
             assert!(!matches_schema(&invalid, schema, root));

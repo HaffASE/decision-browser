@@ -552,6 +552,15 @@ fn lost_native_release_reply_never_replays_the_action() -> Result<()> {
             task_runner::RecoveryReconciliation::Unsupported
         );
         assert!(!recovery.continuation_available);
+        let proof = recovery.to_value()["proof"].clone();
+        assert_eq!(proof["operation"], "click");
+        assert_eq!(proof["input_phase"], "before_mouse_release");
+        assert_eq!(proof["input_completion"], "unknown");
+        assert_eq!(proof["released_controls"], "unknown");
+        assert_eq!(proof["cdp"], "unknown");
+        assert_ne!(proof["origin_guard"], "verified_at_reconciliation");
+        assert_eq!(proof["effect_correlation"], "unknown");
+        assert_eq!(proof["failure_code"], "mouse_release_ack_timeout");
         assert!(
             result
                 .evidence

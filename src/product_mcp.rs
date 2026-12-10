@@ -21,7 +21,38 @@ const MAX_RETAINED_RUNS: usize = 32;
 const MAX_RETAINED_BYTES: usize = 100 * 1024 * 1024;
 const MAX_IDEMPOTENCY_KEYS: usize = 4096;
 const RANGE: usize = 65536;
+const MAX_EVIDENCE_ITEMS: usize = 32;
+const EVIDENCE_RECORDS_PREFIX: &str = "evidence_records:v1=";
+const PREPARATION_COMPLETION: &str = "preparation_sequence:find_open_verified_v1";
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+fn result_evidence(evidence: Vec<String>) -> Vec<String> {
+    if evidence.len() <= MAX_EVIDENCE_ITEMS {
+        return evidence;
+    }
+    // The bundle retains every original record in order. The remaining slots
+    // expose recent diagnostics to clients that only inspect individual lines.
+    let records = serde_json::to_string(&evidence).expect("string evidence is JSON serializable");
+    // Existing qualification requires exactly one completion marker. Retain a
+    // second marker too when present so compaction cannot hide a duplicate.
+    let mut completion = evidence
+        .iter()
+        .filter(|record| *record == PREPARATION_COMPLETION)
+        .take(2)
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut summary = evidence
+        .iter()
+        .filter(|record| !record.starts_with("action_trace:") && *record != PREPARATION_COMPLETION)
+        .rev()
+        .take(MAX_EVIDENCE_ITEMS - 1 - completion.len())
+        .cloned()
+        .collect::<Vec<_>>();
+    summary.reverse();
+    completion.extend(summary);
+    completion.insert(0, format!("{EVIDENCE_RECORDS_PREFIX}{records}"));
+    completion
+}
 
 fn new_id(prefix: &str) -> String {
     let now = SystemTime::now()
@@ -832,12 +863,10 @@ impl Server {
             }
             recovery
         });
-        if let Some(evidence) = run.denied_proposal_evidence.take()
-            && outcome.evidence.len() < 32
-        {
+        if let Some(evidence) = run.denied_proposal_evidence.take() {
             outcome.evidence.push(evidence);
         }
-        run.result["evidence"] = json!(outcome.evidence);
+        run.result["evidence"] = json!(result_evidence(outcome.evidence));
         if let Some(reason) = run.admission_denial
             && run.result["terminal"] != "outcome_unknown"
         {
@@ -1096,6 +1125,98 @@ mod tests {
             admitted_origin: None,
             admitted_operations: Vec::new(),
         });
+    }
+
+    #[test]
+    fn evidence_within_schema_limit_preserves_the_original_lines() {
+        for count in [0, 1, 31, 32] {
+            let evidence = (0..count)
+                .map(|index| format!("record:{index}"))
+                .collect::<Vec<_>>();
+            assert_eq!(result_evidence(evidence.clone()), evidence);
+        }
+    }
+
+    #[test]
+    fn evidence_overflow_preserves_completion_marker_cardinality() {
+        for marker_count in [0, 1, 2, 3] {
+            let mut evidence = vec![PREPARATION_COMPLETION.to_owned(); marker_count];
+            evidence.extend((0..1000).map(|index| format!("decision:ordinal={index}")));
+            let wire = result_evidence(evidence.clone());
+            assert_eq!(wire.len(), MAX_EVIDENCE_ITEMS);
+            assert_eq!(
+                wire.iter()
+                    .filter(|record| *record == PREPARATION_COMPLETION)
+                    .count(),
+                marker_count.min(2)
+            );
+            let records = serde_json::from_str::<Vec<String>>(
+                wire[0].strip_prefix(EVIDENCE_RECORDS_PREFIX).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(records, evidence);
+        }
+    }
+
+    #[test]
+    fn final_evidence_overflow_retains_denial_and_original_artifact_accounting() {
+        let mut server = server();
+        retained(&mut server);
+        let mut evidence = (0..1000)
+            .map(|index| format!("action_trace:decision={index} stage=dispatch status=completed"))
+            .collect::<Vec<_>>();
+        let diagnostics = [
+            "checks_passed:1",
+            "browser:input_phase=completed",
+            "browser:input_may_have_been_dispatched",
+            "recovery:confirmed_exact_route",
+        ];
+        evidence.extend(diagnostics.iter().map(|record| (*record).to_owned()));
+        let denial = "task_scope_denied operation=click cause=origin_not_admitted";
+        server.run.as_mut().unwrap().denied_proposal_evidence = Some(denial.to_owned());
+        let artifact = br#"{"checks_passed":1}"#.to_vec();
+        server.finished(TaskOutcome {
+            terminal: "outcome_unknown".to_owned(),
+            functional: "failed".to_owned(),
+            visual_diagnostic: "not_requested".to_owned(),
+            reason: Some("action_outcome_unknown".to_owned()),
+            last_url: None,
+            usage: json!({"steps":1000,"calls":0,"stored_bytes":artifact.len()}),
+            timings: json!({}),
+            evidence: evidence.clone(),
+            recovery: None,
+            artifacts: vec![("application/json".to_owned(), artifact.clone())],
+        });
+        evidence.push(denial.to_owned());
+        let run = server.run.as_ref().unwrap();
+        let wire = run.result["evidence"].as_array().unwrap();
+        let records = serde_json::from_str::<Vec<String>>(
+            wire[0]
+                .as_str()
+                .unwrap()
+                .strip_prefix(EVIDENCE_RECORDS_PREFIX)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(records, evidence);
+        assert_eq!(wire.len(), diagnostics.len() + 2);
+        for record in diagnostics.into_iter().chain([denial]) {
+            assert!(wire.iter().any(|item| item == record), "{wire:?}");
+        }
+        assert_eq!(run.result["terminal"], "outcome_unknown");
+        assert_eq!(run.result["reason"], "action_outcome_unknown");
+        assert_eq!(run.result["usage"]["stored_bytes"], artifact.len());
+        assert_eq!(run.artifacts.len(), 1);
+        assert_eq!(run.artifacts.values().next().unwrap().bytes, artifact);
+        for tool in tool_contracts::tools() {
+            if let Some(schema) =
+                tool["outputSchema"]["$defs"]["TaskResult"]["properties"].get("evidence")
+            {
+                assert_eq!(schema["maxItems"], MAX_EVIDENCE_ITEMS);
+                assert!(wire.len() <= schema["maxItems"].as_u64().unwrap() as usize);
+                assert!(wire.iter().all(Value::is_string));
+            }
+        }
     }
 
     #[test]
@@ -2304,6 +2425,7 @@ mod tests {
                 reconciliation: RecoveryReconciliation::Unresolved,
                 continuation_available: true,
                 next_action: RecoveryNextAction::ContinueSameRun,
+                proof: Some(crate::task_runner::RecoveryProof::default()),
             }),
         });
         let recovery = &server.run.as_ref().unwrap().result["recovery"];
@@ -2311,6 +2433,25 @@ mod tests {
         assert_eq!(recovery["run_id"], "run-test");
         assert_eq!(recovery["continuation_available"], false);
         assert_eq!(recovery["next_action"], "inspect_result");
+        assert_eq!(recovery["proof"]["version"], 1);
+        assert_eq!(recovery["proof"]["input_completion"], "unknown");
+        assert_eq!(recovery["proof"]["origin_guard"], "unknown");
+        assert_eq!(recovery["proof"]["proposal_binding"], "unknown");
+        for tool in crate::tool_contracts::tools()
+            .into_iter()
+            .filter(|tool| tool["outputSchema"]["$defs"]["TaskResult"].is_object())
+        {
+            let schema = &tool["outputSchema"];
+            assert!(
+                crate::tool_contracts::matches_schema(
+                    recovery,
+                    &schema["$defs"]["TaskResult"]["properties"]["recovery"],
+                    schema,
+                ),
+                "{}",
+                tool["name"]
+            );
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::browser::{
-    BrowserResult, ExistingTabPresentation, MatrixPage, NetworkGuardCommandError,
+    BrowserResult, ExistingTabPresentation, MatrixPage, NetworkGuardCommandError, RecoveryEvidence,
     browser_diagnostics, run_existing_task_scenario_with_presentation, run_extraction_scenario,
     run_task_scenario,
 };
@@ -7,6 +7,7 @@ use crate::native_policy::{Classification, classify, validate_url};
 use crate::provider::Provider;
 use crate::tool_contracts::EXTRACT_DEFAULT_MAX_BYTES;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -88,6 +89,136 @@ pub enum RecoveryNextAction {
     Stop,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RecoveryProof {
+    snapshot: Option<u64>,
+    target_fingerprint: Option<[u8; 32]>,
+    operation: Option<&'static str>,
+    proposal_correlation: Option<[u8; 64]>,
+    proposal_binding: Option<&'static str>,
+    driver: RecoveryEvidence,
+    failure_stage: Option<&'static str>,
+    failure_code: Option<&'static str>,
+}
+
+impl RecoveryProof {
+    fn for_action(snapshot: u64, action: &Action) -> Self {
+        Self {
+            snapshot: Some(snapshot),
+            target_fingerprint: Some(Sha256::digest(action.target.as_bytes()).into()),
+            operation: match action.operation.as_str() {
+                "click" => Some("click"),
+                "submit" => Some("submit"),
+                "fill" => Some("fill"),
+                "select" => Some("select"),
+                "enter" => Some("enter"),
+                "wait" => Some("wait"),
+                "scroll" => Some("scroll"),
+                _ => None,
+            },
+            ..Self::default()
+        }
+    }
+
+    fn admitted(&mut self, control: &dyn RunControl, ordinary: bool) {
+        self.proposal_correlation = control.proposal_correlation().and_then(|value| {
+            (value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+            .then(|| {
+                value
+                    .as_bytes()
+                    .try_into()
+                    .expect("validated digest length")
+            })
+        });
+        self.proposal_binding = Some(if self.proposal_correlation.is_some() {
+            "sha256"
+        } else if ordinary {
+            "not_applicable"
+        } else {
+            "unknown"
+        });
+    }
+
+    fn note_error(&mut self, error: &(dyn std::error::Error + 'static)) {
+        if let Some(code) = match error.to_string().as_str() {
+            "admission_declined" => Some("admission_declined"),
+            "admission_expired" => Some("admission_expired"),
+            "cancelled" => Some("cancelled"),
+            "budget_limit" => Some("budget_limit"),
+            _ => None,
+        } {
+            self.failure_stage = Some("task_lifecycle");
+            self.failure_code = Some(code);
+        }
+        if let Some(diagnostic) = browser_diagnostics(error).last() {
+            self.failure_stage = Some(match diagnostic.stage {
+                "action_approval" => "action_approval",
+                "action_dispatch" => "action_dispatch",
+                "action_settlement" => "action_settlement",
+                "action_reconciliation" => "action_reconciliation",
+                "action_observation" => "action_observation",
+                "final_checks" => "final_checks",
+                _ => "other",
+            });
+            self.failure_code = Some(match diagnostic.code {
+                "cdp_command_timeout" => "cdp_command_timeout",
+                "cdp_protocol_error" => "cdp_protocol_error",
+                "cdp_transport_failed" => {
+                    self.driver.cdp = "failed";
+                    "cdp_transport_failed"
+                }
+                "network_settlement_timeout" => "network_settlement_timeout",
+                "network_guard_failed" => "network_guard_failed",
+                "mouse_release_ack_timeout" => "mouse_release_ack_timeout",
+                "cancelled" => "cancelled",
+                "budget_limit" => "budget_limit",
+                "origin_changed" => "origin_changed",
+                "document_changed" => "document_changed",
+                "target_unavailable" => "target_unavailable",
+                "target_changed_after_hover" => "target_changed_after_hover",
+                "target_semantics_changed" => "target_semantics_changed",
+                "route_reconciliation_failed" => "route_reconciliation_failed",
+                "dispatch_failed" => "dispatch_failed",
+                _ => "other",
+            });
+        }
+        let mut source = Some(error);
+        while let Some(error) = source {
+            if error.is::<NetworkGuardCommandError>() {
+                self.driver.origin_guard = "failed";
+            }
+            source = error.source();
+        }
+    }
+
+    fn to_value(self) -> Value {
+        json!({
+            "version":1,
+            "snapshot":self.snapshot,
+            "target_fingerprint":self.target_fingerprint.map(|hash| {
+                hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+            }),
+            "operation":self.operation.unwrap_or("unknown"),
+            "proposal_binding":self.proposal_binding.unwrap_or("unknown"),
+            "proposal_correlation":self.proposal_correlation.map(|hash| {
+                String::from_utf8(hash.to_vec()).expect("validated ASCII digest")
+            }),
+            "input_phase":self.driver.input_phase,
+            "input_completion":self.driver.input_completion,
+            "released_controls":self.driver.released_controls,
+            "cdp":self.driver.cdp,
+            "origin_guard":self.driver.origin_guard,
+            "effect_correlation":self.driver.effect_correlation,
+            "route_basis":self.driver.route_basis,
+            "failure_stage":self.failure_stage,
+            "failure_code":self.failure_code,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActionRecovery {
     pub action_ordinal: Option<u64>,
@@ -95,11 +226,12 @@ pub struct ActionRecovery {
     pub reconciliation: RecoveryReconciliation,
     pub continuation_available: bool,
     pub next_action: RecoveryNextAction,
+    pub proof: Option<RecoveryProof>,
 }
 
 impl ActionRecovery {
     pub fn to_value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "version":1,
             "action_ordinal":self.action_ordinal,
             "dispatch":match self.dispatch {
@@ -120,7 +252,11 @@ impl ActionRecovery {
                 RecoveryNextAction::ObserveAndRepropose => "observe_and_repropose",
                 RecoveryNextAction::Stop => "stop",
             },
-        })
+        });
+        if let Some(proof) = self.proof {
+            value["proof"] = proof.to_value();
+        }
+        value
     }
 }
 
@@ -1146,6 +1282,7 @@ pub(crate) fn execute_with_existing_tab(
     let mut unobserved_input = false;
     let active_action_ordinal = Cell::new(None);
     let last_dispatch = Cell::new(RecoveryDispatch::NotDispatched);
+    let active_recovery_proof = Cell::new(None);
     let mut progress = BudgetProgress::default();
     let exhausted = Cell::new("unknown");
     let note_provider_failure = |error: &crate::provider::ProviderError| {
@@ -1671,6 +1808,10 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     active_action_ordinal.set(Some(action_ordinal));
                     last_dispatch.set(RecoveryDispatch::NotDispatched);
+                    let mut proof = RecoveryProof::for_action(snapshot_sequence, &selected);
+                    proof.driver.input_phase = "before_input";
+                    proof.driver.input_completion = "not_dispatched";
+                    active_recovery_proof.set(Some(proof));
                     let mut scope = proposal(&snapshot, &selected)?;
                     scope["action_ordinal"] = json!(action_ordinal);
                     private_text(&scope, &blocked)?;
@@ -1699,6 +1840,8 @@ pub(crate) fn execute_with_existing_tab(
                         }
                         alive(budget.deadline)?;
                         let admission = control.approve_step(scope.clone());
+                        proof.admitted(control, scope["classification"] == "ordinary");
+                        active_recovery_proof.set(Some(proof));
                         if let Some(trace) = &mut action_trace {
                             trace.admitted(control);
                             trace.record(
@@ -1744,6 +1887,8 @@ pub(crate) fn execute_with_existing_tab(
                     let action_expires = match prepared {
                         Ok(expires) => expires,
                         Err(error) => {
+                            proof.note_error(error.as_ref());
+                            active_recovery_proof.set(Some(proof));
                             if let Some(trace) = &action_trace {
                                 trace.record(
                                     &mut outcome.evidence,
@@ -1757,6 +1902,7 @@ pub(crate) fn execute_with_existing_tab(
                                 reconciliation: RecoveryReconciliation::NotAttempted,
                                 continuation_available: false,
                                 next_action: RecoveryNextAction::Stop,
+                                proof: Some(proof),
                             });
                             if mode == "isolated"
                                 && reobserve_available
@@ -1825,6 +1971,9 @@ pub(crate) fn execute_with_existing_tab(
                         action_precondition.as_ref(),
                         &action_guard,
                     ) {
+                        proof.driver = page.recovery_evidence();
+                        proof.note_error(error.as_ref());
+                        active_recovery_proof.set(Some(proof));
                         if matches!(selected.operation.as_str(), "scroll" | "wait") {
                             return Err(error);
                         }
@@ -1881,6 +2030,7 @@ pub(crate) fn execute_with_existing_tab(
                             reconciliation: RecoveryReconciliation::Unsupported,
                             continuation_available: false,
                             next_action: RecoveryNextAction::InspectResult,
+                            proof: Some(proof),
                         });
                         if !page.input_started() {
                             if mode == "isolated"
@@ -1911,6 +2061,14 @@ pub(crate) fn execute_with_existing_tab(
                                 expected,
                                 &action_guard,
                             );
+                            proof.driver = page.recovery_evidence();
+                            if let Err(error) = &reconciled {
+                                proof.note_error(error.as_ref());
+                            } else if proof.driver.effect_correlation != "exact_native_route" {
+                                proof.note_error(error.as_ref());
+                            }
+                            active_recovery_proof.set(Some(proof));
+                            outcome.recovery.as_mut().expect("action recovery").proof = Some(proof);
                             match reconciled {
                                 Ok(true) => {
                                     outcome
@@ -1933,6 +2091,8 @@ pub(crate) fn execute_with_existing_tab(
                         return reject("action_outcome_unknown");
                     }
                     last_dispatch.set(RecoveryDispatch::Completed);
+                    proof.driver = page.recovery_evidence();
+                    active_recovery_proof.set(Some(proof));
                     if let Some(trace) = action_trace {
                         trace.record(&mut outcome.evidence, "dispatch", "completed");
                         pending_trace = Some(trace);
@@ -1980,6 +2140,10 @@ pub(crate) fn execute_with_existing_tab(
                         reconciliation: RecoveryReconciliation::NotAttempted,
                         continuation_available: false,
                         next_action: RecoveryNextAction::InspectResult,
+                        proof: active_recovery_proof.get().map(|mut proof| {
+                            proof.note_error(error.as_ref());
+                            proof
+                        }),
                     });
                 }
             }
@@ -2293,6 +2457,7 @@ mod tests {
             reconciliation: RecoveryReconciliation::Unsupported,
             continuation_available: false,
             next_action: RecoveryNextAction::InspectResult,
+            proof: None,
         };
         assert_eq!(
             recovery.to_value(),
@@ -2302,6 +2467,56 @@ mod tests {
                 "next_action":"inspect_result"
             })
         );
+    }
+
+    #[test]
+    fn recovery_proof_binds_each_action_and_keeps_missing_observations_unknown() {
+        struct Correlation(Option<String>);
+        impl RunControl for Correlation {
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn approve(&self, _: Value) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn proposal_correlation(&self) -> Option<String> {
+                self.0.clone()
+            }
+        }
+        let action = Action {
+            operation: "click".to_owned(),
+            target: "private-target-canary".to_owned(),
+            value: Some("private-value-canary".to_owned()),
+            description: "private-description-canary".to_owned(),
+            preparation_label: None,
+        };
+        let mut proof = RecoveryProof::for_action(3, &action);
+        assert_eq!(proof.to_value()["proposal_binding"], "unknown");
+        proof.admitted(&Correlation(Some("a".repeat(64))), false);
+        let approved = proof.to_value();
+        assert_eq!(approved["snapshot"], 3);
+        assert_eq!(approved["proposal_binding"], "sha256");
+        assert_eq!(approved["proposal_correlation"], "a".repeat(64));
+        assert_eq!(approved["target_fingerprint"].as_str().unwrap().len(), 64);
+        assert_eq!(approved["input_completion"], "unknown");
+        assert_eq!(approved["released_controls"], "unknown");
+        assert_eq!(approved["cdp"], "unknown");
+        assert_eq!(approved["origin_guard"], "unknown");
+        assert_eq!(approved["effect_correlation"], "unknown");
+        for canary in [
+            "private-target-canary",
+            "private-value-canary",
+            "private-description-canary",
+        ] {
+            assert!(!approved.to_string().contains(canary));
+        }
+        let mut next = RecoveryProof::for_action(4, &action);
+        next.admitted(&Correlation(None), false);
+        assert_eq!(next.to_value()["proposal_binding"], "unknown");
+        assert!(next.to_value()["proposal_correlation"].is_null());
+        next.admitted(&Correlation(Some("private-digest-canary".to_owned())), true);
+        assert_eq!(next.to_value()["proposal_binding"], "not_applicable");
+        assert!(next.to_value()["proposal_correlation"].is_null());
     }
     #[test]
     fn omitted_request_defaults_are_applied_before_admission() {
@@ -4017,6 +4232,17 @@ mod tests {
                     assert_eq!(recovery.reconciliation, RecoveryReconciliation::Confirmed);
                     assert!(!recovery.continuation_available);
                     assert_eq!(recovery.next_action, RecoveryNextAction::InspectResult);
+                    let proof = recovery.to_value()["proof"].clone();
+                    assert_eq!(proof["operation"], "click");
+                    assert_eq!(proof["proposal_binding"], "not_applicable");
+                    assert_eq!(proof["input_phase"], "completed");
+                    assert_eq!(proof["input_completion"], "acknowledged");
+                    assert_eq!(proof["released_controls"], "acknowledged");
+                    assert_eq!(proof["cdp"], "responsive_at_reconciliation");
+                    assert_eq!(proof["origin_guard"], "verified_at_reconciliation");
+                    assert_eq!(proof["effect_correlation"], "exact_native_route");
+                    assert_eq!(proof["route_basis"], "pending_document_commit");
+                    assert_eq!(proof["failure_code"], "network_settlement_timeout");
                     assert!(
                         result
                             .evidence
@@ -4041,6 +4267,12 @@ mod tests {
                     }),
                     "{diagnostic}"
                 );
+                let proof =
+                    result.recovery.expect("unknown route proof").to_value()["proof"].clone();
+                assert_eq!(proof["input_phase"], "completed");
+                assert_eq!(proof["effect_correlation"], "unknown");
+                assert_eq!(proof["cdp"], "unknown");
+                assert_eq!(proof["origin_guard"], "configured");
             }
         }
         drop(stop);

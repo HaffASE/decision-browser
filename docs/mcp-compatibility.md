@@ -90,6 +90,20 @@ continuation becomes `inspect_result`. Inspect the saved result and reconcile
 possible effects before another task. Legacy recovery text and null remain
 valid outputs.
 
+Structured recovery can additionally include `proof` version 1. It binds the
+action to its source snapshot and hashed target, and retains the hashed proposal
+correlation when a form produced one. `proposal_binding` distinguishes that
+correlation, an ordinary action without a form correlation, and unavailable
+information. Input phase, input acknowledgements and released-control status are
+captured before browser cleanup. CDP and origin-guard verification are labelled
+with their observation time. A configured origin filter is reported as
+`configured`. Successful narrow route reconciliation records
+`responsive_at_reconciliation`, `verified_at_reconciliation` and
+`exact_native_route`, together with its pending-document or aborted-document
+replacement basis. Other missing observations remain `unknown`. Fixed failure
+stage and code fields retain the reason for reconciliation. The existing final
+worker continuation rules also apply to responses containing proof.
+
 Development results can include output-only `verification` evidence.
 `page_checks` is `not_run` before execution, `verified` when functional checks
 passed and their result artifact survived publication limits, privacy and

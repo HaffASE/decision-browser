@@ -305,6 +305,42 @@ fn assert_verified(client: &mut Client, run: &Run) {
     assert!(!run.result["artifact_ids"].as_array().unwrap().is_empty());
     let bytes = super::artifact_bytes(client, &run.result, "structured", 128);
     assert!(!bytes.is_empty());
+    assert_evidence_schema(&run.result);
+}
+
+fn assert_evidence_schema(result: &Value) {
+    let evidence = result["evidence"].as_array().unwrap();
+    let schemas = decision_browser_rust_cdp::tool_contracts::tools();
+    for name in ["start_task", "get_task", "cancel_task", "present_admission"] {
+        let tool = schemas.iter().find(|tool| tool["name"] == name).unwrap();
+        let schema = &tool["outputSchema"]["$defs"]["TaskResult"]["properties"]["evidence"];
+        assert_eq!(schema["type"], "array");
+        assert_eq!(schema["items"]["type"], "string");
+        assert_eq!(schema["maxItems"], 32);
+        assert!(
+            evidence.len() <= schema["maxItems"].as_u64().unwrap() as usize,
+            "{name}: {result}"
+        );
+        assert!(evidence.iter().all(Value::is_string), "{name}: {result}");
+    }
+}
+
+fn evidence_records(result: &Value) -> Vec<String> {
+    let evidence = result["evidence"].as_array().unwrap();
+    let bundles = evidence
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|record| record.strip_prefix("evidence_records:v1="))
+        .collect::<Vec<_>>();
+    assert!(bundles.len() <= 1, "duplicate evidence bundles: {result}");
+    if let Some(bundle) = bundles.first() {
+        serde_json::from_str(bundle).unwrap()
+    } else {
+        evidence
+            .iter()
+            .map(|line| line.as_str().unwrap().to_owned())
+            .collect()
+    }
 }
 
 fn trace_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -314,28 +350,24 @@ fn trace_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
-fn decisions_for_rule<'a>(result: &'a Value, rule: &str) -> Vec<&'a str> {
-    result["evidence"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
+fn decisions_for_rule(result: &Value, rule: &str) -> Vec<String> {
+    evidence_records(result)
+        .into_iter()
         .filter(|line| line.starts_with("decision:") && trace_field(line, "rule") == Some(rule))
         .collect()
 }
 
 fn assert_rule_count(result: &Value, rule: &str, count: usize) {
+    let records = evidence_records(result);
     let decisions = decisions_for_rule(result, rule);
     assert_eq!(decisions.len(), count, "{result}");
     for decision in decisions {
-        let ordinal = trace_field(decision, "ordinal").unwrap();
-        let snapshot = trace_field(decision, "snapshot").unwrap();
+        let ordinal = trace_field(&decision, "ordinal").unwrap();
+        let snapshot = trace_field(&decision, "snapshot").unwrap();
         let source_snapshot = snapshot.parse::<u64>().unwrap();
-        let lifecycle = result["evidence"]
-            .as_array()
-            .unwrap()
+        let lifecycle = records
             .iter()
-            .filter_map(Value::as_str)
+            .map(String::as_str)
             .filter(|line| {
                 line.starts_with("action_trace:") && trace_field(line, "decision") == Some(ordinal)
             })
@@ -354,11 +386,18 @@ fn assert_rule_count(result: &Value, rule: &str, count: usize) {
         let correlation = trace_field(proposal, "proposal").unwrap();
         assert_eq!(trace_field(proposal, "ordinal"), Some(ordinal));
         assert_eq!(trace_field(proposal, "snapshot"), Some(snapshot));
-        for line in [
-            stage("revalidation", "live_guard_required"),
-            stage("dispatch", "started"),
-            stage("dispatch", "completed"),
-        ] {
+        let revalidation = if rule == "explicit_search" {
+            vec![
+                stage("revalidation", "started"),
+                stage("revalidation", "passed"),
+            ]
+        } else {
+            vec![stage("revalidation", "live_guard_required")]
+        };
+        for line in revalidation
+            .into_iter()
+            .chain([stage("dispatch", "started"), stage("dispatch", "completed")])
+        {
             assert_eq!(trace_field(line, "proposal"), Some(correlation), "{line}");
             assert_eq!(trace_field(line, "ordinal"), Some(ordinal), "{line}");
             assert_eq!(trace_field(line, "snapshot"), Some(snapshot), "{line}");
@@ -602,6 +641,29 @@ fn hotel_search_once(policy: &'static str) {
     record_hotel_evidence(policy, &run, &adapter, &oracle);
     assert_verified(&mut client, &run);
     assert!(
+        run.result["evidence"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("evidence_records:v1=")
+    );
+    let records = evidence_records(&run.result);
+    assert_eq!(records.len(), 33, "{records:?}");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|line| line.starts_with("action_trace:"))
+            .count(),
+        26
+    );
+    for (rule, count) in [
+        ("supplied_fill", 1),
+        ("exact_choice", 2),
+        ("explicit_search", 1),
+        ("explicit_open", 1),
+    ] {
+        assert_rule_count(&run.result, rule, count);
+    }
+    assert!(
         run.result["evidence"]
             .as_array()
             .unwrap()
@@ -755,16 +817,14 @@ fn t15_i04_hotel_changed_filter_during_search_approval_is_not_dispatched() {
     });
     let oracle = fixture.oracle().unwrap();
     record_hotel_evidence("stale_controls", &run, &adapter, &oracle);
+    assert_evidence_schema(&run.result);
     assert!(run.initial["pending_proposal"].is_null());
     assert_eq!(run.initial["result"]["run_id"], run.result["run_id"]);
     assert!(!run.scopes.is_empty());
     assert_eq!(run.scopes[0]["action_ordinal"], 4);
-    let evidence = run.result["evidence"].as_array().unwrap();
+    let evidence = evidence_records(&run.result);
     assert!(
         evidence.iter().any(|line| {
-            let Some(line) = line.as_str() else {
-                return false;
-            };
             line.starts_with("action_trace:")
                 && trace_field(line, "stage") == Some("revalidation")
                 && trace_field(line, "status") == Some("stale")
@@ -897,11 +957,10 @@ fn t15_rail_prepares_both_stations_before_model_choice() {
     assert_eq!(oracle["observed"], oracle["expected"], "{oracle}");
     assert_eq!(oracle["observed"].as_array().unwrap().len(), 5);
     assert_rule_count(&run.result, "supplied_fill", 2);
-    let decisions = run.result["evidence"]
-        .as_array()
-        .unwrap()
+    let records = evidence_records(&run.result);
+    let decisions = records
         .iter()
-        .filter_map(Value::as_str)
+        .map(String::as_str)
         .filter(|line| line.starts_with("decision:"))
         .collect::<Vec<_>>();
     assert_eq!(trace_field(decisions[0], "rule"), Some("supplied_fill"));
@@ -1031,8 +1090,8 @@ fn t15_select_applies_newest_once() {
     assert_eq!(run.result["usage"]["steps"], 2);
     assert_rule_count(&run.result, "exact_choice", 1);
     let selected = decisions_for_rule(&run.result, "exact_choice");
-    assert_eq!(trace_field(selected[0], "operation"), Some("select"));
-    assert_eq!(trace_field(selected[0], "ordinal"), Some("1"));
+    assert_eq!(trace_field(&selected[0], "operation"), Some("select"));
+    assert_eq!(trace_field(&selected[0], "ordinal"), Some("1"));
     let choices = adapter.decisions.lock().unwrap();
     assert_eq!(run.result["usage"]["calls"], choices.len());
     assert!(
@@ -1333,7 +1392,7 @@ if(JSON.stringify(observed)==JSON.stringify(['A','B','A']))document.querySelecto
     assert!(adapter.decisions.lock().unwrap().is_empty());
     let phases = decisions_for_rule(&run.result, "exact_choice")
         .into_iter()
-        .map(|line| trace_field(line, "phase").unwrap())
+        .map(|line| trace_field(&line, "phase").unwrap().to_owned())
         .collect::<Vec<_>>();
     assert_eq!(phases, ["0", "1", "2"]);
     assert_eq!(
@@ -1479,11 +1538,8 @@ document.querySelector('#status').textContent='Complete';};
         ]
     );
     assert_eq!(run.result["usage"]["steps"], 3);
-    for line in run.result["evidence"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
+    for line in evidence_records(&run.result)
+        .into_iter()
         .filter(|line| line.starts_with("decision:") || line.starts_with("action_trace:"))
     {
         assert!(!line.contains(CANARY), "{line}");

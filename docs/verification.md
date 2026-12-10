@@ -357,6 +357,15 @@ Browser failures can add `browser:stage=<stage> code=<code>` entries to the
 terminal result's `evidence` array. Use these entries with the task's `reason`
 and the browser input evidence to distinguish where the run stopped. The
 entries contain only fixed stage and code values.
+The terminal `evidence` array contains at most 32 strings. Results with up to
+32 records preserve their original lines. Longer results include one
+`evidence_records:v1=` entry whose suffix is a JSON array of every original
+string in its original order. Decode that array as the canonical record list.
+The other entries summarize recent non-trace diagnostics and preserve the
+preparation completion marker's zero, one or multiple status. These inline
+entries duplicate records from the bundle, so consumers use the decoded array
+alone when counting actions or checking their sequence. Bundling keeps the
+existing artifact IDs, stored-byte accounting and evidence privacy rules.
 For an approved same-origin link in a nonvisual isolated task with exact
 route-only checks, settlement can wait one more bounded interval for the sole
 pending read-only document request to that address. Both intervals share the

@@ -28,6 +28,31 @@ enum RouteSettlementFailure {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RecoveryEvidence {
+    pub(crate) input_phase: &'static str,
+    pub(crate) input_completion: &'static str,
+    pub(crate) released_controls: &'static str,
+    pub(crate) cdp: &'static str,
+    pub(crate) origin_guard: &'static str,
+    pub(crate) effect_correlation: &'static str,
+    pub(crate) route_basis: &'static str,
+}
+
+impl Default for RecoveryEvidence {
+    fn default() -> Self {
+        Self {
+            input_phase: "unknown",
+            input_completion: "unknown",
+            released_controls: "unknown",
+            cdp: "unknown",
+            origin_guard: "unknown",
+            effect_correlation: "unknown",
+            route_basis: "none",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserDiagnostic {
     pub(crate) stage: &'static str,
     pub(crate) code: &'static str,
@@ -232,6 +257,9 @@ pub struct MatrixPage {
     extraction_capture: Option<ExtractionCapture>,
     action_approval: Option<ActionApproval>,
     completed_route: bool,
+    reconciled_route: Option<&'static str>,
+    input_controls_used: bool,
+    input_release_acknowledged: bool,
 }
 
 pub fn run_scenario<T>(
@@ -648,6 +676,9 @@ fn run_existing_endpoint_with_access<T>(
             extraction_capture: None,
             action_approval: None,
             completed_route: false,
+            reconciled_route: None,
+            input_controls_used: false,
+            input_release_acknowledged: false,
         };
         let result = page
             .navigate_initial(url, access, guard, false)
@@ -784,6 +815,9 @@ fn run_page_with_access<T>(
             extraction_capture: None,
             action_approval: None,
             completed_route: false,
+            reconciled_route: None,
+            input_controls_used: false,
+            input_release_acknowledged: false,
         };
         let result = page
             .navigate_initial(url, access, guard, true)
@@ -1044,6 +1078,44 @@ impl MatrixPage {
         self.input_phase
     }
 
+    pub(crate) fn recovery_evidence(&self) -> RecoveryEvidence {
+        let mut evidence = RecoveryEvidence {
+            input_phase: self.input_phase,
+            input_completion: if self.input_phase == "completed" {
+                "acknowledged"
+            } else if !self.input_started {
+                "not_dispatched"
+            } else {
+                "unknown"
+            },
+            released_controls: if self.input_phase == "completed" && !self.input_controls_used {
+                "not_used"
+            } else if self.input_release_acknowledged {
+                "acknowledged"
+            } else {
+                "unknown"
+            },
+            origin_guard: if self
+                .cdp
+                .origin_filter
+                .as_ref()
+                .is_some_and(|(session, origin)| session == &self.session && origin == &self.origin)
+            {
+                "configured"
+            } else {
+                "unknown"
+            },
+            ..RecoveryEvidence::default()
+        };
+        if let Some(basis) = self.reconciled_route {
+            evidence.cdp = "responsive_at_reconciliation";
+            evidence.origin_guard = "verified_at_reconciliation";
+            evidence.effect_correlation = "exact_native_route";
+            evidence.route_basis = basis;
+        }
+        evidence
+    }
+
     fn route_settlement_failure(
         &self,
         error: &(dyn Error + 'static),
@@ -1181,12 +1253,20 @@ impl MatrixPage {
                         !route.document_aborted()
                     }
             });
-            Ok(exact_commit
+            let confirmed = exact_commit
                 && observed["url"] == expected
                 && matches!(observed["ready"].as_str(), Some("interactive" | "complete"))
                 && self.cdp.pending_network.is_empty()
                 && self.cdp.filter_commands.is_empty()
-                && self.cdp.document_responses.is_empty())
+                && self.cdp.document_responses.is_empty();
+            if confirmed {
+                self.reconciled_route = Some(if needs_replacement {
+                    "aborted_document_replacement"
+                } else {
+                    "pending_document_commit"
+                });
+            }
+            Ok(confirmed)
         })();
         result.map_err(|error| {
             at_browser_stage(
@@ -2036,6 +2116,9 @@ impl MatrixPage {
         guard()?;
         self.input_started = true;
         self.input_phase = phase;
+        if matches!(phase, "before_mouse_press" | "before_key_down") {
+            self.input_release_acknowledged = false;
+        }
         Ok(())
     }
 
@@ -2205,6 +2288,11 @@ impl MatrixPage {
         self.input_started = false;
         self.input_phase = "before_input";
         self.completed_route = false;
+        self.reconciled_route = None;
+        self.input_release_acknowledged = false;
+        self.input_controls_used = matches!(operation, "fill" | "enter")
+            || matches!(operation, "click" | "submit")
+                && !self.background_focus_emulation_unavailable;
         if let Some(previous) = self.cdp.route_navigation.take() {
             self.cdp.call_with_guard(
                 "Runtime.removeBinding",
@@ -2425,6 +2513,7 @@ impl MatrixPage {
                                 json!({"type":"keyUp","key":"a","code":"KeyA"}),
                                 Some(&self.session),
                             )?;
+                            self.input_release_acknowledged = true;
                             if editable {
                                 self.check_editable_focus(
                                     &element,
@@ -2506,6 +2595,9 @@ impl MatrixPage {
                                     event,
                                     Some(&self.session),
                                 )?;
+                                if kind == "keyUp" {
+                                    self.input_release_acknowledged = true;
+                                }
                             }
                         }
                         _ if background_activation => {
@@ -2550,6 +2642,9 @@ impl MatrixPage {
                                     error
                                 }
                             })?;
+                                if kind == "mouseReleased" {
+                                    self.input_release_acknowledged = true;
+                                }
                             }
                         }
                     }
@@ -2934,6 +3029,9 @@ mod tests {
                 extraction_capture: None,
                 action_approval: None,
                 completed_route: false,
+                reconciled_route: None,
+                input_controls_used: false,
+                input_release_acknowledged: false,
             };
             let result = page.navigate_initial(URL, PageAccess::Interactive, &|| Ok(()), true);
             drop(page);
@@ -3194,9 +3292,14 @@ mod tests {
             extraction_capture: None,
             action_approval: None,
             completed_route: true,
+            reconciled_route: None,
+            input_controls_used: true,
+            input_release_acknowledged: false,
         };
         assert!(!page.can_reconcile_completed_route(error.as_ref()));
+        assert_eq!(page.recovery_evidence().released_controls, "unknown");
         page.input_phase = "completed";
+        page.input_release_acknowledged = true;
         assert!(page.can_reconcile_completed_route(error.as_ref()));
         let actual = page.reconcile_completed_route(error.as_ref(), EXPECTED, &|| {
             if case == AbortedRouteCase::Cancelled {
@@ -3205,6 +3308,20 @@ mod tests {
                 Ok(())
             }
         });
+        let proof = page.recovery_evidence();
+        if case == AbortedRouteCase::Replacement {
+            assert_eq!(proof.input_completion, "acknowledged");
+            assert_eq!(proof.released_controls, "acknowledged");
+            assert_eq!(proof.cdp, "responsive_at_reconciliation");
+            assert_eq!(proof.origin_guard, "verified_at_reconciliation");
+            assert_eq!(proof.effect_correlation, "exact_native_route");
+            assert_eq!(proof.route_basis, "aborted_document_replacement");
+        } else {
+            assert_eq!(proof.cdp, "unknown");
+            assert_eq!(proof.origin_guard, "configured");
+            assert_eq!(proof.effect_correlation, "unknown");
+            assert_eq!(proof.route_basis, "none");
+        }
         assert!(!page.reconcile_completed_route(error.as_ref(), EXPECTED, &|| Ok(()))?);
         drop(page);
         peer.join().expect("test browser peer panicked")?;
@@ -5224,6 +5341,13 @@ mod tests {
                 let witness = page.cdp.route_navigation.as_ref().unwrap();
                 assert!(witness.anchor_requested && !witness.invalidated);
                 assert!(page.reconcile_completed_route(error.as_ref(), &expected, &|| Ok(()))?);
+                let proof = page.recovery_evidence();
+                assert_eq!(proof.input_phase, "completed");
+                assert_eq!(proof.released_controls, "acknowledged");
+                assert_eq!(proof.cdp, "responsive_at_reconciliation");
+                assert_eq!(proof.origin_guard, "verified_at_reconciliation");
+                assert_eq!(proof.effect_correlation, "exact_native_route");
+                assert_eq!(proof.route_basis, "pending_document_commit");
                 assert!(!page.reconcile_completed_route(error.as_ref(), &expected, &|| Ok(()))?);
                 page.snapshot()?;
                 assert!(page.read_public_checks(&[
@@ -5271,6 +5395,10 @@ mod tests {
                         &requested,
                         &|| Ok(())
                     )?);
+                    let proof = page.recovery_evidence();
+                    assert_eq!(proof.effect_correlation, "unknown");
+                    assert_eq!(proof.cdp, "unknown");
+                    assert_eq!(proof.origin_guard, "configured");
                     Ok(())
                 },
             )?;
