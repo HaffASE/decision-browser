@@ -1,0 +1,5 @@
+{
+  "normalized_source_sha256": "9dbfe69596f35e8a65cb241cdbcf295c22b684964ce572f68b4280da28f78835",
+  "subset": "websockets==15.0.1 stanza only",
+  "subset_sha256": "a629e0ddcf2539639d544d75442454ec3e9f3c4f0d00d7a6707d76937498fcfa"
+}
