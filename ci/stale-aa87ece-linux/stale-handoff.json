@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "status": "NATIVE_FIXTURE_HANDOFF_VERIFIED",
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "source_tree": "7b18e392343d29fada3923189b6623b280e08cb1",
+  "human_T16": "PENDING",
+  "paid_calls": 0,
+  "files": {
+    "stale-target-probe.py": "b3eea1162185db21ef491ffaec5ac57544feddcd5e1c328feccaa2d3a18ab193",
+    "readonly-dom-observer.mjs": "b9f9c8aee7280a8fdead6d5e77b9be546659b888df5d11d88a101281ebb12b1c",
+    "app-server-installed-probe.py": "bec5ead5b8663406e1916931e8e1d40362870e3cde531c55afb7fce97f1a2aa5",
+    "calendar-form-probe.py": "143319923dfcc8cd823adbfcafdcda4530528837c2893c1edb4e370edcf3280b"
+  },
+  "native_reference": {
+    "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+    "receipt_sha256": "7028f3ab7b23240f1e7e3c9749db5a90dbe69dd6f22a967045aa08673009ff68",
+    "raw_receipt_sha256": "5997f05b011f24993f4b52dcb6bbf4234bb83e3eefb19e1aead33ec543752611",
+    "run_id": "run-18efeaf542c43800-1",
+    "passed": true
+  },
+  "validator": {
+    "path": "stale-target-probe.py",
+    "callable": "validate_receipt"
+  },
+  "prior_incomplete_attempt": {
+    "path": ".review/products-aborted-document/t12-output-repair/t16-macos-stale-fixture/first-attempt-verification.json",
+    "sha256": "30f3030571b75788c8827b478e3526d567af9dcaebab14f2c540bf4300aa4d8e",
+    "status": "INCOMPLETE_BEFORE_RENDER_ACK_AND_BEFORE_GRANT",
+    "automated_grants_sent": 0
+  },
+  "fixture_variant": "owned_calendar_timer_rerender_v2",
+  "linux_adapter_changes": [
+    "exactLinuxpackagepin",
+    "shortprivateTMPDIR",
+    "Linuxnativehostchecks"
+  ]
+}
