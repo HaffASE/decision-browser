@@ -1,0 +1,70 @@
+name: Decision Browser T15 and T18 Linux first attempts
+
+"on":
+  push:
+    branches: [codex/paid-aa87ece-20261210]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: decision-browser-aa87ece-linux-first-attempts
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    if: github.repository == 'HaffASE/decision-browser' && github.event.before == 'aa87ece2878ded0b08362456d49e79d7a4ffd799' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    environment: decision-browser-paid-t15-t18
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the exact transport commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select Node.js
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: '24'
+      - name: Select native Chrome and require Ubuntu amd64
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          test "$(dpkg --print-architecture)" = amd64
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_ID" = 22.04
+          chrome=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)
+          test -x "$chrome"
+          printf 'DECISION_BROWSER_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
+          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-aa87ece-linux" >> "$GITHUB_ENV"
+      - name: Validate source, archives, native executable and browser before key use
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s  %s\n' 'ebadc31d083f96f8bd6e7b1ec3872671612ea573cfa0b75f6b0b2512e880c305' 'ci/qualification-aa87ece/stage.json' | shasum -a 256 -c -
+          python3 -B ci/qualification-aa87ece/paid/prepare.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-aa87ece/stage.json --native-evidence ci/qualification-aa87ece/native-acceptance
+      - name: Run the 63 original T15 and 3 original T18 first attempts
+        env:
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -B ci/qualification-aa87ece/paid/run_campaign.py --platform linux --root "$QUAL_ROOT" --plan ci/qualification-aa87ece/stage.json --archive "$RUNNER_TEMP/qualification-aa87ece-linux.tar.gz"
+      - name: Retain the scanned first-attempt evidence archive
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: paid-linux-aa87ece-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qualification-aa87ece-linux.tar.gz
+          if-no-files-found: warn
+          retention-days: 30

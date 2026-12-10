@@ -1,0 +1,34 @@
+{
+  "binding_sha256": "09644861c13dfdc819ef8f0d751f1c34c827034047151b4f0a526e389401e035",
+  "command_sha256": "4ce5c150b666d3b20aca1cef6ffdb467e58dcda5fdd280b78e5c05c0d987ce6e",
+  "exact_destination_observed": true,
+  "external_effect": "unknown",
+  "first_outcome": {
+    "confirmed": true,
+    "logical_browser_steps": 1,
+    "model_calls": 1,
+    "run_id": "run-18efe7c39d20a519-1",
+    "terminal": "verified"
+  },
+  "initial_page_snapshot_observed": true,
+  "native_input_counts": {
+    "mouse_move": 1,
+    "mouse_press": 1,
+    "mouse_press_acked": 1,
+    "mouse_release": 1,
+    "mouse_release_acked": 1,
+    "other_input": 0
+  },
+  "observation_complete": true,
+  "observation_sha256": "d820e1884760e73735069a930b178813d6a502eda6728f6100566273ca974b3f",
+  "observer_sha256": "48463206a3225b0c3e0304c4aa01cca84569898cd12257d62abf298f24377a73",
+  "paid_run": false,
+  "platform": "linux",
+  "products_geometry_matched": true,
+  "raw_sha256": "571c45775bf6b000265594e71e40648d21262c744b91f8bcb94159697bbb394d",
+  "route": "local",
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "tag": "products-aa87ece-linux-keyless-original",
+  "unique_products_anchor_observed": true,
+  "witness_state": "complete"
+}
