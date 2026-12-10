@@ -1,7 +1,7 @@
 use super::{
     BrowserResult, COMMAND_TIMEOUT, Cdp, CdpProbeTimeout, CdpProtocolError, InitialNavigation,
-    NetworkSettlementTimeout, OwnedChrome, OwnedChromeCleanupFailure, combine_owned_cleanup,
-    failure, number_field, string_field,
+    NetworkGuardCommandError, NetworkSettlementTimeout, OwnedChrome, OwnedChromeCleanupFailure,
+    combine_owned_cleanup, failure, number_field, string_field,
 };
 use serde_json::{Value, json};
 use std::error::Error;
@@ -20,6 +20,12 @@ const OWNED_PAGE_ENABLE_TIMEOUT: Duration = Duration::from_secs(10);
 const SOCKET_NOT_CONNECTED: &str = "net::ERR_SOCKET_NOT_CONNECTED";
 const ROUTE_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(1);
 static APPROVAL_TARGET_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RouteSettlementFailure {
+    PendingDocument,
+    AbortedInterception,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserDiagnostic {
@@ -1038,91 +1044,157 @@ impl MatrixPage {
         self.input_phase
     }
 
+    fn route_settlement_failure(
+        &self,
+        error: &(dyn Error + 'static),
+    ) -> Option<RouteSettlementFailure> {
+        if !self.completed_route || self.input_phase != "completed" {
+            return None;
+        }
+        let settlement = browser_diagnostics(error)
+            .into_iter()
+            .find(|entry| entry.stage == "action_settlement")?;
+        let mut cause = Some(error);
+        while let Some(error) = cause {
+            if settlement.code == "network_settlement_timeout"
+                && error.is::<NetworkSettlementTimeout>()
+            {
+                return Some(RouteSettlementFailure::PendingDocument);
+            }
+            if settlement.code == "network_guard_failed"
+                && error
+                    .downcast_ref::<NetworkGuardCommandError>()
+                    .is_some_and(|error| {
+                        error.command == "Fetch.continueRequest"
+                            && error.code == "invalid_interception_id"
+                            && error.request.phase == "response_aborted"
+                    })
+                && self
+                    .cdp
+                    .route_navigation
+                    .as_ref()
+                    .is_some_and(|route| route.expired_aborted_document())
+            {
+                return Some(RouteSettlementFailure::AbortedInterception);
+            }
+            cause = error.source();
+        }
+        None
+    }
+
+    pub(crate) fn can_reconcile_completed_route(&self, error: &(dyn Error + 'static)) -> bool {
+        self.route_settlement_failure(error).is_some()
+    }
+
     pub(crate) fn reconcile_completed_route(
         &mut self,
         error: &(dyn Error + 'static),
         expected: &str,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<bool> {
-        (|| {
-        let completed = std::mem::take(&mut self.completed_route);
-        let diagnostics = browser_diagnostics(error);
-        let timed_out = diagnostics.iter().any(|diagnostic| {
-            diagnostic.stage == "action_settlement"
-                && diagnostic.code == "network_settlement_timeout"
-        });
-        let mut source = Some(error);
-        let mut network_timeout = false;
-        while let Some(error) = source {
-            network_timeout |= error.is::<NetworkSettlementTimeout>();
-            source = error.source();
-        }
-        if !completed || self.input_phase != "completed" || !timed_out || !network_timeout {
-            return Ok(false);
-        }
-        guard()?;
-        let guarded = self
-            .cdp
-            .origin_filter
-            .as_ref()
-            .is_some_and(|(session, origin)| session == &self.session && origin == &self.origin);
-        let eligible = self.cdp.route_navigation.as_ref().is_some_and(|route| {
-            !route.invalidated
-                && route.anchor_requested
-                    && route.native_default_click
-                && route.expected == expected
-                && route.expected != self.observed_url
-                && route.network_id.is_some()
-                && route
-                    .network_id
+        let result = (|| {
+            let settlement_failure = self.route_settlement_failure(error);
+            self.completed_route = false;
+            let Some(settlement_failure) = settlement_failure else {
+                return Ok(false);
+            };
+            let needs_replacement =
+                settlement_failure == RouteSettlementFailure::AbortedInterception;
+            guard()?;
+            let guarded = self
+                .cdp
+                .origin_filter
+                .as_ref()
+                .is_some_and(|(session, origin)| {
+                    session == &self.session && origin == &self.origin
+                });
+            let eligible = self.cdp.route_navigation.as_ref().is_some_and(|route| {
+                !route.invalidated
+                    && route.anchor_requested
+                    && route.expected == expected
+                    && route.expected != self.observed_url
+                    && route.network_id.is_some()
+                    && (needs_replacement
+                        || route.native_default_click
+                            && route
+                                .network_id
+                                .as_ref()
+                                .is_some_and(|id| self.cdp.pending_network.contains_key(id)))
+            });
+            if !guarded
+                || !eligible
+                || (!needs_replacement && !self.cdp.has_only_pending_route(expected))
+            {
+                return Ok(false);
+            }
+            let deadline = self
+                .cdp
+                .deadline
+                .min(Instant::now() + ROUTE_RECONCILIATION_TIMEOUT);
+            loop {
+                self.cdp.settle_network_until(deadline, guard)?;
+                let route = self
+                    .cdp
+                    .route_navigation
                     .as_ref()
-                    .is_some_and(|id| self.cdp.pending_network.contains_key(id))
-        });
-        if !guarded || !eligible || !self.cdp.has_only_pending_route(expected) {
-            return Ok(false);
-        }
-        let deadline = self
-            .cdp
-            .deadline
-            .min(Instant::now() + ROUTE_RECONCILIATION_TIMEOUT);
-        self.cdp.settle_network_until(deadline, guard)?;
-        let tree = self.cdp.call_until(
-            "Page.getFrameTree",
-            json!({}),
-            Some(&self.session),
-            deadline,
-            guard,
-        )?;
-        let frame = tree
-            .pointer("/frameTree/frame")
-            .ok_or_else(|| failure("main frame missing"))?;
-        let route = self
-            .cdp
-            .route_navigation
-            .as_ref()
-            .ok_or_else(|| failure("route witness missing"))?;
-        if route.invalidated
-            || route.committed_loader.is_none()
-            || frame["id"] != route.frame
-            || frame["loaderId"].as_str() != route.committed_loader.as_deref()
-            || Cdp::frame_document_url(frame).as_deref() != Some(expected)
-        {
-            return Ok(false);
-        }
-        let observed = self.cdp.call_until(
-            "Runtime.evaluate",
-            json!({"expression":"({url:location.href,ready:document.readyState})","returnByValue":true}),
-            Some(&self.session), deadline, guard,
-        )?;
-        let observed = Self::eval_result(observed)?;
-        guard()?;
-            Ok(observed["url"] == expected
+                    .ok_or_else(|| failure("route witness missing"))?;
+                if route.invalidated {
+                    return Ok(false);
+                }
+                if !needs_replacement || route.replacement_committed() {
+                    break;
+                }
+            }
+            let tree = self.cdp.call_route_probe(
+                "Page.getFrameTree",
+                json!({}),
+                &self.session,
+                deadline,
+                guard,
+            )?;
+            let frame = tree
+                .pointer("/frameTree/frame")
+                .ok_or_else(|| failure("main frame missing"))?;
+            let observed = self.cdp.call_route_probe(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "({url:location.href,ready:document.readyState})",
+                    "returnByValue": true,
+                }),
+                &self.session,
+                deadline,
+                guard,
+            )?;
+            let observed = Self::eval_result(observed)?;
+            guard()?;
+            let exact_commit = self.cdp.route_navigation.as_ref().is_some_and(|route| {
+                !route.invalidated
+                    && route.native_default_click
+                    && route.committed_loader.is_some()
+                    && frame["id"] == route.frame
+                    && frame["loaderId"].as_str() == route.committed_loader.as_deref()
+                    && Cdp::frame_document_url(frame).as_deref() == Some(expected)
+                    && frame.get("unreachableUrl").is_none()
+                    && if needs_replacement {
+                        route.replacement_committed()
+                    } else {
+                        !route.document_aborted()
+                    }
+            });
+            Ok(exact_commit
+                && observed["url"] == expected
                 && matches!(observed["ready"].as_str(), Some("interactive" | "complete"))
                 && self.cdp.pending_network.is_empty()
                 && self.cdp.filter_commands.is_empty()
                 && self.cdp.document_responses.is_empty())
-        })()
-        .map_err(|error| at_browser_stage("action_reconciliation", "route_reconciliation_failed", error))
+        })();
+        result.map_err(|error| {
+            at_browser_stage(
+                "action_reconciliation",
+                "route_reconciliation_failed",
+                error,
+            )
+        })
     }
 
     pub(crate) fn background_focus_emulation_unavailable(&self) -> bool {
@@ -2041,6 +2113,7 @@ impl MatrixPage {
             binding: binding.clone(),
             click_reports: 0,
             network_id: None,
+            document: None,
             committed_loader: None,
             invalidated: false,
         });
@@ -2877,6 +2950,280 @@ mod tests {
             }
             peer_result?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn route_reconciliation_checks_the_replacement_of_an_aborted_document() -> BrowserResult<()> {
+        for case in [
+            AbortedRouteCase::Replacement,
+            AbortedRouteCase::Cancelled,
+            AbortedRouteCase::NoReplacement,
+            AbortedRouteCase::ContinueAckWithoutSession,
+            AbortedRouteCase::WrongBodySession,
+            AbortedRouteCase::BodyWithoutSession,
+            AbortedRouteCase::FulfillAckWithoutSession,
+            AbortedRouteCase::WrongLoader,
+            AbortedRouteCase::SecondReplacement,
+            AbortedRouteCase::WrongFrameProbeSession,
+            AbortedRouteCase::ReadyProbeWithoutSession,
+        ] {
+            check_aborted_route_replacement(case)?;
+        }
+        Ok(())
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum AbortedRouteCase {
+        Replacement,
+        Cancelled,
+        NoReplacement,
+        ContinueAckWithoutSession,
+        WrongBodySession,
+        BodyWithoutSession,
+        FulfillAckWithoutSession,
+        WrongLoader,
+        SecondReplacement,
+        WrongFrameProbeSession,
+        ReadyProbeWithoutSession,
+    }
+
+    fn check_aborted_route_replacement(case: AbortedRouteCase) -> BrowserResult<()> {
+        use std::net::TcpListener;
+        use tungstenite::Message;
+
+        const ORIGIN: &str = "https://example.test";
+        const EXPECTED: &str = "https://example.test/products/";
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let pause = |id| {
+            json!({"method":"Fetch.requestPaused","sessionId":"owned","params":{
+                "requestId":id,"networkId":"navigation","resourceType":"Document","frameId":"main",
+                "request":{"url":EXPECTED,"method":"GET"}
+            }})
+        };
+        let frame = json!({"id":"main","url":EXPECTED,"loaderId":"loaded"});
+        let committed = frame.clone();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            macro_rules! send {
+                ($value:expr) => {
+                    socket.send(Message::Text($value.to_string().into()))?
+                };
+            }
+            macro_rules! receive {
+                ($method:literal) => {{
+                    let command: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                    assert_eq!(command["sessionId"], "owned");
+                    assert_eq!(command["method"], $method);
+                    command
+                }};
+            }
+            for (request_id, intercept_response) in [("original", true), ("original", false)] {
+                let request = receive!("Fetch.continueRequest");
+                assert_eq!(request["params"]["requestId"], request_id);
+                assert_eq!(
+                    request["params"]["interceptResponse"] == true,
+                    intercept_response
+                );
+            }
+            if matches!(
+                case,
+                AbortedRouteCase::Cancelled | AbortedRouteCase::NoReplacement
+            ) {
+                assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
+                return Ok(());
+            }
+            send!(pause("replacement"));
+            let replacement = receive!("Fetch.continueRequest");
+            assert_eq!(replacement["params"]["requestId"], "replacement");
+            assert_eq!(replacement["params"]["interceptResponse"], true);
+            let mut reply = json!({"sessionId":"owned","id":replacement["id"],"result":{}});
+            if case == AbortedRouteCase::ContinueAckWithoutSession {
+                reply.as_object_mut().unwrap().remove("sessionId");
+            }
+            send!(reply);
+            let mut headers = pause("replacement");
+            headers["params"]["responseStatusCode"] = json!(200);
+            headers["params"]["responseHeaders"] =
+                json!([{"name":"Content-Type","value":"text/html"}]);
+            send!(headers);
+            let body = receive!("Fetch.getResponseBody");
+            assert_eq!(body["params"]["requestId"], "replacement");
+            let mut reply = json!({
+                "sessionId":"owned", "id":body["id"],
+                "result":{"body":"<p>Products</p>","base64Encoded":false}
+            });
+            match case {
+                AbortedRouteCase::WrongBodySession => reply["sessionId"] = json!("foreign"),
+                AbortedRouteCase::BodyWithoutSession => {
+                    reply.as_object_mut().unwrap().remove("sessionId");
+                }
+                _ => {}
+            }
+            send!(reply);
+            if matches!(
+                case,
+                AbortedRouteCase::WrongBodySession | AbortedRouteCase::BodyWithoutSession
+            ) {
+                assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
+                return Ok(());
+            }
+            let fulfilled = receive!("Fetch.fulfillRequest");
+            assert_eq!(fulfilled["params"]["requestId"], "replacement");
+            assert!(
+                fulfilled["params"]["responseHeaders"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|header| header["name"] == "Content-Security-Policy")
+            );
+            let mut reply = json!({"sessionId":"owned","id":fulfilled["id"],"result":{}});
+            if case == AbortedRouteCase::FulfillAckWithoutSession {
+                reply.as_object_mut().unwrap().remove("sessionId");
+            }
+            send!(reply);
+            let loader = if case == AbortedRouteCase::WrongLoader {
+                "other"
+            } else {
+                "loaded"
+            };
+            send!(
+                json!({"sessionId":"owned","method":"Network.responseReceived","params":{
+                    "requestId":"navigation","loaderId":loader,"type":"Document","frameId":"main",
+                    "response":{"url":EXPECTED,"status":200}
+                }})
+            );
+            send!(
+                json!({"sessionId":"owned","method":"Page.frameNavigated","params":{"frame":committed}})
+            );
+            send!(
+                json!({"sessionId":"owned","method":"Network.loadingFinished","params":{"requestId":"navigation"}})
+            );
+            if case == AbortedRouteCase::SecondReplacement {
+                send!(pause("second-replacement"));
+                let resumed = receive!("Fetch.continueRequest");
+                assert_eq!(resumed["params"]["requestId"], "second-replacement");
+                assert_eq!(resumed["params"]["interceptResponse"], true);
+                send!(json!({"sessionId":"owned","id":resumed["id"],"result":{}}));
+                send!(
+                    json!({"sessionId":"owned","method":"Network.loadingFinished","params":{
+                        "requestId":"navigation"
+                    }})
+                );
+            }
+            if matches!(
+                case,
+                AbortedRouteCase::ContinueAckWithoutSession
+                    | AbortedRouteCase::FulfillAckWithoutSession
+                    | AbortedRouteCase::WrongLoader
+                    | AbortedRouteCase::SecondReplacement
+            ) {
+                assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
+                return Ok(());
+            }
+            let tree = receive!("Page.getFrameTree");
+            let mut reply =
+                json!({"sessionId":"owned","id":tree["id"],"result":{"frameTree":{"frame":frame}}});
+            if case == AbortedRouteCase::WrongFrameProbeSession {
+                reply["sessionId"] = json!("foreign");
+            }
+            send!(reply);
+            if case == AbortedRouteCase::WrongFrameProbeSession {
+                assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
+                return Ok(());
+            }
+            let ready = receive!("Runtime.evaluate");
+            let mut reply = json!({"sessionId":"owned","id":ready["id"],"result":{"result":{
+                "value":{"url":EXPECTED,"ready":"complete"}
+            }}});
+            if case == AbortedRouteCase::ReadyProbeWithoutSession {
+                reply.as_object_mut().unwrap().remove("sessionId");
+            }
+            send!(reply);
+            assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
+        cdp.origin_filter = Some(("owned".to_owned(), ORIGIN.to_owned()));
+        cdp.route_navigation = Some(super::super::RouteNavigation {
+            frame: "main".to_owned(),
+            initial_loader: "initial".to_owned(),
+            expected: EXPECTED.to_owned(),
+            anchor_requested: true,
+            native_default_click: true,
+            context: 1,
+            binding: "binding".to_owned(),
+            click_reports: 1,
+            network_id: None,
+            document: None,
+            committed_loader: None,
+            invalidated: false,
+        });
+        cdp.process_network_event(&pause("original"), None)?;
+        cdp.process_network_event(
+            &json!({"sessionId":"owned","id":cdp.next_id,"result":{}}),
+            None,
+        )?;
+        let mut aborted = pause("original");
+        aborted["params"]["responseErrorReason"] = json!("Aborted");
+        cdp.process_network_event(&aborted, None)?;
+        let error = cdp
+            .process_network_event(
+                &json!({"sessionId":"owned","id":cdp.next_id,
+                        "error":{"code":-32602,"message":"Invalid InterceptionId."}}),
+                None,
+            )
+            .unwrap_err();
+        let error = at_browser_stage("action_settlement", "network_settlement_failed", error);
+        let mut page = MatrixPage {
+            cdp,
+            session: "owned".to_owned(),
+            origin: ORIGIN.to_owned(),
+            world: None,
+            world_loader: None,
+            observed_url: format!("{ORIGIN}/"),
+            observed_choices: Vec::new(),
+            task_scope: true,
+            background_focus_emulation_unavailable: false,
+            timings: MatrixPhaseTimings::default(),
+            input_started: true,
+            input_phase: "mouse_released",
+            extraction_capture: None,
+            action_approval: None,
+            completed_route: true,
+        };
+        assert!(!page.can_reconcile_completed_route(error.as_ref()));
+        page.input_phase = "completed";
+        assert!(page.can_reconcile_completed_route(error.as_ref()));
+        let actual = page.reconcile_completed_route(error.as_ref(), EXPECTED, &|| {
+            if case == AbortedRouteCase::Cancelled {
+                Err(failure("cancelled"))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(!page.reconcile_completed_route(error.as_ref(), EXPECTED, &|| Ok(()))?);
+        drop(page);
+        peer.join().expect("test browser peer panicked")?;
+        let expected = match case {
+            AbortedRouteCase::Replacement => Ok(true),
+            AbortedRouteCase::SecondReplacement => Ok(false),
+            AbortedRouteCase::Cancelled => Err("cancelled"),
+            AbortedRouteCase::WrongBodySession | AbortedRouteCase::BodyWithoutSession => {
+                Err("document response session mismatch")
+            }
+            AbortedRouteCase::WrongFrameProbeSession
+            | AbortedRouteCase::ReadyProbeWithoutSession => Err("CDP reply session mismatch"),
+            _ => Err("network settlement deadline exceeded"),
+        };
+        assert_eq!(
+            actual.map_err(|error| error.to_string()),
+            expected.map_err(str::to_owned),
+            "{case:?}"
+        );
         Ok(())
     }
 

@@ -1899,12 +1899,7 @@ pub(crate) fn execute_with_existing_tab(
                         }
                         if dispatch == RecoveryDispatch::Completed
                             && let Some(expected) = settlement_route
-                            && browser_diagnostics(error.as_ref())
-                                .iter()
-                                .any(|diagnostic| {
-                                    diagnostic.stage == "action_settlement"
-                                        && diagnostic.code == "network_settlement_timeout"
-                                })
+                            && page.can_reconcile_completed_route(error.as_ref())
                         {
                             outcome
                                 .recovery

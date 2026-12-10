@@ -183,6 +183,7 @@ impl Error for CdpWriteNotStarted {}
 struct ProbeLimits<'a> {
     deadline: Instant,
     guard: &'a dyn Fn() -> BrowserResult<()>,
+    require_reply_session: bool,
 }
 
 struct CdpSocket {
@@ -418,8 +419,30 @@ struct RouteNavigation {
     binding: String,
     click_reports: u8,
     network_id: Option<String>,
+    document: Option<RouteDocument>,
     committed_loader: Option<String>,
     invalidated: bool,
+}
+
+struct RouteDocument {
+    interception_id: String,
+    phase: RouteDocumentPhase,
+}
+
+enum RouteDocumentPhase {
+    Requested,
+    Acknowledged,
+    Aborted {
+        interception_expired: bool,
+        replacement: Option<RouteReplacement>,
+    },
+}
+
+struct RouteReplacement {
+    interception_id: String,
+    continued: bool,
+    fulfilled: bool,
+    response_loader: Option<String>,
 }
 
 impl RouteNavigation {
@@ -448,29 +471,37 @@ impl RouteNavigation {
                 self.anchor_requested = true;
             }
             Some("Fetch.requestPaused") if params["resourceType"] == "Document" => {
-                let request_stage = params.get("responseStatusCode").is_none()
-                    && params.get("responseErrorReason").is_none();
-                if params["frameId"] != self.frame
-                    || params["request"]["url"] != self.expected
-                    || !matches!(params["request"]["method"].as_str(), Some("GET" | "HEAD"))
-                    || params.get("redirectedRequestId").is_some()
-                {
-                    self.invalidated = true;
-                } else if request_stage {
-                    let network = params["networkId"].as_str().filter(|id| !id.is_empty());
-                    if !self.anchor_requested || self.network_id.is_some() || network.is_none() {
-                        self.invalidated = true;
-                    }
-                    self.network_id = network.map(str::to_owned);
-                } else if params["networkId"].as_str() != self.network_id.as_deref() {
-                    self.invalidated = true;
-                }
+                self.observe_document_pause(params);
             }
             Some("Network.requestWillBeSent")
                 if params["requestId"].as_str() == self.network_id.as_deref()
                     && params.get("redirectResponse").is_some() =>
             {
                 self.invalidated = true;
+            }
+            Some("Network.responseReceived")
+                if params["requestId"].as_str() == self.network_id.as_deref()
+                    && let Some(RouteDocument {
+                        phase:
+                            RouteDocumentPhase::Aborted {
+                                replacement: Some(replacement),
+                                ..
+                            },
+                        ..
+                    }) = self.document.as_mut() =>
+            {
+                let loader = params["loaderId"].as_str().filter(|id| !id.is_empty());
+                if params["type"] != "Document"
+                    || params["frameId"] != self.frame
+                    || params["response"]["url"] != self.expected
+                    || !matches!(params["response"]["status"].as_u64(), Some(200..=299))
+                    || loader.is_none()
+                    || replacement.response_loader.is_some()
+                {
+                    self.invalidated = true;
+                } else {
+                    replacement.response_loader = loader.map(str::to_owned);
+                }
             }
             Some("Page.frameNavigated") if params["frame"]["id"] == self.frame => {
                 let frame = &params["frame"];
@@ -496,6 +527,187 @@ impl RouteNavigation {
             _ => {}
         }
     }
+
+    fn observe_document_pause(&mut self, params: &Value) {
+        let direct_get = params["request"]["method"] == "GET";
+        if params["frameId"] != self.frame
+            || params["request"]["url"] != self.expected
+            || !(direct_get || params["request"]["method"] == "HEAD")
+            || params.get("redirectedRequestId").is_some()
+        {
+            self.invalidated = true;
+            return;
+        }
+        let network = params["networkId"].as_str().filter(|id| !id.is_empty());
+        let interception = params["requestId"].as_str().filter(|id| !id.is_empty());
+        let status = params.get("responseStatusCode");
+        let headers = params.get("responseHeaders");
+        let error = params.get("responseErrorReason");
+        if status.is_none() && headers.is_none() && error.is_none() {
+            // Chrome can replace an aborted interception within the same
+            // navigation. A different network ID is a different witness.
+            if direct_get
+                && network.is_some()
+                && network == self.network_id.as_deref()
+                && self.committed_loader.is_none()
+                && let Some(interception) = interception
+                && let Some(RouteDocument {
+                    interception_id,
+                    phase: RouteDocumentPhase::Aborted { replacement, .. },
+                }) = self.document.as_mut()
+                && replacement.is_none()
+                && interception != interception_id.as_str()
+            {
+                *replacement = Some(RouteReplacement {
+                    interception_id: interception.to_owned(),
+                    continued: false,
+                    fulfilled: false,
+                    response_loader: None,
+                });
+            } else if self.anchor_requested && self.network_id.is_none() && network.is_some() {
+                self.network_id = network.map(str::to_owned);
+                if direct_get && let Some(interception) = interception {
+                    self.document = Some(RouteDocument {
+                        interception_id: interception.to_owned(),
+                        phase: RouteDocumentPhase::Requested,
+                    });
+                }
+            } else {
+                self.invalidated = true;
+            }
+            return;
+        }
+        if network != self.network_id.as_deref() {
+            self.invalidated = true;
+        } else if let Some(document) = self.document.as_mut() {
+            match &mut document.phase {
+                RouteDocumentPhase::Acknowledged
+                    if direct_get
+                        && interception == Some(document.interception_id.as_str())
+                        && status.is_none()
+                        && headers.is_none()
+                        && error.and_then(Value::as_str) == Some("Aborted")
+                        && self.committed_loader.is_none() =>
+                {
+                    document.phase = RouteDocumentPhase::Aborted {
+                        interception_expired: false,
+                        replacement: None,
+                    };
+                }
+                RouteDocumentPhase::Aborted { replacement, .. } => {
+                    if !direct_get
+                        || replacement.as_ref().is_none_or(|replacement| {
+                            interception != Some(replacement.interception_id.as_str())
+                                || replacement.fulfilled
+                        })
+                        || !matches!(status.and_then(Value::as_u64), Some(200..=203 | 205..=299))
+                        || headers.is_none()
+                        || error.is_some()
+                    {
+                        self.invalidated = true;
+                    }
+                }
+                _ => self.document = None,
+            }
+        }
+    }
+
+    fn observe_guard_reply(&mut self, command: &PausedNetworkCommand, reply: &Value) {
+        if self.invalidated
+            || command.session.as_deref() != reply["sessionId"].as_str()
+            || command.network_id != self.network_id
+            || command.request.resource != "document"
+            || command.request.method != "GET"
+            || command.request.decision != "allow"
+            || command.request.redirected
+        {
+            return;
+        }
+        let Some(document) = self.document.as_mut() else {
+            return;
+        };
+        let original = command.request_id.as_deref() == Some(document.interception_id.as_str());
+        let success = reply.get("error").is_none() && reply["result"].is_object();
+        match &mut document.phase {
+            RouteDocumentPhase::Requested
+                if original
+                    && success
+                    && command.request.phase == "request"
+                    && command.command.method() == "Fetch.continueRequest" =>
+            {
+                document.phase = RouteDocumentPhase::Acknowledged;
+            }
+            RouteDocumentPhase::Aborted {
+                interception_expired,
+                replacement,
+            } => {
+                if original
+                    && command.request.phase == "response_aborted"
+                    && command.command.method() == "Fetch.continueRequest"
+                    && invalid_interception_id(&reply["error"])
+                {
+                    *interception_expired = true;
+                } else if success
+                    && let Some(replacement) = replacement
+                    && command.request_id.as_deref() == Some(replacement.interception_id.as_str())
+                {
+                    match (command.request.phase, command.command.method()) {
+                        ("request", "Fetch.continueRequest") => replacement.continued = true,
+                        ("response_headers", "Fetch.fulfillRequest") => {
+                            replacement.fulfilled = true
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn expired_aborted_document(&self) -> bool {
+        !self.invalidated
+            && matches!(
+                self.document,
+                Some(RouteDocument {
+                    phase: RouteDocumentPhase::Aborted {
+                        interception_expired: true,
+                        ..
+                    },
+                    ..
+                })
+            )
+    }
+
+    fn replacement_committed(&self) -> bool {
+        matches!(&self.document, Some(RouteDocument {
+            phase: RouteDocumentPhase::Aborted {
+                interception_expired: true,
+                replacement: Some(RouteReplacement { continued: true, fulfilled: true, response_loader: Some(loader), .. }),
+            },
+            ..
+        }) if self.committed_loader.as_ref() == Some(loader))
+    }
+
+    fn document_aborted(&self) -> bool {
+        matches!(
+            self.document,
+            Some(RouteDocument {
+                phase: RouteDocumentPhase::Aborted { .. },
+                ..
+            })
+        )
+    }
+
+    fn replacement_response(&self, command: &PausedNetworkCommand) -> bool {
+        matches!(&self.document, Some(RouteDocument {
+            phase: RouteDocumentPhase::Aborted {
+                replacement: Some(replacement),
+                ..
+            },
+            ..
+        }) if command.request_id.as_deref() == Some(replacement.interception_id.as_str())
+            && command.network_id == self.network_id)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -515,6 +727,7 @@ struct PausedNetworkCommand {
     request: NetworkGuardRequest,
     session: Option<String>,
     network_id: Option<String>,
+    request_id: Option<String>,
 }
 
 impl PausedNetworkCommand {
@@ -527,8 +740,17 @@ impl PausedNetworkCommand {
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned),
+            request_id: if request.resource == "document" {
+                event["params"]["requestId"].as_str().map(str::to_owned)
+            } else {
+                None
+            },
         }
     }
+}
+
+fn invalid_interception_id(error: &Value) -> bool {
+    error["code"] == -32602 && error["message"] == "Invalid InterceptionId."
 }
 
 impl FilterCommand {
@@ -1109,6 +1331,14 @@ impl Cdp {
                 .filter_commands
                 .remove(&event["id"].as_u64().unwrap())
                 .ok_or_else(|| failure("document response command context missing"))?;
+            if self
+                .route_navigation
+                .as_ref()
+                .is_some_and(|route| route.replacement_response(&command))
+                && command.session.as_deref() != event["sessionId"].as_str()
+            {
+                return Err(failure("document response session mismatch"));
+            }
             if let Some(error) = event.get("error") {
                 return Err(NetworkGuardCommandError::from_response(
                     "Fetch.getResponseBody",
@@ -1168,6 +1398,9 @@ impl Cdp {
             .as_u64()
             .and_then(|id| self.filter_commands.remove(&id))
         {
+            if let Some(route) = self.route_navigation.as_mut() {
+                route.observe_guard_reply(&command, event);
+            }
             // These requests can lose their interception before Chrome handles
             // the reply. A missing aborted job leaves navigation pending.
             if let Some(error) = event.get("error")
@@ -1175,8 +1408,7 @@ impl Cdp {
                     command.command,
                     FilterCommand::DenyReadOnlySubresource
                         | FilterCommand::ResumeAbortedInitialDocument
-                ) && error["code"] == -32602
-                    && error["message"] == "Invalid InterceptionId.")
+                ) && invalid_interception_id(error))
             {
                 return Err(NetworkGuardCommandError::from_response(
                     command.command.method(),
@@ -1215,6 +1447,7 @@ impl Cdp {
         let limits = ProbeLimits {
             deadline: self.deadline.min(deadline),
             guard,
+            require_reply_session: false,
         };
         self.socket.get_ref().set_nonblocking(true)?;
         self.socket.get_mut().deadline = Some(limits.deadline);
@@ -1407,6 +1640,11 @@ impl Cdp {
             if response.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }
+            if limits.is_some_and(|limits| limits.require_reply_session)
+                && response["sessionId"].as_str() != session
+            {
+                return Err(failure("CDP reply session mismatch"));
+            }
             if let Some(error) = response.get("error") {
                 return Err(CdpProtocolError {
                     method: method.to_owned(),
@@ -1447,7 +1685,38 @@ impl Cdp {
         deadline: Instant,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
-        self.call_with_deadlines(method, params, session, deadline, deadline, guard)
+        self.call_with_deadlines(
+            method,
+            params,
+            session,
+            deadline,
+            ProbeLimits {
+                deadline,
+                guard,
+                require_reply_session: false,
+            },
+        )
+    }
+
+    fn call_route_probe(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: &str,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        self.call_with_deadlines(
+            method,
+            params,
+            Some(session),
+            deadline,
+            ProbeLimits {
+                deadline,
+                guard,
+                require_reply_session: true,
+            },
+        )
     }
 
     fn call_ui_probe(
@@ -1462,8 +1731,11 @@ impl Cdp {
             params,
             Some(session),
             deadline,
-            Instant::now() + NETWORK_SETTLE_TIMEOUT,
-            guard,
+            ProbeLimits {
+                deadline: Instant::now() + NETWORK_SETTLE_TIMEOUT,
+                guard,
+                require_reply_session: false,
+            },
         )
     }
 
@@ -1473,15 +1745,14 @@ impl Cdp {
         params: Value,
         session: Option<&str>,
         deadline: Instant,
-        network_deadline: Instant,
-        guard: &dyn Fn() -> BrowserResult<()>,
+        limits: ProbeLimits<'_>,
     ) -> BrowserResult<Value> {
         let deadline = deadline.min(self.deadline);
         let limits = ProbeLimits {
-            deadline: network_deadline.min(self.deadline),
-            guard,
+            deadline: limits.deadline.min(self.deadline),
+            ..limits
         };
-        guard()?;
+        (limits.guard)()?;
         if Instant::now() >= deadline {
             return Err(CdpProbeTimeout.into());
         }
@@ -3013,6 +3284,7 @@ mod cdp_probe_tests {
                 binding: "action-binding".to_owned(),
                 click_reports: 0,
                 network_id: None,
+                document: None,
                 committed_loader: None,
                 invalidated: false,
             };
@@ -3052,6 +3324,7 @@ mod cdp_probe_tests {
                 binding: "binding".to_owned(),
                 click_reports: 0,
                 network_id: None,
+                document: None,
                 committed_loader: None,
                 invalidated: false,
             };
@@ -3076,6 +3349,80 @@ mod cdp_probe_tests {
                 route.invalidated,
                 "a second navigation must invalidate the witness"
             );
+        }
+    }
+
+    #[test]
+    fn route_abort_requires_the_original_guarded_document() {
+        const URL: &str = "https://example.test/products/";
+        let original = json!({"sessionId":"owned","method":"Fetch.requestPaused","params":{
+            "requestId":"original","networkId":"navigation","resourceType":"Document","frameId":"main",
+            "request":{"url":URL,"method":"GET"}
+        }});
+        for disagreement in [
+            None,
+            Some(("original_ack_session", json!("foreign"))),
+            Some(("/params/requestId", json!("different"))),
+            Some(("/params/networkId", json!("unrelated"))),
+            Some(("/params/frameId", json!("child"))),
+            Some((
+                "/params/request/url",
+                json!("https://example.test/elsewhere"),
+            )),
+            Some(("/params/request/method", json!("HEAD"))),
+            Some(("/params/responseErrorReason", json!("Failed"))),
+            Some(("/params/responseHeaders", json!([]))),
+            Some(("/params/redirectedRequestId", json!("redirect"))),
+            Some(("abort_reply_session", json!("foreign"))),
+            Some(("abort_reply_error", json!("other error"))),
+        ] {
+            let mut route = RouteNavigation {
+                frame: "main".to_owned(),
+                initial_loader: "before".to_owned(),
+                expected: URL.to_owned(),
+                anchor_requested: true,
+                native_default_click: true,
+                context: 1,
+                binding: "binding".to_owned(),
+                click_reports: 1,
+                network_id: None,
+                document: None,
+                committed_loader: None,
+                invalidated: false,
+            };
+            route.observe(&original);
+            let mut ack = json!({"sessionId":"owned","result":{}});
+            let mut abort = original.clone();
+            abort["params"]["responseErrorReason"] = json!("Aborted");
+            let mut stale = json!({"sessionId":"owned","error":{"code":-32602,"message":"Invalid InterceptionId."}});
+            if let Some((field, value)) = disagreement.as_ref() {
+                match *field {
+                    "original_ack_session" => ack["sessionId"] = value.clone(),
+                    "abort_reply_session" => stale["sessionId"] = value.clone(),
+                    "abort_reply_error" => stale["error"]["message"] = value.clone(),
+                    "/params/responseHeaders" => abort["params"]["responseHeaders"] = value.clone(),
+                    "/params/redirectedRequestId" => {
+                        abort["params"]["redirectedRequestId"] = value.clone()
+                    }
+                    pointer => *abort.pointer_mut(pointer).unwrap() = value.clone(),
+                }
+            }
+            let command = |event| {
+                PausedNetworkCommand::new(
+                    FilterCommand::Required("Fetch.continueRequest"),
+                    NetworkGuardRequest::from_paused(event, true),
+                    event,
+                )
+            };
+            route.observe_guard_reply(&command(&original), &ack);
+            route.observe(&abort);
+            route.observe_guard_reply(&command(&abort), &stale);
+            assert_eq!(
+                route.expired_aborted_document(),
+                disagreement.is_none(),
+                "{disagreement:?}"
+            );
+            assert!(!route.replacement_committed());
         }
     }
 
@@ -3297,6 +3644,7 @@ mod cdp_probe_tests {
         let limits = ProbeLimits {
             deadline: Instant::now() + Duration::from_secs(1),
             guard: &guard,
+            require_reply_session: false,
         };
         assert!(cdp.process_call_event(
             &json!({"id":response_id,"result":{
@@ -3353,6 +3701,7 @@ mod cdp_probe_tests {
         let limits = ProbeLimits {
             deadline: Instant::now() + Duration::from_secs(1),
             guard: &cancelled,
+            require_reply_session: false,
         };
         let error = cdp
             .process_call_event(
