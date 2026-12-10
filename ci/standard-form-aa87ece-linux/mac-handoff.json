@@ -1,0 +1,100 @@
+{
+  "status": "SEALED_MACOS_RESULTS_AND_PORTABLE_LINUX_HANDOFF",
+  "source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "source_tree": "7b18e392343d29fada3923189b6623b280e08cb1",
+  "verification_sha256": "e913e53e06a737ec5edc646e4873987beb099482d5a743ec78ab637fb9799ce7",
+  "portable_files": {
+    "driver.py": {
+      "sha256": "bcc5b004db970fc0c864161a121eea46bffec4d4c6efec89840f2a5268f206ba",
+      "bytes": 18450
+    },
+    "priorities.py": {
+      "sha256": "4974692da7c4061a03dc94bbcd668b806063aa376d811e673a20099e9e087038",
+      "bytes": 1790
+    },
+    "verify.py": {
+      "sha256": "7991db268eae8cf4122652a85ff9354eace319e134f605212219a3a29fef4f56",
+      "bytes": 12239
+    },
+    "harness/main.rs": {
+      "sha256": "1ecf389b05b8484068da73bb0dda5429dffa7be31b2133753a34c84c81dee96c",
+      "bytes": 31018
+    },
+    "harness/Cargo.toml": {
+      "sha256": "543edec54245c86ed13e08302837c53d8050ca1482961d202e0c9739c7d39d67",
+      "bytes": 286
+    },
+    "harness/Cargo.lock": {
+      "sha256": "b9d81197baa78265155bc6d435bee545340748e4555b3ca7f8739dc530621d7f",
+      "bytes": 23400
+    },
+    "harness/frozen/examples/browser-control/settle.html": {
+      "sha256": "4c2f7e29787052dfe7dcf1a10847aec7e599bf588d6bbabbd5ef4098d4c1f9f8",
+      "bytes": 3129
+    },
+    "harness/frozen/fixtures/cases.json": {
+      "sha256": "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e",
+      "bytes": 46079
+    },
+    "harness/frozen/fixtures/workflows.html": {
+      "sha256": "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503",
+      "bytes": 8229
+    },
+    "harness/frozen/src/matrix_fixtures.rs": {
+      "sha256": "059123d79ae7f939de3485d85f444dd9a909ac673836e44ae70b84e6650c8f25",
+      "bytes": 55899
+    }
+  },
+  "case_semantics_callable": "verify.verify_case(name, spec, binary_sha, harness_sha, root=evidence_root, expected_platform=\"linux\", expected_architecture=\"x86_64\")",
+  "original_diagnostic": "legacy confirmed rejects Hotel usage.calls=0; preserved raw and exit1 original. Semantic verifier proves7/7 without a retry.",
+  "required_linux_adaptations": [
+    "driver.chrome_pids executable path for Chrome on Ubuntu",
+    "driver runtime root prefix",
+    "native installation and source/ELF/archive binding",
+    "compile frozen harness from pinned Cargo.lock"
+  ],
+  "harness_build_command": [
+    "cargo",
+    "build",
+    "--offline",
+    "--locked",
+    "--manifest-path",
+    "harness/Cargo.toml",
+    "--target-dir",
+    "OWN_TARGET"
+  ],
+  "runtime_command": [
+    "python3",
+    "-B",
+    "driver.py",
+    "--binary",
+    "EXACT_INSTALLED_BINARY",
+    "--harness",
+    "OWN_TARGET/debug/standard-form-control",
+    "--fixtures",
+    "harness/frozen/fixtures",
+    "--chrome",
+    "NATIVE_CHROME",
+    "--output",
+    "first-attempts",
+    "--revision",
+    "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+    "--runtime-root",
+    "OWN_RUNTIME",
+    "--workers",
+    "1",
+    "--cases",
+    "calendar",
+    "hotel",
+    "autocomplete",
+    "consent",
+    "delayed_menu",
+    "below_fold",
+    "article",
+    "--arms",
+    "standard_approve"
+  ],
+  "paid_calls": 0,
+  "external_provider_calls": 0,
+  "human_T16": "PENDING"
+}
