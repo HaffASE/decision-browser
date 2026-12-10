@@ -1,0 +1,62 @@
+name: Decision Browser 6d42054 Linux passive observer keyless
+
+"on":
+  push:
+    branches: [codex/observe-6d42054-linux-keyless-20261210]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: observer-6d42054-linux-keyless
+  cancel-in-progress: false
+
+jobs:
+  observer-linux-amd64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/observe-6d42054-linux-keyless-20261210' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out inert exact observer transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Fetch only the exact existing official T17 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3.10 -B ci/observe-6d42054-linux/fetch_t17.py --output "$RUNNER_TEMP/linux-observer-inputs"
+
+      - name: Check Python 3.10 and passive offline fixtures
+        env:
+          OBSERVER_T17_INPUTS: ${{ runner.temp }}/linux-observer-inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3.10 -B ci/observe-6d42054-linux/test_fetch.py
+          python3.10 -B ci/observe-6d42054-linux/test_payload.py
+          python3.10 -B ci/observe-6d42054-linux/test_passive.py
+
+      - name: Run one original keyless Products observation
+        env:
+          OBSERVER_T17_INPUTS: ${{ runner.temp }}/linux-observer-inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3.10 -B ci/observe-6d42054-linux/run.py --root "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/linux-observer-evidence"
+
+      - name: Upload sealed original observer evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: observer-6d42054-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/linux-observer-evidence.tar.gz
+            ${{ runner.temp }}/linux-observer-archive.json
+          if-no-files-found: warn
+          retention-days: 14

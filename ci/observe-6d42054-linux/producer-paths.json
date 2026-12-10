@@ -1,0 +1,15 @@
+[
+  ".github/workflows/observe-6d42054-linux.yml",
+  "ci/observe-6d42054-linux/fetch_t17.py",
+  "ci/observe-6d42054-linux/inputs/candidate_manifest.json",
+  "ci/observe-6d42054-linux/inputs/host-receipt.json",
+  "ci/observe-6d42054-linux/launcher.py",
+  "ci/observe-6d42054-linux/passive.py",
+  "ci/observe-6d42054-linux/payload-pins.json",
+  "ci/observe-6d42054-linux/producer-paths.json",
+  "ci/observe-6d42054-linux/run.py",
+  "ci/observe-6d42054-linux/test_fetch.py",
+  "ci/observe-6d42054-linux/test_passive.py",
+  "ci/observe-6d42054-linux/test_payload.py",
+  "ci/observe-6d42054-linux/trial.py"
+]

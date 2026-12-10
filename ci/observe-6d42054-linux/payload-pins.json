@@ -1,0 +1,13 @@
+{
+  "fetch_t17.py": "990a46af71599b028ac5af7bf5ae6a9ce0ad54e6da3df1a5f01531bed45dde4c",
+  "inputs/candidate_manifest.json": "cb01c5af52f414de3008acef25cf96c806d3b9e8bed58867ec0a6a8a51d487f0",
+  "inputs/host-receipt.json": "74abbee17fe717657e1a5ae7c2573bdda59b38dca144a1543856a6e3fed08fa1",
+  "launcher.py": "bb31231aa4b285054210eab1f844e19880eabb4294ca6c750da555f2abf387e5",
+  "passive.py": "48463206a3225b0c3e0304c4aa01cca84569898cd12257d62abf298f24377a73",
+  "producer-paths.json": "d8a707a332743f9ec826f6bd57a5bee2411b1a79cfbcb5c1fab2ee417e029c60",
+  "run.py": "e7a5017ac189af3051afa83b096514ef24f50d171d7038b1db57ab4312761fb8",
+  "test_fetch.py": "4d9955659643fd2a33801ab80d4fb8ea82059001f6bc16a677634a7dc3a266bb",
+  "test_passive.py": "104d23273f15c8daa1b8d048ed9d0d53b31a7ae212fb2efdb0024e6b2bc14f30",
+  "test_payload.py": "c645d188fd07f0b8fb74908f0242e5b74ab146ac985cd5681928a1575fa8e2ed",
+  "trial.py": "77f6e9068285231c13564cc053e889903212a2d7228a1b3d5a9d15103ff80248"
+}
