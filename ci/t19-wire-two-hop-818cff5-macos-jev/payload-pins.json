@@ -1,0 +1,147 @@
+{
+  "files": {
+    ".github/workflows/t19-wire-two-hop-818cff5-macos-jev-keyless.yml": {
+      "bytes": 2013,
+      "mode": "100644",
+      "sha256": "df554caca16b6337c5083eab3580245181575d177325d5446924f6907b28e610"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/contract.py": {
+      "bytes": 1668,
+      "mode": "100644",
+      "sha256": "d6c1170ce64bc85e36cfcb7fb81e5b746dee46fbacc1340fb5b4defe2a6d6c7b"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/gate/https_gate.py": {
+      "bytes": 16513,
+      "mode": "100644",
+      "sha256": "93ed5bb8ba1aaaebbd2f4dbbf543150052c3b29a36be85bcbe78756875e15690"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/gate/verify_gate.py": {
+      "bytes": 5286,
+      "mode": "100644",
+      "sha256": "0bdeb02875964bce1d4e2ef1fec61b5a2a946fcc19fc46ab5597aacb43d562f4"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/gate/wire_limiter.py": {
+      "bytes": 2488,
+      "mode": "100644",
+      "sha256": "3b98cae960cb0647602ef23625eeae114662278cc688c87f995487352215c8e4"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/install_dependencies.py": {
+      "bytes": 5543,
+      "mode": "100644",
+      "sha256": "ffec7e1530822da2a5f7817de6d3d8d33a10382e7e64eff7a51d18e18ceeba7b"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/db_mcp.py": {
+      "bytes": 2390,
+      "mode": "100644",
+      "sha256": "517c1dd0890a41fe73f10b5dcebbfccb3fe44476d4b8e5af0b40a233e23865d9"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/db_observer.py": {
+      "bytes": 6286,
+      "mode": "100644",
+      "sha256": "fffb9224ebf7757770941d7989b3e9104a6f48a2e65312ea1ebef25d2815cc80"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/db_probe.py": {
+      "bytes": 10626,
+      "mode": "100644",
+      "sha256": "b6866a65eb109c512765b401fb7ade329759933d6417bf06c2b3957beeffef1d"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/db_support.py": {
+      "bytes": 3504,
+      "mode": "100644",
+      "sha256": "3bff0a072d8ed9d1cdba497f8f96284cabe73fb81afde39c101e3cc7920ba957"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/fixture_logic.py": {
+      "bytes": 3670,
+      "mode": "100644",
+      "sha256": "f6554a6845f7a896254e1d886fa3edac12c7facedadd515ed1d21f1438bf97bf"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/jev_mcp.py": {
+      "bytes": 2100,
+      "mode": "100644",
+      "sha256": "57244c1144e12b8b98091c353438b283dc808afe2ac808a6dbe301294c103c01"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/jev_probe.py": {
+      "bytes": 11618,
+      "mode": "100644",
+      "sha256": "c9e35159e52209c27c1677ededec8d583e605296c33314613c8d4724622a2679"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/jev_support.py": {
+      "bytes": 438,
+      "mode": "100644",
+      "sha256": "6d80bca100a6ece9f19a6f34b0e2d27f3af07e43b54b594bb69f448885a4aa78"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/native_case.py": {
+      "bytes": 4411,
+      "mode": "100644",
+      "sha256": "f66b75d5c9114dbd423c3536da8fa40761f7144f1e661e9872896d6e5020ca5e"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/original-function-provenance.json": {
+      "bytes": 7789,
+      "mode": "100644",
+      "sha256": "31f4703a4ca654dff3af47368c246bf90b0080c870fe1756ce51613aeffa7c82"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/run_native.py": {
+      "bytes": 9632,
+      "mode": "100644",
+      "sha256": "07ad98000c43df7b5c927739a51590bf8756de0f25e1c82e32131f2f9912c6fb"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/supervisor.py": {
+      "bytes": 290,
+      "mode": "100644",
+      "sha256": "9d3dd08c93ae70aca7c85ce63b8f557bed3d2c4d630ab039b4aff9dbb3439252"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/test_packet.py": {
+      "bytes": 6378,
+      "mode": "100644",
+      "sha256": "362b836e55de461af469496819d438c139ac335f9c11514fac9abc5b2cc906fa"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/test_verify_native.py": {
+      "bytes": 7095,
+      "mode": "100644",
+      "sha256": "b110dd0355d8a610fefa0042070189e0f0ef92e0e1c1ba1ae6845691270abc1c"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/verify_native.py": {
+      "bytes": 7632,
+      "mode": "100644",
+      "sha256": "924ef188e92a4ef3ac2f8ee18ce774a244e349fb2f3c34652d0ba5c3dc85f50a"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/native/wire_limiter.py": {
+      "bytes": 2488,
+      "mode": "100644",
+      "sha256": "3b98cae960cb0647602ef23625eeae114662278cc688c87f995487352215c8e4"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/prepare_chrome.py": {
+      "bytes": 8694,
+      "mode": "100644",
+      "sha256": "fed2e5dc68e378efb518d18c38e1fe41af6fa05f1bca1a57df40c54bd282c115"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/requirements.txt": {
+      "bytes": 56219,
+      "mode": "100644",
+      "sha256": "9dbfe69596f35e8a65cb241cdbcf295c22b684964ce572f68b4280da28f78835"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/run.py": {
+      "bytes": 9119,
+      "mode": "100644",
+      "sha256": "5e159d7e6841effb98d06e8a4c3d3e2c02ca83c9309512fe5f5fd081e3c75a1e"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/source-native-receipt.json": {
+      "bytes": 5340,
+      "mode": "100644",
+      "sha256": "a3aa304d3ce9357ae3899248deb5b398501947d5d0acc52c757aff27301837a1"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/test_payload.py": {
+      "bytes": 4270,
+      "mode": "100644",
+      "sha256": "37201fbc49ce1887492d601c6281eb1d3c916d371ee2492b0419e8ca198ee92e"
+    },
+    "ci/t19-wire-two-hop-818cff5-macos-jev/validate_source.py": {
+      "bytes": 3507,
+      "mode": "100644",
+      "sha256": "93196152d227bc0d0b83f99396dbec6c1fb3b57d7183a440edf76f2629d99de9"
+    }
+  },
+  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "source_tree": "a83a674f10d9f9527a5e733b73ace7a9232b3787",
+  "status": "EXACT_818_MACOS_JEV_ONLY_ADD_ONLY_TRANSPORT"
+}

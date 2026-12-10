@@ -1,0 +1,174 @@
+{
+  "browser_starts": 0,
+  "case_names": [
+    "db-attempts",
+    "db-bytes",
+    "jev-attempts",
+    "jev-bytes"
+  ],
+  "expected_native_first_attempts": 4,
+  "explicit_adaptations": [
+    "fixed exact818 source and both accepted T17 package hashes",
+    "package extraction adds Linux ELF-x64 check, preserves Mac header check",
+    "Jev Chrome environment omits scoped HOME on macOS only",
+    "original provider callback and fixture GET listener split from prior one-listener WireCapCase",
+    "upstream responses served through independent owned HTTPS receiver after shared gate admission"
+  ],
+  "gate_modules": {
+    "https_gate.py": {
+      "bytes": 16513,
+      "sha256": "93ed5bb8ba1aaaebbd2f4dbbf543150052c3b29a36be85bcbe78756875e15690"
+    },
+    "verify_gate.py": {
+      "bytes": 5286,
+      "sha256": "0bdeb02875964bce1d4e2ef1fec61b5a2a946fcc19fc46ab5597aacb43d562f4"
+    },
+    "wire_limiter.py": {
+      "bytes": 2488,
+      "sha256": "3b98cae960cb0647602ef23625eeae114662278cc688c87f995487352215c8e4"
+    }
+  },
+  "gate_receipt_sha256": "62ecc8e6306cfa71983b5a52e751139fdccc0d34f394dda1eb83f876d8ac37be",
+  "gate_settings": {
+    "attempts": 12,
+    "request_bytes": 131072,
+    "seconds": 75
+  },
+  "git_mutations": false,
+  "linux_product_archive_sha256": "051a18ade918fbbce182467207193784c3c5b12e55c60d54e0013c897c8d5dad",
+  "mac_product_archive_sha256": "11a0aaf5ac099d0d03e356483e795e53a1f3aeff9347a1e53fcf263686be33f6",
+  "native_files": {
+    "README.md": {
+      "bytes": 4912,
+      "sha256": "a3870c1adce36af6bc2760762c04783af2f7140701150645fe5fbbeef7d030e5"
+    },
+    "db_mcp.py": {
+      "bytes": 2390,
+      "sha256": "517c1dd0890a41fe73f10b5dcebbfccb3fe44476d4b8e5af0b40a233e23865d9"
+    },
+    "db_observer.py": {
+      "bytes": 6286,
+      "sha256": "fffb9224ebf7757770941d7989b3e9104a6f48a2e65312ea1ebef25d2815cc80"
+    },
+    "db_probe.py": {
+      "bytes": 10626,
+      "sha256": "b6866a65eb109c512765b401fb7ade329759933d6417bf06c2b3957beeffef1d"
+    },
+    "db_support.py": {
+      "bytes": 3504,
+      "sha256": "3bff0a072d8ed9d1cdba497f8f96284cabe73fb81afde39c101e3cc7920ba957"
+    },
+    "fixture_logic.py": {
+      "bytes": 3670,
+      "sha256": "f6554a6845f7a896254e1d886fa3edac12c7facedadd515ed1d21f1438bf97bf"
+    },
+    "jev_mcp.py": {
+      "bytes": 2100,
+      "sha256": "57244c1144e12b8b98091c353438b283dc808afe2ac808a6dbe301294c103c01"
+    },
+    "jev_probe.py": {
+      "bytes": 11618,
+      "sha256": "c9e35159e52209c27c1677ededec8d583e605296c33314613c8d4724622a2679"
+    },
+    "jev_support.py": {
+      "bytes": 438,
+      "sha256": "6d80bca100a6ece9f19a6f34b0e2d27f3af07e43b54b594bb69f448885a4aa78"
+    },
+    "native_case.py": {
+      "bytes": 4411,
+      "sha256": "f66b75d5c9114dbd423c3536da8fa40761f7144f1e661e9872896d6e5020ca5e"
+    },
+    "offline-tests.log": {
+      "bytes": 2266,
+      "sha256": "b5037058d41b63e7604a9605b134aed9d2ffcc1dca37a92f4152a20ae2981603"
+    },
+    "original-function-provenance.json": {
+      "bytes": 5989,
+      "sha256": "7fc78844d6e5c95a6078537a20f3fdcd3d456bb7f2ce7cfabbf59a27101e6e14"
+    },
+    "run_native.py": {
+      "bytes": 9632,
+      "sha256": "07ad98000c43df7b5c927739a51590bf8756de0f25e1c82e32131f2f9912c6fb"
+    },
+    "supervisor.py": {
+      "bytes": 290,
+      "sha256": "9d3dd08c93ae70aca7c85ce63b8f557bed3d2c4d630ab039b4aff9dbb3439252"
+    },
+    "test_packet.py": {
+      "bytes": 5038,
+      "sha256": "329d201078c3f1918424ac39190be15013bdccdf734f1adfd61d786d39c4aa92"
+    },
+    "test_verify_native.py": {
+      "bytes": 7095,
+      "sha256": "b110dd0355d8a610fefa0042070189e0f0ef92e0e1c1ba1ae6845691270abc1c"
+    },
+    "verify_native.py": {
+      "bytes": 7632,
+      "sha256": "924ef188e92a4ef3ac2f8ee18ce774a244e349fb2f3c34652d0ba5c3dc85f50a"
+    },
+    "wire_limiter.py": {
+      "bytes": 2488,
+      "sha256": "3b98cae960cb0647602ef23625eeae114662278cc688c87f995487352215c8e4"
+    }
+  },
+  "native_runs": 0,
+  "native_settings": {
+    "jev_default_prefetch_preserved": true,
+    "max_input_bytes": 131072,
+    "max_provider_calls": 12,
+    "max_seconds": 75,
+    "max_steps": 24
+  },
+  "network_calls": 0,
+  "offline_actual_jev_package_python_files_compared": 27,
+  "offline_tests_passed": 16,
+  "paid_calls": 0,
+  "platforms": [
+    "linux-x86_64",
+    "macos-arm64"
+  ],
+  "python310_syntax_files": [
+    "db_observer.py",
+    "db_mcp.py",
+    "jev_probe.py",
+    "test_packet.py",
+    "supervisor.py",
+    "wire_limiter.py",
+    "verify_native.py",
+    "jev_mcp.py",
+    "run_native.py",
+    "jev_support.py",
+    "test_verify_native.py",
+    "db_support.py",
+    "fixture_logic.py",
+    "native_case.py",
+    "db_probe.py"
+  ],
+  "raw_native_evidence_required": true,
+  "retained_original_function_asts": {
+    "db_probe.py": [
+      "run_wire",
+      "owned",
+      "OriginalWindow",
+      "raw_tool",
+      "decoded_tool",
+      "command",
+      "scoped_environment",
+      "scoped_leftovers",
+      "record_error"
+    ],
+    "jev_probe.py": [
+      "run_wire",
+      "owned",
+      "OriginalWindow",
+      "raw_tool",
+      "decoded_tool",
+      "observe_browser",
+      "bootstrap_wait"
+    ]
+  },
+  "scored_t19_trials": 0,
+  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "source_tree": "a83a674f10d9f9527a5e733b73ace7a9232b3787",
+  "status": "READY_OFFLINE_EXACT_818_NATIVE_TWO_HOP_PACKET"
+}
