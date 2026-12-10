@@ -1,0 +1,85 @@
+name: Decision Browser 818cff5 Linux passive Products observer
+
+"on":
+  push:
+    branches: [codex/observe-818cff5-linux-keyless-20261211]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: observer-818cff5-linux-keyless
+  cancel-in-progress: false
+
+jobs:
+  observer-linux-amd64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/observe-818cff5-linux-keyless-20261211' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out inert exact observer transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify exact source and observer-only additions
+        shell: bash
+        run: |
+          python3.10 -B - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          root = Path(os.environ['GITHUB_WORKSPACE']).resolve(strict=True)
+          source = '818cff58f1db11a4ad80440168cd6987c4cea61c'
+          tree = 'a83a674f10d9f9527a5e733b73ace7a9232b3787'
+          prefix = 'ci/observe-818cff5-linux'
+          def git(*args):
+              return subprocess.check_output(['git', *args], cwd=root, text=True)
+          head = os.environ['GITHUB_SHA']
+          event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+          ref = 'refs/heads/codex/observe-818cff5-linux-keyless-20261211'
+          assert os.environ['GITHUB_REPOSITORY'] == 'HaffASE/decision-browser' and os.environ['GITHUB_EVENT_NAME'] == 'push'
+          assert os.environ['GITHUB_REF'] == event['ref'] == ref and os.environ['GITHUB_RUN_ATTEMPT'] == '1'
+          assert event['before'] == '0' * 40 and event['after'] == head and event['forced'] is False
+          assert git('rev-list', '--parents', '-n', '1', head).split() == [head, source]
+          assert git('rev-parse', source + '^{tree}').strip() == tree
+          expected = ['.github/workflows/observe-818cff5-linux-keyless.yml', 'ci/observe-818cff5-linux/fetch_t17.py', 'ci/observe-818cff5-linux/inputs/candidate_manifest.json', 'ci/observe-818cff5-linux/inputs/host-receipt.json', 'ci/observe-818cff5-linux/launcher.py', 'ci/observe-818cff5-linux/passive.py', 'ci/observe-818cff5-linux/payload-pins.json', 'ci/observe-818cff5-linux/producer-paths.json', 'ci/observe-818cff5-linux/run.py', 'ci/observe-818cff5-linux/trial.py', 'ci/observe-818cff5-linux/verify_t18_observation.py']
+          changes = git('diff', '--name-status', '--no-renames', '-z', source, head).split('\0')[:-1]
+          assert changes[::2] == ['A'] * len(expected) and set(changes[1::2]) == set(expected)
+          assert not git('status', '--porcelain', '--untracked-files=all')
+          own = root / prefix
+          pins = json.loads((own / 'payload-pins.json').read_bytes())
+          assert set(expected) == {prefix + '/payload-pins.json', '.github/workflows/observe-818cff5-linux-keyless.yml'} | {prefix + '/' + name for name in pins}
+          assert json.loads((own / 'producer-paths.json').read_bytes()) == expected
+          for name, digest in pins.items():
+              path = own / name
+              assert path.is_file() and not path.is_symlink() and path.resolve(strict=True).is_relative_to(own)
+              assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+          print('verified exact source and observer-only additions')
+          PY
+
+      - name: Fetch only the exact existing official T17 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: python3.10 -B ci/observe-818cff5-linux/fetch_t17.py --output "$RUNNER_TEMP/linux-observer-inputs"
+
+      - name: Run one original keyless Products observation
+        env:
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+          OBSERVER_T17_INPUTS: ${{ runner.temp }}/linux-observer-inputs
+        shell: bash
+        run: python3.10 -B ci/observe-818cff5-linux/run.py --root "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/linux-observer-evidence"
+
+      - name: Upload sealed original observer evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: observer-818cff5-linux-${{ github.run_id }}-1
+          path: |
+            ${{ runner.temp }}/linux-observer-evidence.tar.gz
+            ${{ runner.temp }}/linux-observer-archive.json
+          if-no-files-found: warn
+          retention-days: 14

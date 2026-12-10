@@ -1,0 +1,13 @@
+[
+  ".github/workflows/observe-818cff5-linux-keyless.yml",
+  "ci/observe-818cff5-linux/fetch_t17.py",
+  "ci/observe-818cff5-linux/inputs/candidate_manifest.json",
+  "ci/observe-818cff5-linux/inputs/host-receipt.json",
+  "ci/observe-818cff5-linux/launcher.py",
+  "ci/observe-818cff5-linux/passive.py",
+  "ci/observe-818cff5-linux/payload-pins.json",
+  "ci/observe-818cff5-linux/producer-paths.json",
+  "ci/observe-818cff5-linux/run.py",
+  "ci/observe-818cff5-linux/trial.py",
+  "ci/observe-818cff5-linux/verify_t18_observation.py"
+]
