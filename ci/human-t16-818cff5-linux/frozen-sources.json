@@ -1,0 +1,26 @@
+{
+  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "source_tree": "a83a674f10d9f9527a5e733b73ace7a9232b3787",
+  "files": [
+    {
+      "path": "src/matrix_fixtures.rs",
+      "sha256": "059123d79ae7f939de3485d85f444dd9a909ac673836e44ae70b84e6650c8f25",
+      "git_blob": "aed6f6026eeeb99851bef1839b97b09a64f81fe1"
+    },
+    {
+      "path": "fixtures/cases.json",
+      "sha256": "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e",
+      "git_blob": "d819f93b29a8073b2b1daa90ddc08b6876051295"
+    },
+    {
+      "path": "fixtures/workflows.html",
+      "sha256": "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503",
+      "git_blob": "65adcf919b9ac6066b4d1bfa6910e12743a5291c"
+    },
+    {
+      "path": "examples/browser-control/settle.html",
+      "sha256": "4c2f7e29787052dfe7dcf1a10847aec7e599bf588d6bbabbd5ef4098d4c1f9f8",
+      "git_blob": "0812180b864c46b0625c72b55a8fc4f35db5a30a"
+    }
+  ]
+}

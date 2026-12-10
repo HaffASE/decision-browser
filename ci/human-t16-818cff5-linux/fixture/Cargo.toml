@@ -1,0 +1,8 @@
+[package]
+name = "human-t16-818cff5-fixture"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false }
