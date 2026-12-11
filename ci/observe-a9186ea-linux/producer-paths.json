@@ -1,0 +1,13 @@
+[
+  ".github/workflows/observe-a9186ea-linux-keyless.yml",
+  "ci/observe-a9186ea-linux/fetch_t17.py",
+  "ci/observe-a9186ea-linux/inputs/candidate_manifest.json",
+  "ci/observe-a9186ea-linux/inputs/host-receipt.json",
+  "ci/observe-a9186ea-linux/launcher.py",
+  "ci/observe-a9186ea-linux/passive.py",
+  "ci/observe-a9186ea-linux/payload-pins.json",
+  "ci/observe-a9186ea-linux/producer-paths.json",
+  "ci/observe-a9186ea-linux/run.py",
+  "ci/observe-a9186ea-linux/trial.py",
+  "ci/observe-a9186ea-linux/verify_t18_observation.py"
+]
