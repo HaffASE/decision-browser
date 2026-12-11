@@ -1,0 +1,7 @@
+{
+  "stage": "linux-paid",
+  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "previous_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "wrapper_sha256": "81c2887288c9d838b640d7544bc416bb48a73fab9696a5db63fca3ae84ed1894",
+  "observer_contract_sha256": "95c477112316245389bbf3d145a42dfb1db3e15b0313724220740b9eb155745d"
+}

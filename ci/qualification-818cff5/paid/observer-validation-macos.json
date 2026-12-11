@@ -1,0 +1,34 @@
+{
+  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "observer_sha256": "11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460",
+  "platform": "macos",
+  "route": "local",
+  "tag": "products-818cff5-macos-repaired-public",
+  "first_outcome": {
+    "run_id": "run-18f005734388a738-1",
+    "confirmed": true,
+    "terminal": "verified",
+    "logical_browser_steps": 1,
+    "model_calls": 1
+  },
+  "paid_run": false,
+  "raw_sha256": "2ffc60139383e4fc5dd945af23843495a176b7aee45a59a838a2d591eb1a2b0e",
+  "command_sha256": "d97342197a6e26073b2bdd84cbad3d57f0134e89dd5d36db5919c27a1054d98f",
+  "external_effect": "unknown",
+  "observation_complete": true,
+  "native_input_counts": {
+    "mouse_move": 1,
+    "mouse_press": 1,
+    "mouse_release": 1,
+    "mouse_press_acked": 1,
+    "mouse_release_acked": 1,
+    "other_input": 0
+  },
+  "initial_page_snapshot_observed": true,
+  "unique_products_anchor_observed": true,
+  "products_geometry_matched": true,
+  "exact_destination_observed": true,
+  "observation_sha256": "edcab8e3b07f0ad6a2feed8057e9271a3468d13e10258af7581cc58b35698464",
+  "binding_sha256": "a63c05cc25bcbea7aa7018fbfcb12dda68b27a7a98af1ee8501d394893c7608c",
+  "witness_state": "complete"
+}

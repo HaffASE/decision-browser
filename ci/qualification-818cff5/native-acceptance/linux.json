@@ -1,0 +1,158 @@
+{
+  "verdict": "PASS",
+  "runtime_verdict": "PASS",
+  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "source_tree": "a83a674f10d9f9527a5e733b73ace7a9232b3787",
+  "ci_commit": "0fa72ef5316ec027af9c44ad4d84c27c27ccc4bf",
+  "github_run_id": 48656446694,
+  "github_job_id": 149545435686,
+  "github_artifact_id": 16460998340,
+  "official_zip_sha256": "2e313482804ca245187a76f69cb9565fccb05438893ece772c6be9f664dd1a8e",
+  "checks": [
+    {
+      "name": "official run and exact hosted job",
+      "status": "PASS"
+    },
+    {
+      "name": "official original artifact ZIP digest",
+      "status": "PASS"
+    },
+    {
+      "name": "safe bounded original ZIP",
+      "status": "PASS"
+    },
+    {
+      "name": "exact retained SHA inventory",
+      "status": "PASS"
+    },
+    {
+      "name": "native detached source and host",
+      "status": "PASS"
+    },
+    {
+      "name": "native build and real archive/ELF pins",
+      "status": "PASS"
+    },
+    {
+      "name": "all nine native gates",
+      "status": "PASS"
+    },
+    {
+      "name": "full installed native lifecycle and recovery",
+      "status": "PASS"
+    },
+    {
+      "name": "raw registrations and uninstall preservation",
+      "status": "PASS"
+    },
+    {
+      "name": "installed browser raw first-start and artifact",
+      "status": "PASS"
+    }
+  ],
+  "failures": [],
+  "gaps": [],
+  "evidence": {
+    "official_job": 149545435686,
+    "official_artifact_id": 16460998340,
+    "official_zip_sha256": "2e313482804ca245187a76f69cb9565fccb05438893ece772c6be9f664dd1a8e",
+    "sha_inventory_files": 134,
+    "host": {
+      "platform": "linux",
+      "arch": "x64",
+      "uname": "x86_64",
+      "dpkg": "amd64",
+      "runner_os": "Linux",
+      "runner_arch": "X64",
+      "runner_environment": "github-hosted",
+      "os_id": "ubuntu",
+      "os_version": "22.04",
+      "kernel": "Linux 6.8.0-1073-azure #82~22.04.1-Ubuntu SMP Tue Oct 27 22:13:07 UTC 2026",
+      "node": "v24.22.3",
+      "image_os": "ubuntu22",
+      "image_version": "20261129.378.1"
+    },
+    "chrome": {
+      "path": "/usr/bin/google-chrome",
+      "version": "Google Chrome 158.0.8127.88"
+    },
+    "product": {
+      "archive": "decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "051a18ade918fbbce182467207193784c3c5b12e55c60d54e0013c897c8d5dad",
+      "root": "decision-browser-0.4.0-x86_64-unknown-linux-gnu",
+      "file": "bin/decision-browser",
+      "binary_sha256": "ef6917768b2aaff88e746eff65f788b727c7fabe89dad4cb6184f322107b0795",
+      "members": 8
+    },
+    "harness": {
+      "archive": "decision-browser-product-matrix-818cff58-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "0a35ba25d5d38d9e4fe016fe751bcc8a6101ca38185f4c5621a6534dffaacaa3",
+      "root": "decision-browser-product-matrix-818cff58-x86_64-unknown-linux-gnu",
+      "file": "bin/product_matrix",
+      "binary_sha256": "3aa5efedea69dcd43b5db807e1fa109d847c8083d88ef2d46a171655eae768ed",
+      "members": 5
+    },
+    "build_provenance_sha256": "a8738b9d457da276b95ff08a2f3862dbed2cd970104cee45c28a72431fa94234",
+    "gates": [
+      {
+        "name": "python-free",
+        "exit_code": 0
+      },
+      {
+        "name": "rustfmt",
+        "exit_code": 0
+      },
+      {
+        "name": "clippy",
+        "exit_code": 0
+      },
+      {
+        "name": "rust-tests",
+        "exit_code": 0
+      },
+      {
+        "name": "headed-background",
+        "exit_code": 0
+      },
+      {
+        "name": "node-tests",
+        "exit_code": 0
+      },
+      {
+        "name": "native-release",
+        "exit_code": 0
+      },
+      {
+        "name": "archive-smoke",
+        "exit_code": 0
+      },
+      {
+        "name": "t17-lifecycle",
+        "exit_code": 0
+      }
+    ],
+    "rust_tests_passed": 458,
+    "headed_tests_passed": 2,
+    "node_tests_passed": 73,
+    "t17_receipt_sha256": "1e7bc6eaa899f7a1e89158b6df1943af547c3b14d9f6d6778ac87c4250639bd0",
+    "registrations_and_uninstalls": "raw baseline, both doctors, seeded settings and actual command verified",
+    "artifact_bytes": 19,
+    "artifact_sha256": "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1",
+    "artifact_id": "artifact-18f003e0bd73827e-2",
+    "artifact_path": "t17/installed-artifacts/c957777044b9f7ab6fc41abb163ae4e28059a34f406f4286ba2c4fa871d6aa33.bin",
+    "artifact_run_id": "run-18f003e03e1fa1ad-1",
+    "owned_profile_files_retained": 0,
+    "installed_run_id": "run-18f003e03e1fa1ad-1",
+    "raw_browser_sha256": "7a18467f8dbebee714858d258bcddbec4e596a9ddddc0552b21640cc4c57bc5c",
+    "external_model_calls": 0,
+    "paid_provider_calls": 0,
+    "local_fixture_calls": 1
+  },
+  "verifier_sha256": "9f42ae79454816e57beac549c841b75b7c79faf0b9c01d7e3a665b98bf187f62",
+  "input_sha256": {
+    "original-t17.zip": "2e313482804ca245187a76f69cb9565fccb05438893ece772c6be9f664dd1a8e",
+    "run.json": "27389d24847b49f3711936d1fae5bafbe273f7159db5c2c01cd7d09fb969ea76",
+    "artifacts.json": "16b8314f8068225bb4d6f59015cab35c8c15adfe8a44f6afc4bf24965323b59b",
+    "jobs.json": "efe9a229ea0be1a43f2a75d8a06e03fc869bb8795a166c3177e940a7d694684e"
+  }
+}

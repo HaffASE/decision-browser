@@ -1,0 +1,34 @@
+{
+  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "observer_sha256": "11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460",
+  "platform": "linux",
+  "route": "local",
+  "tag": "products-818cff5-linux-keyless-original",
+  "first_outcome": {
+    "run_id": "run-18f0058410f49745-1",
+    "confirmed": true,
+    "terminal": "verified",
+    "logical_browser_steps": 1,
+    "model_calls": 1
+  },
+  "paid_run": false,
+  "raw_sha256": "2ebb9a54cea4ca45d0f7391ccb165c299aadedeb48881757e0942e8057d4703f",
+  "command_sha256": "27aadc0bb2fa4e877a9cdc759873148f8167505ae8e12c8f8ad94648f4ee728f",
+  "external_effect": "unknown",
+  "observation_complete": true,
+  "native_input_counts": {
+    "mouse_move": 1,
+    "mouse_press": 1,
+    "mouse_release": 1,
+    "mouse_press_acked": 1,
+    "mouse_release_acked": 1,
+    "other_input": 0
+  },
+  "initial_page_snapshot_observed": true,
+  "unique_products_anchor_observed": true,
+  "products_geometry_matched": true,
+  "exact_destination_observed": true,
+  "observation_sha256": "788d7c643ce0c1e30bd8c15c3404306e45cb0c16073e6051a29ed8620c8b5da6",
+  "binding_sha256": "49af2f730cdd14ad2954a747344a03641290d7f91a9b0727763a82cfb25cc864",
+  "witness_state": "complete"
+}
