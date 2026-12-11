@@ -1300,68 +1300,83 @@ impl MatrixPage {
                     break;
                 }
             }
-            let tree = self.cdp.call_route_probe(
-                "Page.getFrameTree",
-                json!({}),
-                &self.session,
-                deadline,
-                guard,
-            )?;
-            let frame = tree
-                .pointer("/frameTree/frame")
-                .ok_or_else(|| failure("main frame missing"))?;
-            let observed = self.cdp.call_route_probe(
-                "Runtime.evaluate",
-                json!({
-                    "expression": "({url:location.href,ready:document.readyState})",
-                    "returnByValue": true,
-                }),
-                &self.session,
-                deadline,
-                guard,
-            )?;
-            let observed = Self::eval_result(observed)?;
-            guard()?;
-            let Some(route) = self.cdp.route_navigation.as_ref() else {
-                return Ok(RouteReconciliation::Unconfirmed(
-                    RouteReconciliationPrerequisite::RouteWitness,
-                ));
-            };
-            prerequisite!(!route.invalidated, RouteValid);
-            prerequisite!(route.native_default_click, NativeDefaultClick);
-            prerequisite!(route.committed_loader.is_some(), CommittedLoader);
-            prerequisite!(frame["id"] == route.frame, MainFrame);
-            prerequisite!(
-                frame["loaderId"].as_str() == route.committed_loader.as_deref(),
-                FrameLoader
-            );
-            prerequisite!(
-                Cdp::frame_document_url(frame).as_deref() == Some(expected),
-                FrameRoute
-            );
-            prerequisite!(frame.get("unreachableUrl").is_none(), ReachableFrame);
-            if needs_replacement {
-                prerequisite!(route.replacement_committed(), ReplacementCommit);
-            } else {
-                prerequisite!(!route.document_aborted(), OriginalDocumentNotAborted);
+            loop {
+                let tree = self.cdp.call_route_probe(
+                    "Page.getFrameTree",
+                    json!({}),
+                    &self.session,
+                    deadline,
+                    guard,
+                )?;
+                let frame = tree
+                    .pointer("/frameTree/frame")
+                    .ok_or_else(|| failure("main frame missing"))?;
+                let observed = self.cdp.call_route_probe(
+                    "Runtime.evaluate",
+                    json!({
+                        "expression": "({url:location.href,ready:document.readyState})",
+                        "returnByValue": true,
+                    }),
+                    &self.session,
+                    deadline,
+                    guard,
+                )?;
+                let observed = Self::eval_result(observed)?;
+                guard()?;
+                let Some(route) = self.cdp.route_navigation.as_ref() else {
+                    return Ok(RouteReconciliation::Unconfirmed(
+                        RouteReconciliationPrerequisite::RouteWitness,
+                    ));
+                };
+                prerequisite!(!route.invalidated, RouteValid);
+                prerequisite!(route.native_default_click, NativeDefaultClick);
+                prerequisite!(route.committed_loader.is_some(), CommittedLoader);
+                prerequisite!(frame["id"] == route.frame, MainFrame);
+                prerequisite!(
+                    frame["loaderId"].as_str() == route.committed_loader.as_deref(),
+                    FrameLoader
+                );
+                prerequisite!(
+                    Cdp::frame_document_url(frame).as_deref() == Some(expected),
+                    FrameRoute
+                );
+                prerequisite!(frame.get("unreachableUrl").is_none(), ReachableFrame);
+                if needs_replacement {
+                    prerequisite!(route.replacement_committed(), ReplacementCommit);
+                } else {
+                    prerequisite!(!route.document_aborted(), OriginalDocumentNotAborted);
+                }
+                prerequisite!(observed["url"] == expected, RendererRoute);
+                let ready = observed["ready"].as_str();
+                let can_wait = needs_replacement && ready == Some("loading");
+                prerequisite!(
+                    can_wait || matches!(ready, Some("interactive" | "complete")),
+                    RendererReady
+                );
+                prerequisite!(self.cdp.pending_network.is_empty(), NetworkSettled);
+                prerequisite!(self.cdp.filter_commands.is_empty(), GuardCommandsSettled);
+                prerequisite!(
+                    self.cdp.document_responses.is_empty(),
+                    DocumentResponsesSettled
+                );
+                if can_wait {
+                    // The guarded replacement can commit before its parser finishes.
+                    prerequisite!(
+                        deadline.saturating_duration_since(Instant::now()) > STATE_POLL,
+                        RendererReady
+                    );
+                    thread::sleep(STATE_POLL);
+                    guard()?;
+                    prerequisite!(Instant::now() < deadline, RendererReady);
+                    continue;
+                }
+                self.reconciled_route = Some(if needs_replacement {
+                    "aborted_document_replacement"
+                } else {
+                    "pending_document_commit"
+                });
+                return Ok(RouteReconciliation::Confirmed);
             }
-            prerequisite!(observed["url"] == expected, RendererRoute);
-            prerequisite!(
-                matches!(observed["ready"].as_str(), Some("interactive" | "complete")),
-                RendererReady
-            );
-            prerequisite!(self.cdp.pending_network.is_empty(), NetworkSettled);
-            prerequisite!(self.cdp.filter_commands.is_empty(), GuardCommandsSettled);
-            prerequisite!(
-                self.cdp.document_responses.is_empty(),
-                DocumentResponsesSettled
-            );
-            self.reconciled_route = Some(if needs_replacement {
-                "aborted_document_replacement"
-            } else {
-                "pending_document_commit"
-            });
-            Ok(RouteReconciliation::Confirmed)
         })();
         result.map_err(|error| {
             at_browser_stage(
@@ -3171,8 +3186,21 @@ mod tests {
     -> BrowserResult<()> {
         for case in [
             AbortedRouteCase::FrameProbeLoaderMismatch,
-            AbortedRouteCase::ReadyProbeLoading,
             AbortedRouteCase::FrameAndReadyMismatch,
+        ] {
+            check_aborted_route_replacement(case)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn aborted_route_waits_for_the_same_renderer_within_the_reconciliation_window()
+    -> BrowserResult<()> {
+        for case in [
+            AbortedRouteCase::ReadyProbeBecomesInteractive,
+            AbortedRouteCase::ReadyProbeLoading,
+            AbortedRouteCase::LoaderChangesWhileLoading,
+            AbortedRouteCase::CancelledWhileLoading,
         ] {
             check_aborted_route_replacement(case)?;
         }
@@ -3194,11 +3222,16 @@ mod tests {
         ReadyProbeWithoutSession,
         FrameProbeLoaderMismatch,
         ReadyProbeLoading,
+        ReadyProbeBecomesInteractive,
+        LoaderChangesWhileLoading,
+        CancelledWhileLoading,
         FrameAndReadyMismatch,
     }
 
     fn check_aborted_route_replacement(case: AbortedRouteCase) -> BrowserResult<()> {
         use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
         use tungstenite::Message;
 
         const ORIGIN: &str = "https://example.test";
@@ -3213,6 +3246,8 @@ mod tests {
         };
         let frame = json!({"id":"main","url":EXPECTED,"loaderId":"loaded"});
         let committed = frame.clone();
+        let retry_cancelled = Arc::new(AtomicBool::new(false));
+        let peer_cancelled = Arc::clone(&retry_cancelled);
         let peer = thread::spawn(move || -> BrowserResult<()> {
             let (stream, _) = listener.accept()?;
             stream.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -3223,12 +3258,18 @@ mod tests {
                 };
             }
             macro_rules! receive {
-                ($method:literal) => {{
-                    let command: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                ($method:literal, $may_close:expr) => {{
+                    let text = match socket.read() {
+                        Ok(Message::Text(text)) => text,
+                        Ok(Message::Close(_)) | Err(_) if $may_close => return Ok(()),
+                        other => panic!("expected {} after the original click: {other:?}", $method),
+                    };
+                    let command: Value = serde_json::from_str(&text)?;
                     assert_eq!(command["sessionId"], "owned");
                     assert_eq!(command["method"], $method);
                     command
                 }};
+                ($method:literal) => {{ receive!($method, false) }};
             }
             for (request_id, intercept_response) in [("original", true), ("original", false)] {
                 let request = receive!("Fetch.continueRequest");
@@ -3333,39 +3374,63 @@ mod tests {
                 assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
                 return Ok(());
             }
-            let tree = receive!("Page.getFrameTree");
-            let mut reply =
-                json!({"sessionId":"owned","id":tree["id"],"result":{"frameTree":{"frame":frame}}});
-            if matches!(
+            let always_loading = case == AbortedRouteCase::ReadyProbeLoading;
+            let retry_loading = matches!(
                 case,
-                AbortedRouteCase::FrameProbeLoaderMismatch
-                    | AbortedRouteCase::FrameAndReadyMismatch
-            ) {
-                reply["result"]["frameTree"]["frame"]["loaderId"] =
-                    json!("private-conflicting-loader");
+                AbortedRouteCase::ReadyProbeBecomesInteractive
+                    | AbortedRouteCase::LoaderChangesWhileLoading
+                    | AbortedRouteCase::CancelledWhileLoading
+            );
+            let mut probes = 0;
+            loop {
+                let retry = probes > 0;
+                let may_expire = always_loading && probes >= 2;
+                let tree = receive!("Page.getFrameTree", may_expire);
+                if retry && case == AbortedRouteCase::CancelledWhileLoading {
+                    peer_cancelled.store(true, Ordering::Release);
+                    break;
+                }
+                let wrong_loader = matches!(
+                    case,
+                    AbortedRouteCase::FrameProbeLoaderMismatch
+                        | AbortedRouteCase::FrameAndReadyMismatch
+                ) || (retry
+                    && case == AbortedRouteCase::LoaderChangesWhileLoading);
+                let mut reply = json!({"sessionId":"owned","id":tree["id"],"result":{"frameTree":{"frame":frame}}});
+                if wrong_loader {
+                    reply["result"]["frameTree"]["frame"]["loaderId"] =
+                        json!("private-conflicting-loader");
+                }
+                if case == AbortedRouteCase::WrongFrameProbeSession {
+                    reply["sessionId"] = json!("foreign");
+                }
+                send!(reply);
+                if case == AbortedRouteCase::WrongFrameProbeSession {
+                    break;
+                }
+                let ready = receive!("Runtime.evaluate", may_expire || wrong_loader);
+                let state = if always_loading
+                    || (retry_loading && !retry)
+                    || case == AbortedRouteCase::FrameAndReadyMismatch
+                {
+                    "loading"
+                } else if case == AbortedRouteCase::ReadyProbeBecomesInteractive {
+                    "interactive"
+                } else {
+                    "complete"
+                };
+                let mut reply = json!({"sessionId":"owned","id":ready["id"],"result":{"result":{
+                    "value":{"url":EXPECTED,"ready":state}
+                }}});
+                if case == AbortedRouteCase::ReadyProbeWithoutSession {
+                    reply.as_object_mut().unwrap().remove("sessionId");
+                }
+                send!(reply);
+                probes += 1;
+                if !always_loading && (!retry_loading || retry) {
+                    break;
+                }
             }
-            if case == AbortedRouteCase::WrongFrameProbeSession {
-                reply["sessionId"] = json!("foreign");
-            }
-            send!(reply);
-            if case == AbortedRouteCase::WrongFrameProbeSession {
-                assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
-                return Ok(());
-            }
-            let ready = receive!("Runtime.evaluate");
-            let mut reply = json!({"sessionId":"owned","id":ready["id"],"result":{"result":{
-                "value":{"url":EXPECTED,"ready":"complete"}
-            }}});
-            if matches!(
-                case,
-                AbortedRouteCase::ReadyProbeLoading | AbortedRouteCase::FrameAndReadyMismatch
-            ) {
-                reply["result"]["result"]["value"]["ready"] = json!("loading");
-            }
-            if case == AbortedRouteCase::ReadyProbeWithoutSession {
-                reply.as_object_mut().unwrap().remove("sessionId");
-            }
-            send!(reply);
             assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
             Ok(())
         });
@@ -3426,13 +3491,22 @@ mod tests {
         page.input_phase = "completed";
         page.input_release_acknowledged = true;
         assert!(page.can_reconcile_completed_route(error.as_ref()));
+        let started = Instant::now();
         let actual = page.reconcile_completed_route(error.as_ref(), EXPECTED, &|| {
-            if case == AbortedRouteCase::Cancelled {
+            if case == AbortedRouteCase::Cancelled || retry_cancelled.load(Ordering::Acquire) {
                 Err(failure("cancelled"))
             } else {
                 Ok(())
             }
         });
+        if case == AbortedRouteCase::ReadyProbeLoading {
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed >= ROUTE_RECONCILIATION_TIMEOUT.saturating_sub(STATE_POLL * 2)
+                    && elapsed < ROUTE_RECONCILIATION_TIMEOUT + Duration::from_millis(500),
+                "reconciliation elapsed {elapsed:?}"
+            );
+        }
         let unmet = match actual.as_ref() {
             Ok(RouteReconciliation::Unconfirmed(prerequisite)) => Some(*prerequisite),
             _ => None,
@@ -3442,7 +3516,8 @@ mod tests {
                 Some(RouteReconciliationPrerequisite::RouteValid)
             }
             AbortedRouteCase::FrameProbeLoaderMismatch
-            | AbortedRouteCase::FrameAndReadyMismatch => {
+            | AbortedRouteCase::FrameAndReadyMismatch
+            | AbortedRouteCase::LoaderChangesWhileLoading => {
                 Some(RouteReconciliationPrerequisite::FrameLoader)
             }
             AbortedRouteCase::ReadyProbeLoading => {
@@ -3460,7 +3535,10 @@ mod tests {
             assert_eq!(evidence.matches("prerequisite=").count(), 1);
         }
         let proof = page.recovery_evidence();
-        if case == AbortedRouteCase::Replacement {
+        if matches!(
+            case,
+            AbortedRouteCase::Replacement | AbortedRouteCase::ReadyProbeBecomesInteractive
+        ) {
             assert_eq!(proof.input_completion, "acknowledged");
             assert_eq!(proof.released_controls, "acknowledged");
             assert_eq!(proof.cdp, "responsive_at_reconciliation");
@@ -3480,12 +3558,17 @@ mod tests {
         drop(page);
         peer.join().expect("test browser peer panicked")?;
         let expected = match case {
-            AbortedRouteCase::Replacement => Ok(true),
+            AbortedRouteCase::Replacement | AbortedRouteCase::ReadyProbeBecomesInteractive => {
+                Ok(true)
+            }
             AbortedRouteCase::SecondReplacement
             | AbortedRouteCase::FrameProbeLoaderMismatch
             | AbortedRouteCase::ReadyProbeLoading
+            | AbortedRouteCase::LoaderChangesWhileLoading
             | AbortedRouteCase::FrameAndReadyMismatch => Ok(false),
-            AbortedRouteCase::Cancelled => Err("cancelled"),
+            AbortedRouteCase::Cancelled | AbortedRouteCase::CancelledWhileLoading => {
+                Err("cancelled")
+            }
             AbortedRouteCase::WrongBodySession | AbortedRouteCase::BodyWithoutSession => {
                 Err("document response session mismatch")
             }

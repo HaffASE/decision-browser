@@ -10,31 +10,14 @@ import shutil
 import subprocess
 import tarfile
 
-SOURCE = "818cff58f1db11a4ad80440168cd6987c4cea61c"
-TREE = "a83a674f10d9f9527a5e733b73ace7a9232b3787"
+SOURCE = "a9186eacd030a05df1454b109f681ff46ef59059"
+TREE = "539667a1988382c7eca5328990063c5ec288cd3f"
 BRANCH = "refs/heads/codex/paid-818cff5-20261211"
-CAMPAIGN = "t15-818cff5-first-20261210"
+CAMPAIGN = "t15-a9186ea-first-20261211"
 WRAPPER_SHA = "81c2887288c9d838b640d7544bc416bb48a73fab9696a5db63fca3ae84ed1894"
 FIXTURES = {"cases": ("cases.json", "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e"),
             "workflows": ("workflows.html", "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503")}
-ASSETS = {
-    "linux": {
-        "target": "x86_64-unknown-linux-gnu", "architecture": "x86_64",
-        "archive": "decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz",
-        "archive_sha256": "051a18ade918fbbce182467207193784c3c5b12e55c60d54e0013c897c8d5dad",
-        "product_sha256": "ef6917768b2aaff88e746eff65f788b727c7fabe89dad4cb6184f322107b0795",
-        "harness_archive": "decision-browser-product-matrix-818cff58-x86_64-unknown-linux-gnu.tar.gz",
-        "harness_archive_sha256": "0a35ba25d5d38d9e4fe016fe751bcc8a6101ca38185f4c5621a6534dffaacaa3",
-        "harness_sha256": "3aa5efedea69dcd43b5db807e1fa109d847c8083d88ef2d46a171655eae768ed",
-    },
-    "macos": {
-        "target": "aarch64-apple-darwin", "architecture": "aarch64",
-        "archive": "decision-browser-0.4.0-aarch64-apple-darwin.tar.gz",
-        "archive_sha256": "11a0aaf5ac099d0d03e356483e795e53a1f3aeff9347a1e53fcf263686be33f6",
-        "product_sha256": "f8909a4a3e1dcbeaf10aaf573d1b9d4d0f2ded535cfbe5cfe505b1f24f89b216",
-        "harness_sha256": "a919874a34f071b54ffede0beb69ead9aa568fc27f92f4df8934ea017f3febab",
-    },
-}
+ASSETS = {'linux': {'target': 'x86_64-unknown-linux-gnu', 'architecture': 'x86_64', 'archive': 'decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz', 'archive_sha256': 'f56e60a028fa9732bba96913ab7612b88fc624afbc0a0de7a061e74328260fc0', 'product_sha256': 'bd65a904b301a584a85942976fcd839923130e576123dbe204068e21d8f50755', 'harness_archive': 'decision-browser-product-matrix-a9186eac-x86_64-unknown-linux-gnu.tar.gz', 'harness_archive_sha256': 'fcf447e9e964d81a68d4ce7a4b7cd50875ac899c2ef838c33338bf77dad02470', 'harness_sha256': '5c46daf158fe4f1ba977455a065321d7a7cc07a605e389870de7f6af8a8a08bb'}, 'macos': {'target': 'aarch64-apple-darwin', 'architecture': 'aarch64', 'archive': 'decision-browser-0.4.0-aarch64-apple-darwin.tar.gz', 'archive_sha256': '46aae255e33d39f2a86ae3e077b53c8be5a570447f62757afb37596a20594947', 'product_sha256': '3adb410db676abae442e56c2323f4182b67f7a1ccc73dbb794a7de8f14006420', 'harness_sha256': 'ec2fc3d1560e3343bbbd0f92b2cf88a517049d1ec4441f6151360c2c309725c4'}}
 ROUTES = {
     "jev": {"model": "jev-latest", "endpoint": "https://api.typesafe.ai/v1/systemone"},
     "luna": {"model": "gpt-6-luna", "endpoint": "https://api.openai.com/v1/decisions"},
@@ -111,11 +94,11 @@ def verify_event(repo, plan, system):
     git("merge-base", "--is-ancestor", SOURCE, "HEAD")
     require(git("status", "--porcelain", "--untracked-files=no") == b"", "checkout_dirty")
     changed = git("diff", "--name-only", "-z", SOURCE, "HEAD").decode().split("\0")
-    allowed = lambda name: name == ".github/workflows/t15-t18-candidate-ci.yml" or name.startswith("ci/qualification-818cff5/")
+    allowed = lambda name: name == ".github/workflows/t15-t18-candidate-ci.yml" or name.startswith("ci/qualification-a9186ea/")
     require(all(not name or allowed(name) for name in changed), "product_source_changed")
 
 
-NATIVE_PINS = {'linux': 'f9991cb827e65e8270f8fb911a75e41a2e9a0783552c0fc34f07511d727539d3', 'macos': '66c61401bc94acd959dca3d3f5a8d52b84ec03ec04cd10ca7116461e1ca7e44f'}
+NATIVE_PINS = {'linux': 'fce37ffa5dedcf680142ea8e8fdf118c8b80a6f9b42708ffb71681d444428f26', 'macos': '5e0a84033632e9f03517b9685a89300a08c14be1252896ec6e7d358b1a397b18'}
 
 
 def verify_native(directory, plan=None, retained=False):
@@ -145,7 +128,7 @@ def verify_native(directory, plan=None, retained=False):
             "macos": {"receipt_sha256": NATIVE_PINS["macos"], "status": macos["status"]}}
 
 
-T18_FILES = {'t18.py': '4990a06f17a5ae77b521d3fcd44586dfb0ca5af4e5d97912e7af1c004a3695fa', 'verify_t18.py': 'eca823d92f618a36647abdec67fe7950336ec1fe6b52b8b159ef216580d3db6f', 'cases.json': '15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e', 'expected-candidate.json': 'e0fa3c4f723fa271029794acc2d4fd9a92473b7bd346bdfd9fed6559a6726fec', 'observer_adapter.py': '41976e6c95dd93777d55e05896591de50709688375449366cda8b9678e860c5d', 'passive.py': '11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460', 'verify_t18_observation.py': '91e9636a76242ea7beb0a2462eb8cd24ebacbd98c489286a39328a90000c46cd', 'observer-validation-macos.json': '434ab588711b7f834181c793608b6f5c21f96a6ff88c7b6eb86863ae2f735820'}
+T18_FILES = {'t18.py': '0c03530c1eb963b3eb79b4851b3d7ef8c7d0c1eb200c756bfef75a7bcea06549', 'verify_t18.py': 'eca823d92f618a36647abdec67fe7950336ec1fe6b52b8b159ef216580d3db6f', 'cases.json': '15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e', 'expected-candidate.json': '81d7d22ad5b9a048cd6e707c5886431aefabd770d6a1c50aa6bf1b597cbb003b', 'observer_adapter.py': '730cce054ae5483b44c41e2f5d00a6fb35ce632c79ffe49d7559b180860de7c7', 'passive.py': '11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460', 'verify_t18_observation.py': '81a80a7a12205af23ffb9c16ca19f39dadc15ca0544101b044791de5f9447f76', 'observer-validation-macos.json': '9abe7656b5ab21074cbd3dbdaf2bf040cacbba7152ebd3e3e52f50fa05e517e5'}
 
 
 def verify_t18_assets(directory):
@@ -190,7 +173,7 @@ def prepare(repo, root, system, plan, native_evidence):
     verify_observer_policy(plan, system)
     root.mkdir(mode=0o700)
     root = root.resolve(strict=True)
-    inputs = repo / "ci/qualification-818cff5" / system
+    inputs = repo / "ci/qualification-a9186ea" / system
     expected = ASSETS[system]
     archive = checked(inputs / expected["archive"], expected["archive_sha256"])
     safe_extract(archive, root / "product")

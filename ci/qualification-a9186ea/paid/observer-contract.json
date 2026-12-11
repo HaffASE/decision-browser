@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "source_commit": "a9186eacd030a05df1454b109f681ff46ef59059",
+  "observer_sha256": "11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460",
+  "verifier_sha256": "81a80a7a12205af23ffb9c16ca19f39dadc15ca0544101b044791de5f9447f76",
+  "observation_script_sha256": "d595bac289de334a0bcc55bc55e834b7fe17a9d2afee68139fa83b1d3991e807",
+  "validation_receipts": {
+    "linux": "e32ab084bd506587ca51e55945716e4b5af5576d9476f9ef0b6c875c9508ec3d",
+    "macos": "9abe7656b5ab21074cbd3dbdaf2bf040cacbba7152ebd3e3e52f50fa05e517e5"
+  }
+}

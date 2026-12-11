@@ -1,13 +1,13 @@
 {
   "verdict": "PASS",
   "runtime_verdict": "PASS",
-  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
-  "source_tree": "a83a674f10d9f9527a5e733b73ace7a9232b3787",
-  "ci_commit": "0fa72ef5316ec027af9c44ad4d84c27c27ccc4bf",
-  "github_run_id": 48656446694,
-  "github_job_id": 149545435686,
-  "github_artifact_id": 16460998340,
-  "official_zip_sha256": "2e313482804ca245187a76f69cb9565fccb05438893ece772c6be9f664dd1a8e",
+  "source_commit": "a9186eacd030a05df1454b109f681ff46ef59059",
+  "source_tree": "539667a1988382c7eca5328990063c5ec288cd3f",
+  "ci_commit": "b66946af9537aa8272733cdd3a57d258e9549a5d",
+  "github_run_id": 48832389775,
+  "github_job_id": 150149978478,
+  "github_artifact_id": 16550731160,
+  "official_zip_sha256": "d9fb1fb4f6d9e84408438500778d327f8c48ce973c1c51c84e48139e469a52e6",
   "checks": [
     {
       "name": "official run and exact hosted job",
@@ -53,9 +53,9 @@
   "failures": [],
   "gaps": [],
   "evidence": {
-    "official_job": 149545435686,
-    "official_artifact_id": 16460998340,
-    "official_zip_sha256": "2e313482804ca245187a76f69cb9565fccb05438893ece772c6be9f664dd1a8e",
+    "official_job": 150149978478,
+    "official_artifact_id": 16550731160,
+    "official_zip_sha256": "d9fb1fb4f6d9e84408438500778d327f8c48ce973c1c51c84e48139e469a52e6",
     "sha_inventory_files": 134,
     "host": {
       "platform": "linux",
@@ -68,31 +68,31 @@
       "os_id": "ubuntu",
       "os_version": "22.04",
       "kernel": "Linux 6.8.0-1073-azure #82~22.04.1-Ubuntu SMP Tue Oct 27 22:13:07 UTC 2026",
-      "node": "v24.22.3",
+      "node": "v24.23.0",
       "image_os": "ubuntu22",
-      "image_version": "20261129.378.1"
+      "image_version": "20261207.385.1"
     },
     "chrome": {
       "path": "/usr/bin/google-chrome",
-      "version": "Google Chrome 158.0.8127.88"
+      "version": "Google Chrome 158.0.8127.107"
     },
     "product": {
       "archive": "decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "051a18ade918fbbce182467207193784c3c5b12e55c60d54e0013c897c8d5dad",
+      "sha256": "f56e60a028fa9732bba96913ab7612b88fc624afbc0a0de7a061e74328260fc0",
       "root": "decision-browser-0.4.0-x86_64-unknown-linux-gnu",
       "file": "bin/decision-browser",
-      "binary_sha256": "ef6917768b2aaff88e746eff65f788b727c7fabe89dad4cb6184f322107b0795",
+      "binary_sha256": "bd65a904b301a584a85942976fcd839923130e576123dbe204068e21d8f50755",
       "members": 8
     },
     "harness": {
-      "archive": "decision-browser-product-matrix-818cff58-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "0a35ba25d5d38d9e4fe016fe751bcc8a6101ca38185f4c5621a6534dffaacaa3",
-      "root": "decision-browser-product-matrix-818cff58-x86_64-unknown-linux-gnu",
+      "archive": "decision-browser-product-matrix-a9186eac-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "fcf447e9e964d81a68d4ce7a4b7cd50875ac899c2ef838c33338bf77dad02470",
+      "root": "decision-browser-product-matrix-a9186eac-x86_64-unknown-linux-gnu",
       "file": "bin/product_matrix",
-      "binary_sha256": "3aa5efedea69dcd43b5db807e1fa109d847c8083d88ef2d46a171655eae768ed",
+      "binary_sha256": "5c46daf158fe4f1ba977455a065321d7a7cc07a605e389870de7f6af8a8a08bb",
       "members": 5
     },
-    "build_provenance_sha256": "a8738b9d457da276b95ff08a2f3862dbed2cd970104cee45c28a72431fa94234",
+    "build_provenance_sha256": "83ab05c1b37e41813a1538367656a2d1cc7bd002ab25193c434ee171a91bff58",
     "gates": [
       {
         "name": "python-free",
@@ -131,28 +131,28 @@
         "exit_code": 0
       }
     ],
-    "rust_tests_passed": 458,
+    "rust_tests_passed": 459,
     "headed_tests_passed": 2,
     "node_tests_passed": 73,
-    "t17_receipt_sha256": "1e7bc6eaa899f7a1e89158b6df1943af547c3b14d9f6d6778ac87c4250639bd0",
+    "t17_receipt_sha256": "b3b8f8db4ac4fd8b511a8a742d5a0af45749c6f72857dd404a3223ced75a94c9",
     "registrations_and_uninstalls": "raw baseline, both doctors, seeded settings and actual command verified",
     "artifact_bytes": 19,
     "artifact_sha256": "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1",
-    "artifact_id": "artifact-18f003e0bd73827e-2",
-    "artifact_path": "t17/installed-artifacts/c957777044b9f7ab6fc41abb163ae4e28059a34f406f4286ba2c4fa871d6aa33.bin",
-    "artifact_run_id": "run-18f003e03e1fa1ad-1",
+    "artifact_id": "artifact-18f042bff64f1ea9-2",
+    "artifact_path": "t17/installed-artifacts/68c0734f00b034798790e66abb983da5b2ab08134a74290d4ba085ffc80f9d14.bin",
+    "artifact_run_id": "run-18f042bf7dfead89-1",
     "owned_profile_files_retained": 0,
-    "installed_run_id": "run-18f003e03e1fa1ad-1",
-    "raw_browser_sha256": "7a18467f8dbebee714858d258bcddbec4e596a9ddddc0552b21640cc4c57bc5c",
+    "installed_run_id": "run-18f042bf7dfead89-1",
+    "raw_browser_sha256": "a34541a7c128c6d47e183b9063293bef65ae6edcde609748c116059d7ae4382f",
     "external_model_calls": 0,
     "paid_provider_calls": 0,
     "local_fixture_calls": 1
   },
-  "verifier_sha256": "9f42ae79454816e57beac549c841b75b7c79faf0b9c01d7e3a665b98bf187f62",
+  "verifier_sha256": "fce0556acb4373c0b2720de2490398c85d159b62e9e0db4ba85611411500f17b",
   "input_sha256": {
-    "original-t17.zip": "2e313482804ca245187a76f69cb9565fccb05438893ece772c6be9f664dd1a8e",
-    "run.json": "27389d24847b49f3711936d1fae5bafbe273f7159db5c2c01cd7d09fb969ea76",
-    "artifacts.json": "16b8314f8068225bb4d6f59015cab35c8c15adfe8a44f6afc4bf24965323b59b",
-    "jobs.json": "efe9a229ea0be1a43f2a75d8a06e03fc869bb8795a166c3177e940a7d694684e"
+    "official/original-t17.zip": "d9fb1fb4f6d9e84408438500778d327f8c48ce973c1c51c84e48139e469a52e6",
+    "official/run.json": "9771d2113275e03830bc52b873bd60dc807ef346ebda58dd62bfc27b5f70394f",
+    "official/artifacts.json": "435badc10523d2661f359ddc2b0c41d047c3c37d1bdd9f5d938f6b575bc5c606",
+    "official/jobs.json": "fa93aba5dca112d63617a843aaf5701689b2d9515d595dcabe84807f121d90fa"
   }
 }
