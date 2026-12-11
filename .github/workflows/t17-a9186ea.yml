@@ -1,0 +1,57 @@
+name: Decision Browser a9186ea Ubuntu T17
+
+"on":
+  push:
+    branches: [codex/t17-a9186ea-ubuntu-20261211]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: candidate-a9186ea-t17
+  cancel-in-progress: false
+
+jobs:
+  native-linux-amd64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/t17-a9186ea-ubuntu-20261211' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the reviewed candidate transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Select Node.js for the native verification helper
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24'
+
+      - name: Install the pinned Rust verification toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+
+      - name: Build native inputs from exact source and record actual hashes
+        run: |
+          set -euo pipefail
+          node ci/qualification-a9186ea/native/native-preflight.mjs prepare "$GITHUB_WORKSPACE" "$RUNNER_TEMP/native-a9186ea-evidence"
+
+      - name: Run native source, lifecycle and browser verification
+        run: bash ci/qualification-a9186ea/native/native-tests.sh
+
+      - name: Finalize native evidence
+        if: always()
+        run: node ci/qualification-a9186ea/native/native-preflight.mjs finalize "$GITHUB_WORKSPACE" "$RUNNER_TEMP/native-a9186ea-evidence"
+
+      - name: Upload native qualification evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: t17-a9186ea-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-a9186ea-evidence/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
