@@ -1,0 +1,37 @@
+name: f936ae0 Ubuntu native T16a readiness
+"on":
+  push:
+    branches: [codex/t16a-f936ae0-ubuntu-readiness-v2-20261212]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  readiness-linux-amd64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/t16a-f936ae0-ubuntu-readiness-v2-20261212' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13.5'
+      - name: Verify the candidate and portable payload
+        run: python -B ci/t16a-f936ae0-linux/validate.py
+      - name: Obtain the already qualified native package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B ci/t16a-f936ae0-linux/fetch_t17.py --output "$RUNNER_TEMP/t16a-f936ae0-input"
+      - name: Run native inventory and seven effectless fixture checks
+        run: bash ci/t16a-f936ae0-linux/run.sh
+      - name: Retain readiness evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: t16a-f936ae0-linux-readiness-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/t16a-f936ae0-evidence
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
