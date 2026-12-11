@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "source_commit": "f936ae02488c2540cd3931f57ba6a176701bfa30",
+  "source_tree": "c5dbaafb63655e339c0dab0fecfec4a82d377547",
+  "status": "T17_NATIVE_LIFECYCLE_PASSED_LINUX",
+  "original_candidate_manifest_sha256": "5f292e4d012295504b8f93d9591888f4f53abf0ca4919289a20af0f5a536ba85",
+  "platforms": {
+    "linux_amd64": {
+      "package": {
+        "sha256": "48226d0211dc77eb5ba8f56d33a210128576e457def85a98a511d7077e0a9855",
+        "bytes": 2949688,
+        "file": "decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "product": {
+        "sha256": "056c1d258e62b3021da56f5fec37a4316bbdaf0387a0c4f59ce594fdc93bbf5f",
+        "bytes": 7796520
+      },
+      "harness_archive": {
+        "sha256": "2837bd8f8e0f7a7146109d9190f21e58952ad8444de9cb2dd9329e9e329850d2",
+        "bytes": 784776,
+        "file": "decision-browser-product-matrix-f936ae02-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "harness": {
+        "sha256": "24e7ca9ae08a429e4594ca01758fa143e95443a2f5f9fea0c2472445e0b41f73",
+        "bytes": 2057656
+      }
+    }
+  },
+  "native_t17": {
+    "github_run_id": 48878540252,
+    "github_job_id": 150313627291,
+    "artifact_id": 16572381046,
+    "official_zip_sha256": "0cc4e36cd55dd54d55c89dc694dc640c23987b2a203c921d38effe2383dad252",
+    "original_receipt_sha256": "28d3f62c3066b48f822ad438409145a69c2c2262ddfcacd081bb6827cab55d43",
+    "runtime_verdict": "PASS"
+  }
+}

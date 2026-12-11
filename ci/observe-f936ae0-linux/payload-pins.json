@@ -1,0 +1,11 @@
+{
+  "fetch_t17.py": "71e27ccd2ed8dbc59832b5ab97dbd0b171e703ad293672fc5d6982fdd2f4352a",
+  "inputs/candidate_manifest.json": "13afb97a79906d02834b82be30b3a641e8691e1f0d3a1a0b62ac50eb2878561a",
+  "inputs/host-receipt.json": "c02defb5a7d95fe09668aba65fafdc3354a819f1a14f15bdc60efa7153be1935",
+  "launcher.py": "bb31231aa4b285054210eab1f844e19880eabb4294ca6c750da555f2abf387e5",
+  "passive.py": "11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460",
+  "producer-paths.json": "41f451c00be933b9e376a1f76e10e5771de141ccc31f53ffdd07d8da69ac8bff",
+  "run.py": "dc7f63c7bb5050068da97661482da2201885ad64dd8cb7b25ba57d95f6840d8a",
+  "trial.py": "676df22d96a7516112ca8a81fcbcea706486795271afd3901004a3a49f96839c",
+  "verify_t18_observation.py": "3852c5a94550f4e66c9c1d6cd1aa0f4de2f77e3fea53723eb649631e73d2f596"
+}

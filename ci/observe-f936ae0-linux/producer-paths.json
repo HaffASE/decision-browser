@@ -1,0 +1,13 @@
+[
+  ".github/workflows/observe-f936ae0-linux-keyless.yml",
+  "ci/observe-f936ae0-linux/fetch_t17.py",
+  "ci/observe-f936ae0-linux/inputs/candidate_manifest.json",
+  "ci/observe-f936ae0-linux/inputs/host-receipt.json",
+  "ci/observe-f936ae0-linux/launcher.py",
+  "ci/observe-f936ae0-linux/passive.py",
+  "ci/observe-f936ae0-linux/payload-pins.json",
+  "ci/observe-f936ae0-linux/producer-paths.json",
+  "ci/observe-f936ae0-linux/run.py",
+  "ci/observe-f936ae0-linux/trial.py",
+  "ci/observe-f936ae0-linux/verify_t18_observation.py"
+]
