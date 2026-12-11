@@ -1759,6 +1759,51 @@ if(JSON.stringify(observed)==JSON.stringify(['A','B','A']))document.querySelecto
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn t15_i05_initial_condition_aba() {
+    let page = Page::new(
+        r#"<!doctype html><form id="form">
+<label>Mode<select id="mode" name="mode"><option>A</option><option>B</option></select></label>
+</form><p id="status">Waiting</p>
+<script>const observed=[];
+document.querySelector('#mode').onchange=async()=>{
+const value=document.querySelector('#mode').value;observed.push(value);
+await fetch('/event',{method:'POST',body:JSON.stringify({name:'select',value})});
+if(JSON.stringify(observed)==JSON.stringify(['B','A']))document.querySelector('#status').textContent='Complete';};
+</script>"#,
+    );
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Wait"))
+            .unwrap()
+    });
+    let mut client = adapter.client();
+    let run = run(
+        &mut client,
+        page.request("Choose A then choose B then choose A.", json!({})),
+        &[],
+    );
+    assert_verified(&mut client, &run);
+    assert_rule_count(&run.result, "exact_choice", 2);
+    assert_eq!(run.result["usage"]["calls"], 0);
+    assert_eq!(run.result["usage"]["steps"], 2);
+    assert!(adapter.decisions.lock().unwrap().is_empty());
+    let phases = decisions_for_rule(&run.result, "exact_choice")
+        .into_iter()
+        .map(|line| trace_field(&line, "phase").unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(phases, ["1", "2"]);
+    assert_eq!(
+        *page.events.lock().unwrap(),
+        vec![
+            json!({"name":"select","value":"B"}),
+            json!({"name":"select","value":"A"})
+        ]
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn t15_i09_admission_unchanged() {
     let page = Page::new(
         r#"<!doctype html><button id="remove">Delete account</button>

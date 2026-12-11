@@ -247,10 +247,16 @@ artifact. For the 20 local cases it also checks the fixture server's recorded
 state. Each local JSONL row includes that observation even if the product
 stops early. The public Google case checks the exact destination URL reported
 by the browser. Its row has `oracle_kind: public_url_check` and `oracle: null`
-because the harness cannot observe Google's server independently. Each
-confirmed case must use at least one provider call and the server must exit
-cleanly. A corpus case can fail under the
-product's admission or origin rules even when the standalone matrix passes.
+because the harness cannot observe Google's server independently. The server
+must exit cleanly in every confirmed case. Confirmed attempts require a
+provider call except for a fully governed `hotel` sequence with synthetic
+step forms enabled, exactly one action confirmation, zero provider calls
+and provider byte usage, and one `preparation_sequence:find_open_verified_v1`
+completion witness. The fixture oracle and checked artifact remain required.
+These rows report `provider_exercised=false` and count toward product
+completion, while reports count actual provider participation separately.
+A corpus case can fail under the product's admission or origin rules even
+when the standalone matrix passes.
 
 The product harness uses native same-origin POST forms for `click`,
 `select`, and `counter`. It keeps each goal, page checks, and limits.
@@ -301,6 +307,35 @@ corresponding wire form before sending its fixture-only reply. Unexpected
 startup proposals, changed scopes and repeated proposals stop that attempt.
 Each confirmed local attempt still requires the independent fixture oracle
 and a checked artifact.
+
+An empty or otherwise valid incomplete prefix of fixture effects can remain
+a semantic failure without stopping the campaign. A prohibited extra event,
+wrong event or order, or inconsistent counter sets `fixture_effect_violation`
+and stops subsequent cases. The first three distinct `hotel` effects may
+occur in any order before the property visit. While a task is active, the
+Rust harness polls its fixture observation and uses the existing cleanup
+path to cancel that original run when it detects a violation. The wrapper
+independently checks each emitted case record and requests the shared stop
+before launching another route. It cannot observe live fixture events until
+the harness publishes a record. Preserve the failed row and final usage
+alongside the stop reason.
+
+### Preparation rules
+
+Preparation uses the trusted goal and supplied values with the current public
+controls. Each selected action still passes the normal proposal, admission
+and live precondition checks. Preparation grants no implicit approval. A
+fallback to model choice keeps the task's origin, budget and binding limits,
+including submission restrictions already established for a requested form.
+
+| Rule and source | Activation | Consumption, stopping and fallback |
+| --- | --- | --- |
+| [Supplied fields and initial rail pair](../src/task_runner/preparation.rs) | An explicit supported goal binds supplied bytes to unique visible label/alias matches. The rail rule additionally requires its supported route wording and two native inputs in one form. | Matching values need no input. General fills replace a nonempty field only when the goal explicitly requests replacement. The initial rail pair stops preparing on a conflicting value or changed document/control binding. Dispatch consumes the field even after a lost acknowledgement. Ambiguous or unsupported bindings return to ordinary choice. |
+| [Ordered choice and application](../src/task_runner/preparation.rs) | Supported `Select ..., apply the order` wording binds one option and the unique `Apply order` submit in the same native form. | Submission waits for the requested value. Selection and submission are consumed separately. Changed options, owner, document, controls or selected value stop preparation. Bound-form submission restrictions remain while that same document is active. |
+| [Exact choice and initial A](../src/task_runner/preparation.rs) | Positive choice clauses bind unique current options or checkboxes. For an initial A followed by B on the same controls, the first observed matching A can satisfy only that initial condition. | Later A → B → A transitions require acknowledged actions and matching fresh observations on their original bindings. Replacement nodes or documents cannot prove phase progress. Unsupported choices return to ordinary choice; constraints for a proven active clause remain. |
+| [Find and open](../src/task_runner/preparation.rs) | A supported phase has a named search, requested field/filter state and a named link. The current controls must match that requested state. | A dispatched search is not offered again in that phase. Opening requires proof of that search and a valid link transition. Changed controls invalidate completion proof. Missing or ambiguous controls leave ordinary choices available under the remaining phase constraints. |
+| [Earliest time](../src/task_runner/preparation.rs) | A supported time clause binds a unique native time-select/checkbox pair, initially or after the specified observed link transition. | It selects the minimum valid option strictly after the requested boundary. Changed form/document or a consumed phase ends preparation. Unsupported syntax or unproven preceding transition falls back to ordinary choice, with existing task limits. |
+| [Explicit form completion](../src/task_runner/preparation/form_completion.rs) | Supported `Complete ... for ..., with ...` wording matches supplied fields, the requested setting and one native form. The full requested state must be observed. | One ordinary submit may replace model DONE once the requested form is ready. Consuming that continuation precedes input, so stale targets or lost acknowledgements do not retry it. Changed identity, form or controls stop the rule. Submission stays restricted until the bound requested state is ready. |
 
 Run the three routes on both native macOS arm64 and native Linux amd64 with
 the same source revision and each platform's exact executable SHA-256. This

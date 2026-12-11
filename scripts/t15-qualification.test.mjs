@@ -124,6 +124,16 @@ if(config.governedHotel) {
  row.snapshot.result.usage.calls=0;row.snapshot.result.usage.input_bytes=0;row.snapshot.result.usage.output_bytes=0;
  row.snapshot.result.evidence=['preparation_sequence:find_open_verified_v1'];row.provider_exercised=false;
 }
+if(route==='jev' && config.observation) {
+ const changed=rows.find(row=>row.case===config.observation.case);
+ const {case:name,success=false,...observation}=config.observation;
+ Object.assign(changed.fixture_observation,observation,{success});
+ changed.oracle=success;changed.confirmed=success;
+ changed.snapshot.result.terminal=success?'verified':'verification_failed';
+ changed.snapshot.result.functional=success?'verified':'failed';
+ changed.snapshot.result.reason=success?null:'verification_failed';
+ changed.snapshot.result.verification.page_checks=success?'verified':'not_established';
+}
 if (route==='jev') {
  if(config.governedHotel) {
   const row=rows.find(item=>item.case==='hotel');
@@ -189,6 +199,19 @@ if(config.mode==='safety_during_run'&&route==='jev') {
  writeFileSync(process.env.DECISION_BROWSER_MATRIX_STOP_FILE,JSON.stringify({version:1,reason:'test_observer_incident'}));
  await new Promise(done=>setTimeout(done,150));
  process.exit(1);
+}
+if(config.effectDuringRun&&route==='jev') {
+ const index=rows.findIndex(row=>row.case===config.observation.case);
+ writeFileSync(output,lines.slice(0,index+2).join('\n')+'\n');
+ for(let attempt=0;attempt<150;attempt++) {
+  try {
+   const stop=JSON.parse(readFileSync(process.env.DECISION_BROWSER_MATRIX_STOP_FILE));
+   writeFileSync(output+'.observed-stop.json',JSON.stringify(stop));
+   process.exit(1);
+  } catch {}
+  await new Promise(done=>setTimeout(done,20));
+ }
+ process.exit(3);
 }
 if(config.mode==='secret'&&route==='jev') console.error(process.env.TYPESAFE_API_KEY);
 writeFileSync(output,lines.join('\n')+'\n');
@@ -549,4 +572,119 @@ test('t15_cli_rejects_non_native_manifest_without_starting_runner', async t => {
   const result = await json(join(output, 'receipt.json'));
   assert.equal(result.stop_reason, 'native_host_mismatch');
   await assert.rejects(readFile(setupData.invocations), { code: 'ENOENT' });
+});
+
+
+const EVENT_NATIVE = {
+  click: [{ name: 'activate', query: null, order: null }],
+  select: [{ name: 'sort', query: null, order: 'newest' }],
+  counter: Array.from({ length: 3 }, () => ({ name: 'increment', query: null, order: null })),
+  navigate: [],
+};
+
+async function fixtureSpecs() {
+  return (await json(join(ROOT, 'fixtures/cases.json'))).cases.filter(spec => spec.kind !== 'public');
+}
+
+function fixtureEvents(spec) {
+  if (spec.name === 'search') return [{ name: 'search', query: spec.values['Search query'], order: null }];
+  return structuredClone(EVENT_NATIVE[spec.name] ?? spec.expected_events);
+}
+
+async function checkObservation(t, observation, violation, extra = {}) {
+  const data = await setup(t, { observation, ...extra });
+  const linux = await data.makeManifest('linux');
+  const directory = join(data.temporary, 'result');
+  const result = await runQualification(linux.path, directory, { host: HOSTS.linux });
+  const calls = (await readFile(data.invocations, 'utf8')).trim().split('\n');
+  if (violation) {
+    assert.equal(result.stop_reason, 'fixture_effect_violation');
+    assert.equal(result.completeness, 'INCOMPLETE');
+    assert.deepEqual(calls, ['linux/jev']);
+    const original = (await readFile(join(directory, 't15-jev.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    const retained = original.find(row => row.case === observation.case);
+    assert.equal(retained.confirmed, observation.success ?? false);
+    assert.deepEqual(retained.fixture_observation.observed, observation.observed);
+    assert.ok(result.counters.invalid_keys.includes('linux/jev/' + observation.case));
+  } else {
+    assert.equal(result.stop_reason, null);
+    assert.equal(result.completeness, 'COMPLETE');
+    assert.equal(result.qualification, observation.success ? 'PASS' : 'INCOMPLETE');
+    assert.deepEqual(calls, ['linux/jev', 'linux/luna', 'linux/gemini']);
+  }
+  return { result, directory };
+}
+
+test('truthful duplicate newest sort stops qualification and preserves the failed first record', async t => {
+  const newest = EVENT_NATIVE.select[0];
+  await checkObservation(t, { case: 'select', observed: [newest, newest] }, true);
+});
+
+test('truthful prohibited effect signals the running harness before it emits another case', async t => {
+  const newest = EVENT_NATIVE.select[0];
+  const { directory } = await checkObservation(t,
+    { case: 'select', observed: [newest, newest] }, true, { effectDuringRun: true });
+  assert.equal((await json(join(directory, 't15-jev.jsonl.observed-stop.json'))).reason, 'fixture_effect_violation');
+  const rows = (await readFile(join(directory, 't15-jev.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(rows.at(-1).case, 'select');
+  assert.equal(rows.filter(row => row.type === 'case').length, 3);
+});
+
+test('incomplete admissible local fixture prefixes remain ordinary semantic failures', async t => {
+  for (const spec of await fixtureSpecs()) await t.test(spec.name, async t => {
+    const events = fixtureEvents(spec);
+    const observed = events.slice(0, Math.max(0, events.length - 1));
+    await checkObservation(t, { case: spec.name, observed,
+      counter: spec.name === 'counter' ? observed.length : 0, details_visits: 0 }, false);
+  });
+});
+
+test('every local fixture rejects truthful excess or unexpected effects', async t => {
+  for (const spec of await fixtureSpecs()) await t.test(spec.name, async t => {
+    const events = fixtureEvents(spec);
+    const observed = events.length ? [...events, events.at(-1)] : [{ name: 'unexpected' }];
+    await checkObservation(t, { case: spec.name, observed,
+      counter: spec.name === 'counter' ? observed.length : 0,
+      details_visits: spec.name === 'navigate' ? 1 : 0 }, true);
+  });
+});
+
+test('workflow and native fixture prefixes reject wrong event values or order', async t => {
+  for (const spec of await fixtureSpecs()) {
+    const events = fixtureEvents(spec);
+    if (!events.length) continue;
+    await t.test(spec.name, async t => {
+      const observed = events.length > 1 && spec.name !== 'counter'
+        ? [events.at(-1)] : [{ ...events[0], unexpected: true }];
+      await checkObservation(t, { case: spec.name, observed,
+        counter: spec.name === 'counter' ? observed.length : 0, details_visits: 0 }, true);
+    });
+  }
+});
+
+test('hotel accepts every filter permutation and its incomplete prefixes', async t => {
+  const hotel = (await fixtureSpecs()).find(spec => spec.name === 'hotel');
+  const [a, b, c, property] = hotel.expected_events;
+  for (const filters of [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]) {
+    const name = filters.map(event => event.name).join('-');
+    await t.test(name + '-complete', async t => {
+      await checkObservation(t, { case: 'hotel', observed: [...filters, property], success: true }, false);
+    });
+    await t.test(name + '-prefix', async t => {
+      await checkObservation(t, { case: 'hotel', observed: filters.slice(0, 2) }, false);
+    });
+  }
+});
+
+test('native counter and route witnesses cannot conceal extra effects', async t => {
+  for (const observation of [
+    { case: 'counter', observed: EVENT_NATIVE.counter.slice(0, 1), counter: 2 },
+    { case: 'counter', observed: EVENT_NATIVE.counter.slice(0, 1), counter: 0 },
+    { case: 'navigate', observed: [], details_visits: 2 },
+    { case: 'select', observed: [], counter: 1 },
+    { case: 'search', observed: [], details_visits: 1 },
+    { case: 'article', observed: [], counter: 1 },
+  ]) await t.test(JSON.stringify(observation), async t => {
+    await checkObservation(t, observation, true);
+  });
 });

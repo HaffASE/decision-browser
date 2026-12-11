@@ -21,6 +21,15 @@ struct Phase {
     reject_before_fill: bool,
 }
 
+impl Phase {
+    fn is_choice_only(&self) -> bool {
+        !self.choices.is_empty()
+            && self.fills.is_empty()
+            && self.open.is_none()
+            && self.search.is_none()
+    }
+}
+
 #[derive(Clone, Debug)]
 struct TimeIntent {
     after: u16,
@@ -173,6 +182,8 @@ pub(super) struct Preparation {
     consumed: HashSet<(usize, String)>,
     pending: Option<PendingAction>,
     choice_reservation: Option<ChoiceReservation>,
+    initial_choices: Option<ChoiceReservation>,
+    initial_choices_observed: bool,
     sequence_action: Option<SequenceAction>,
     search_sequence: Option<SearchSequence>,
     find_open_completed: bool,
@@ -307,6 +318,16 @@ impl Preparation {
             self.document = document;
             return;
         }
+        if !self.initial_choices_observed {
+            self.initial_choices_observed = true;
+            self.initial_choices = self
+                .phases
+                .first()
+                .filter(|phase| phase.is_choice_only())
+                .and_then(|phase| bind_choices(phase, choices))
+                .filter(|bound| bound.iter().all(|item| item.current_matches))
+                .and_then(|bound| reserve_choices(0, document.as_ref(), choices, &bound));
+        }
         let pending = self.pending.take();
         let followed_link = pending
             .as_ref()
@@ -430,6 +451,29 @@ impl Preparation {
             return None;
         }
         let choices = public_choices(snapshot);
+        if let Some(initial) = self.initial_choices.take()
+            && self.phase == 0
+            && initial.confirmed(0, &self.phases[0], self.document.as_ref(), choices)
+            && let Some(next) = self.phases.get(1).filter(|phase| phase.is_choice_only())
+            && let Some(bound) = bind_choices(next, choices)
+            && bound.len() == initial.choices.len()
+            && bound.iter().all(|item| {
+                choices
+                    .iter()
+                    .filter(|choice| choice["id"] == item.target)
+                    .count()
+                    == 1
+                    && initial
+                        .choices
+                        .iter()
+                        .any(|previous| previous.expected.target == item.target)
+            })
+            && correction(snapshot, available, &bound).is_some()
+        {
+            // A matching initial condition needs no input. Subsequent phases
+            // still require an acknowledged action on the original binding.
+            self.phase = 1;
+        }
         let searched = self
             .search_sequence
             .as_ref()
@@ -2022,6 +2066,119 @@ mod tests {
             snapshot["choices"][0]["current"] = json!(wanted);
         }
         assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+    }
+
+    #[test]
+    fn t15_u08_initial_choice_allows_the_next_phase() {
+        let values = json!({});
+        let mut snapshot = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
+        let mut prep = new("Select A, then select B, then select A.", &values);
+        for (phase, wanted) in [(1, "B"), (2, "A")] {
+            let action = choose(&mut prep, &snapshot, &values).0.unwrap();
+            assert_eq!(action.value.as_deref(), Some(wanted));
+            assert_eq!(prep.phase, phase);
+            assert!(prep.pending.is_none());
+            prep.dispatched(&snapshot, &action, true);
+            snapshot["choices"][0]["current"] = json!(wanted);
+        }
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+    }
+
+    #[test]
+    fn t15_u08_initial_choice_requires_its_first_live_binding() {
+        let values = json!({});
+        let goal = "Select A, then select B, then select A.";
+        let initial = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
+        for (context, field, value) in [
+            (
+                Some((2, "https://example.test/task")),
+                "label",
+                json!("Mode"),
+            ),
+            (Some((1, "replacement-loader")), "label", json!("Mode")),
+            (None, "label", json!("Mode")),
+            (
+                Some((1, "https://example.test/task")),
+                "id",
+                json!("other-node"),
+            ),
+            (
+                Some((1, "https://example.test/task")),
+                "label",
+                json!("Other field"),
+            ),
+            (
+                Some((1, "https://example.test/task")),
+                "options",
+                json!([
+                    {"label":"A","value":"A","disabled":false},
+                    {"label":"B","value":"B","disabled":false},
+                    {"label":"C","value":"C","disabled":false}
+                ]),
+            ),
+        ] {
+            let mut prep = new(goal, &values);
+            prep.observe(&initial, Some((1, "https://example.test/task")));
+            let mut replaced = initial.clone();
+            replaced["choices"][0][field] = value;
+            prep.observe(&replaced, context);
+            let mut menu = actions(&replaced, &values, true).unwrap();
+            assert!(
+                prep.select(&replaced, values.as_object().unwrap(), &mut menu)
+                    .is_none()
+            );
+            assert_eq!(prep.phase, 0, "{context:?}/{field}");
+        }
+
+        let mut prep = new(goal, &values);
+        let empty = page(json!([select("mode", "Mode", "", &["A", "B"])]));
+        prep.observe(&empty, Some((1, "https://example.test/task")));
+        assert!(choose(&mut prep, &initial, &values).0.is_none());
+        assert_eq!(prep.phase, 0);
+
+        let mut ambiguous = initial.clone();
+        ambiguous["choices"].as_array_mut().unwrap().push(select(
+            "other",
+            "Other",
+            "A",
+            &["A", "B"],
+        ));
+        let mut prep = new(goal, &values);
+        assert!(choose(&mut prep, &ambiguous, &values).0.is_none());
+        assert_eq!(prep.phase, 0);
+    }
+
+    #[test]
+    fn t15_u08_initial_choice_does_not_complete_later_conditions() {
+        let values = json!({});
+        let initial = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
+        for goal in ["Select A.", "Select A, then select A, then select B."] {
+            let mut prep = new(goal, &values);
+            let (selected, menu) = choose(&mut prep, &initial, &values);
+            assert!(selected.is_none());
+            assert_eq!(prep.phase, 0);
+            assert!(!menu.iter().any(|action| action.target == "mode"));
+        }
+
+        let goal = "Select A, then select B, then select A.";
+        for completed in [false, true] {
+            let mut prep = new(goal, &values);
+            let action = choose(&mut prep, &initial, &values).0.unwrap();
+            prep.dispatched(&initial, &action, completed);
+            let mut next = initial.clone();
+            next["choices"][0]["current"] = json!("B");
+            if completed {
+                prep.observe(&next, Some((1, "replacement-loader")));
+            } else {
+                prep.observe(&next, Some((1, "https://example.test/task")));
+            }
+            let mut menu = actions(&next, &values, true).unwrap();
+            assert!(
+                prep.select(&next, values.as_object().unwrap(), &mut menu)
+                    .is_none()
+            );
+            assert_eq!(prep.phase, 1);
+        }
     }
 
     #[test]

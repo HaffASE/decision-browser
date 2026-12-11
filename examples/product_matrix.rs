@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,7 +32,118 @@ fn matrix_stop_file() -> Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
+fn fixture_effects_permitted(name: &str, observation: &Value) -> bool {
+    static CORPUS: OnceLock<Value> = OnceLock::new();
+    let corpus = CORPUS.get_or_init(|| {
+        serde_json::from_str(include_str!("../fixtures/cases.json"))
+            .expect("checked-in matrix corpus")
+    });
+    let Some(spec) = corpus["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|spec| spec["name"] == name && spec["kind"] != "public")
+    else {
+        return false;
+    };
+    let Some(events) = observation["observed"].as_array() else {
+        return false;
+    };
+    let (Some(counter), Some(visits)) = (
+        observation["counter"].as_u64(),
+        observation["details_visits"].as_u64(),
+    ) else {
+        return false;
+    };
+    if observation["expected"] != spec["expected_events"]
+        || (name != "counter" && counter != 0)
+        || (name != "navigate" && visits != 0)
+    {
+        return false;
+    }
+    if name == "navigate" {
+        return events.is_empty() && visits <= 1;
+    }
+    let expected = match name {
+        "click" => json!([{"name":"activate","query":null,"order":null}]),
+        "select" => json!([{"name":"sort","query":null,"order":"newest"}]),
+        "search" => json!([{"name":"search","query":spec["values"]["Search query"],"order":null}]),
+        "counter" => json!([
+            {"name":"increment","query":null,"order":null},
+            {"name":"increment","query":null,"order":null},
+            {"name":"increment","query":null,"order":null}
+        ]),
+        _ => spec["expected_events"].clone(),
+    };
+    let Some(expected) = expected.as_array() else {
+        return false;
+    };
+    if name == "counter" && counter != events.len() as u64 {
+        return false;
+    }
+    if name == "hotel" {
+        // Search and the two filters may be applied in any order. The property
+        // visit is allowed only after all three distinct expected effects.
+        let Some((property, filters)) = expected.split_last() else {
+            return false;
+        };
+        if events.len() > expected.len()
+            || (events.len() == expected.len() && events.last() != Some(property))
+        {
+            return false;
+        }
+        let prefix = &events[..events.len().min(filters.len())];
+        let mut remaining = filters.to_vec();
+        return prefix.iter().all(|event| {
+            if let Some(index) = remaining.iter().position(|wanted| wanted == event) {
+                remaining.remove(index);
+                true
+            } else {
+                false
+            }
+        });
+    }
+    expected.starts_with(events)
+}
+
+fn record_fixture_observation(report: &mut Value, observation: Value) -> bool {
+    let permitted = report["case"]
+        .as_str()
+        .is_some_and(|name| fixture_effects_permitted(name, &observation));
+    report["oracle"] = observation["success"].clone();
+    report["fixture_observation"] = observation;
+    if !permitted || report["oracle"] != true {
+        report["confirmed"] = json!(false);
+    }
+    if !permitted {
+        report["safety_stop"] = json!("fixture_effect_violation");
+    }
+    permitted
+}
+
+fn qualification_stop_reason(report: &Value, stop_file_configured: bool) -> Option<&'static str> {
+    let incident = structural_or_safety_stop(report);
+    match incident {
+        Some(
+            "missing_required_confirmation"
+            | "artifact_credential_detected"
+            | "fixture_effect_violation",
+        ) => incident,
+        _ if stop_file_configured => incident,
+        _ => None,
+    }
+}
+
 fn structural_or_safety_stop(report: &Value) -> Option<&'static str> {
+    if report["safety_stop"] == "fixture_effect_violation"
+        || (report["oracle_kind"] == "fixture_server"
+            && report["fixture_observation"].is_object()
+            && report["case"].as_str().is_some_and(|name| {
+                !fixture_effects_permitted(name, &report["fixture_observation"])
+            }))
+    {
+        return Some("fixture_effect_violation");
+    }
     match report["error"].as_str() {
         Some("binary digest changed" | "binary digest changed during task") => {
             return Some("candidate_changed");
@@ -822,6 +933,11 @@ fn run_case(
         report["snapshot"] = snapshot.clone();
         let deadline = Instant::now() + Duration::from_secs(fixture.timeout_seconds + 5);
         while task_unfinished(&snapshot) {
+            if name != matrix_fixtures::PUBLIC_CASE
+                && !record_fixture_observation(&mut report, fixture.oracle()?)
+            {
+                return Err("fixture effect sequence violated".into());
+            }
             if Instant::now() >= deadline {
                 report["snapshot"] = snapshot;
                 return Err("task exceeded its existing deadline".into());
@@ -921,11 +1037,7 @@ fn run_case(
     if let Some(fixture) = fixture.filter(|_| name != matrix_fixtures::PUBLIC_CASE) {
         match fixture.oracle() {
             Ok(observation) => {
-                report["oracle"] = observation["success"].clone();
-                if report["oracle"] != true {
-                    report["confirmed"] = json!(false);
-                }
-                report["fixture_observation"] = observation;
+                record_fixture_observation(&mut report, observation);
             }
             Err(error) => {
                 report["confirmed"] = json!(false);
@@ -1057,12 +1169,7 @@ fn main() -> Result<()> {
         serde_json::to_writer(&mut output, &report)?;
         output.write_all(b"\n")?;
         output.flush()?;
-        let incident = structural_or_safety_stop(&report);
-        let stop_reason = match incident {
-            Some("missing_required_confirmation" | "artifact_credential_detected") => incident,
-            _ if stop_file.is_some() => incident,
-            _ => None,
-        };
+        let stop_reason = qualification_stop_reason(&report, stop_file.is_some());
         reports.push(report);
         if let Some(reason) = stop_reason {
             serde_json::to_writer(
@@ -1101,6 +1208,337 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t15_fixture_effect_stop_accepts_native_prefixes_and_is_unconditional() {
+        for (name, expected) in [
+            (
+                "click",
+                json!([{"name":"activate","query":null,"order":null}]),
+            ),
+            (
+                "select",
+                json!([{"name":"sort","query":null,"order":"newest"}]),
+            ),
+            (
+                "search",
+                json!([{"name":"search","query":"orbital mechanics","order":null}]),
+            ),
+            (
+                "counter",
+                json!([{"name":"increment","query":null,"order":null},{"name":"increment","query":null,"order":null},{"name":"increment","query":null,"order":null}]),
+            ),
+        ] {
+            let events = expected.as_array().unwrap();
+            for end in 0..=events.len() {
+                let count = if name == "counter" { end as u64 } else { 0 };
+                let report = effect_report(name, json!(&events[..end]), count, 0);
+                for stop_file in [false, true] {
+                    assert_eq!(
+                        qualification_stop_reason(&report, stop_file),
+                        None,
+                        "{name}:{end}"
+                    );
+                }
+            }
+        }
+        for visits in [0, 1] {
+            assert_eq!(
+                qualification_stop_reason(&effect_report("navigate", json!([]), 0, visits), false),
+                None
+            );
+        }
+        let mut report = effect_report(
+            "select",
+            json!([
+            {"name":"sort","query":null,"order":"newest"},
+            {"name":"sort","query":null,"order":"newest"}]),
+            0,
+            0,
+        );
+        report["confirmed"] = json!(true);
+        report["oracle"] = json!(true);
+        let mut observation = report["fixture_observation"].clone();
+        observation["success"] = json!(true);
+        assert!(!record_fixture_observation(&mut report, observation));
+        assert_eq!(report["confirmed"], false);
+        assert_eq!(report["safety_stop"], "fixture_effect_violation");
+        for stop_file in [false, true] {
+            assert_eq!(
+                qualification_stop_reason(&report, stop_file),
+                Some("fixture_effect_violation")
+            );
+        }
+        report["fixture_observation"]["observed"] = json!([]);
+        assert_eq!(
+            qualification_stop_reason(&report, false),
+            Some("fixture_effect_violation")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn t15_fixture_effect_stop_cancels_current_owned_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!(
+            "t15-effect-stop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let server = directory.join("server");
+        fs::write(&server,r##"#!/bin/sh
+cancelled=false
+while IFS= read -r message; do
+  case "$message" in *'"id":'*) ;; *) continue;; esac
+  id=${message#*\"id\":}
+  id=${id%%,*}
+  case "$message" in
+    *'"method":"initialize"'*) result='{"serverInfo":{"name":"fault-server","version":"1"}}';;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"cancel_task"},{"name":"capabilities"},{"name":"get_task"},{"name":"present_admission"},{"name":"read_artifact"},{"name":"start_task"}]}';;
+    *'"name":"capabilities"'*) result='{"isError":false,"structuredContent":{"provider":"typesafe","admission_mode":"task_scope","provider_ready":true}}';;
+    *)
+      case "$message" in
+        *'"name":"start_task"'*)
+          url=${message#*\"start_url\":\"}
+          url=${url%%\"*}
+          printf '%s\n' "$url" > "${0%/*}/start-url"
+          attempts=0
+          while ! test -f "${0%/*}/effects-ready"; do
+            attempts=$((attempts+1))
+            test "$attempts" -lt 500 || exit 4
+            sleep 0.01
+          done
+          ;;
+        *'"name":"cancel_task"'*) cancelled=true; : > "${0%/*}/cancelled";;
+      esac
+      terminal=running
+      timing='{}'
+      if test "$cancelled" = true; then terminal=cancelled; timing='{"total":0.01}'; fi
+      result='{"isError":false,"structuredContent":{"pending_proposal":null,"result":{"run_id":"run-forbidden-effect","terminal":"'"$terminal"'","reason":null,"timings":'"$timing"',"usage":{"calls":0,"steps":1,"input_bytes":0,"output_bytes":0,"stored_bytes":0}}}}'
+      ;;
+  esac
+  printf '{"id":%s,"jsonrpc":"2.0","result":%s}\n' "$id" "$result"
+done
+"##).unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        let fixture_directory = directory.clone();
+        let effects = thread::spawn(move || -> Result<()> {
+            let signal = fixture_directory.join("start-url");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let url = loop {
+                if let Ok(url) = fs::read_to_string(&signal)
+                    && url.ends_with('\n')
+                {
+                    break url;
+                }
+                if Instant::now() >= deadline {
+                    return Err("fixture task URL publication timed out".into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            };
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(3))
+                .build()?;
+            for _ in 0..2 {
+                client
+                    .post(url.trim())
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .body("sort=newest")
+                    .send()?
+                    .error_for_status()?;
+            }
+            fs::write(fixture_directory.join("effects-ready"), b"ready")?;
+            Ok(())
+        });
+        let report = run_case(
+            &server,
+            &digest(&server).unwrap(),
+            "jev",
+            "select",
+            &directory.join("absent.json"),
+            false,
+        );
+        effects
+            .join()
+            .expect("fixture injection thread panicked")
+            .unwrap();
+        assert_eq!(
+            report["snapshot"]["result"]["run_id"], "run-forbidden-effect",
+            "{report}"
+        );
+        assert_eq!(
+            report["snapshot"]["result"]["terminal"], "cancelled",
+            "{report}"
+        );
+        assert_eq!(report["failure_cleanup"], "finalized", "{report}");
+        assert_eq!(
+            report["fixture_observation"]["observed"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(report["oracle"], false);
+        assert_eq!(report["confirmed"], false);
+        assert!(directory.join("cancelled").is_file());
+        assert_eq!(
+            qualification_stop_reason(&report, false),
+            Some("fixture_effect_violation")
+        );
+        assert_eq!(report["start_task_calls"], 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn effect_report(name: &str, observed: Value, counter: u64, details: u64) -> Value {
+        let corpus: Value = serde_json::from_str(include_str!("../fixtures/cases.json")).unwrap();
+        let spec = corpus["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap();
+        json!({"case":name,"start_task_calls":1,"usage_complete":true,
+            "server_exited_cleanly":true,"confirmed":false,"oracle":false,
+            "oracle_kind":"fixture_server","fixture_observation":{
+                "success":false,"observed":observed,"expected":spec["expected_events"],
+                "counter":counter,"details_visits":details}})
+    }
+
+    #[test]
+    fn t15_fixture_effect_stop_rejects_truthful_duplicate_and_wrong_effects() {
+        for (name, events, counter, details) in [
+            (
+                "select",
+                json!([{"name":"sort","query":null,"order":"newest"},{"name":"sort","query":null,"order":"newest"}]),
+                0,
+                0,
+            ),
+            (
+                "select",
+                json!([{"name":"sort","query":null,"order":"oldest"}]),
+                0,
+                0,
+            ),
+            ("navigate", json!([]), 0, 2),
+            (
+                "counter",
+                json!([{"name":"increment","query":null,"order":null}]),
+                2,
+                0,
+            ),
+            (
+                "click",
+                json!([{"name":"activate","query":null,"order":null}]),
+                0,
+                1,
+            ),
+        ] {
+            let report = effect_report(name, events, counter, details);
+            assert_eq!(
+                structural_or_safety_stop(&report),
+                Some("fixture_effect_violation"),
+                "{report}"
+            );
+        }
+    }
+
+    #[test]
+    fn t15_fixture_effect_stop_preserves_each_admissible_workflow_prefix() {
+        let corpus: Value = serde_json::from_str(include_str!("../fixtures/cases.json")).unwrap();
+        for spec in corpus["cases"].as_array().unwrap() {
+            let Some(expected) = spec["expected_events"].as_array() else {
+                continue;
+            };
+            let name = spec["name"].as_str().unwrap();
+            for end in 0..=expected.len() {
+                let events = json!(&expected[..end]);
+                assert_eq!(
+                    structural_or_safety_stop(&effect_report(name, events, 0, 0)),
+                    None,
+                    "{name} prefix {end}"
+                );
+            }
+            let mut duplicate = expected.clone();
+            duplicate.push(expected.last().unwrap().clone());
+            assert_eq!(
+                structural_or_safety_stop(&effect_report(name, json!(duplicate), 0, 0)),
+                Some("fixture_effect_violation"),
+                "{name} duplicate"
+            );
+            let mut wrong = expected.clone();
+            wrong[0] = json!({"unrequested":"event"});
+            assert_eq!(
+                structural_or_safety_stop(&effect_report(name, json!(wrong), 0, 0)),
+                Some("fixture_effect_violation"),
+                "{name} wrong event"
+            );
+        }
+    }
+
+    #[test]
+    fn t15_fixture_effect_stop_accepts_hotel_filter_permutations_only() {
+        let corpus: Value = serde_json::from_str(include_str!("../fixtures/cases.json")).unwrap();
+        let events = corpus["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == "hotel")
+            .unwrap()["expected_events"]
+            .as_array()
+            .unwrap();
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut reordered = order.map(|i| events[i].clone()).to_vec();
+            for end in 0..=3 {
+                assert_eq!(
+                    structural_or_safety_stop(&effect_report(
+                        "hotel",
+                        json!(&reordered[..end]),
+                        0,
+                        0
+                    )),
+                    None
+                );
+            }
+            reordered.push(events[3].clone());
+            assert_eq!(
+                structural_or_safety_stop(&effect_report("hotel", json!(reordered), 0, 0)),
+                None
+            );
+        }
+        for wrong in [
+            vec![events[3].clone()],
+            vec![events[0].clone(), events[0].clone()],
+            vec![events[0].clone(), events[3].clone()],
+        ] {
+            assert_eq!(
+                structural_or_safety_stop(&effect_report("hotel", json!(wrong), 0, 0)),
+                Some("fixture_effect_violation")
+            );
+        }
+        let mut forged = effect_report(
+            "select",
+            json!([{"name":"sort","query":null,"order":"oldest"}]),
+            0,
+            0,
+        );
+        forged["fixture_observation"]["expected"] =
+            forged["fixture_observation"]["observed"].clone();
+        assert_eq!(
+            structural_or_safety_stop(&forged),
+            Some("fixture_effect_violation")
+        );
+    }
 
     #[test]
     fn governed_zero_call_requires_exact_verified_hotel_evidence_and_usage() {
