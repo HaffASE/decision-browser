@@ -1,0 +1,29 @@
+{
+  "source_commit": "f936ae02488c2540cd3931f57ba6a176701bfa30",
+  "source_tree": "c5dbaafb63655e339c0dab0fecfec4a82d377547",
+  "files": {
+    ".github/workflows/t16a-f936ae0-ubuntu-readiness.yml": "9057c874abb5a2ed191cedde0beed87926a97877a14a229e2bc2273fd0c38e36",
+    "ci/t16a-f936ae0-linux/chrome_smoke.py": "810193534d9020c9a4d8c3efab2f1e832af59cb01dc2bf5db4c7d10ae00394ae",
+    "ci/t16a-f936ae0-linux/fetch_t17.py": "fc3fe7496541e645759e302665a76588da85dc2c3ed6b7a64bee66320f1c7b31",
+    "ci/t16a-f936ae0-linux/fixture/Cargo.lock": "b80cc26c91e3f46e50216eb342728d5b4f13e0866ac15c911f847d2108fc9b68",
+    "ci/t16a-f936ae0-linux/fixture/Cargo.toml": "78dbb01d3912c2ba1b428ba297057dc8d2794f29c5b47a5cd13be7fc846e505f",
+    "ci/t16a-f936ae0-linux/fixture/frozen/examples/browser-control/settle.html": "4c2f7e29787052dfe7dcf1a10847aec7e599bf588d6bbabbd5ef4098d4c1f9f8",
+    "ci/t16a-f936ae0-linux/fixture/frozen/fixtures/cases.json": "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e",
+    "ci/t16a-f936ae0-linux/fixture/frozen/fixtures/workflows.html": "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503",
+    "ci/t16a-f936ae0-linux/fixture/frozen/src/matrix_fixtures.rs": "059123d79ae7f939de3485d85f444dd9a909ac673836e44ae70b84e6650c8f25",
+    "ci/t16a-f936ae0-linux/fixture/src/main.rs": "ffb309a125c7fbb47edefe501177c36af88a2fa8d8f0632ec935fc4183ae1c4e",
+    "ci/t16a-f936ae0-linux/frozen-sources.json": "a7840bc3fdf94edb7ee646461261557c6d72eb80708ce627ea921a06d3521c39",
+    "ci/t16a-f936ae0-linux/harness/app_probe.py": "7910bd8f2216839eb8f7b7455b37cd0e620a31ba87ada79746392132db400d11",
+    "ci/t16a-f936ae0-linux/harness/binding.py": "92cca45b723b66808c9b46e16935faa6f9df55d196b70db8cd9a5fbfa59d0085",
+    "ci/t16a-f936ae0-linux/harness/launch.py": "bfe841fe334b7a9a695f2431aefbe8e2d55fea14a10e93c26cc8d32f73c0e3d6",
+    "ci/t16a-f936ae0-linux/harness/mcp_recording_proxy.py": "f8e7d0c1ab305245a4404bb5342a9249d12c3f3af17ccbc1894ff404bbc8a9ad",
+    "ci/t16a-f936ae0-linux/harness/native_install.py": "e945100b0079fe47e52fe55cea1294469290d98dd64eacd359dbe62fdc781ca7",
+    "ci/t16a-f936ae0-linux/harness/priorities.py": "4974692da7c4061a03dc94bbcd668b806063aa376d811e673a20099e9e087038",
+    "ci/t16a-f936ae0-linux/harness/source-tools.json": "e60067d1222111efeca1ccc9e6640bb9df89a845583e64f4f2969efc2e6a29c6",
+    "ci/t16a-f936ae0-linux/harness/support.py": "47a1cadbe65058b92b5614a97c42e19af933d4695b8048e10d814f5673481a31",
+    "ci/t16a-f936ae0-linux/harness/verify.py": "e045bb5bab090ca63ed6f849ade9ac0929ad541874b3e663496840703e896c79",
+    "ci/t16a-f936ae0-linux/prepare.py": "66d91903b5f9d1b450dceed778ffb3ea35525ba9ad01a7d33e4f2fb5bf563bd7",
+    "ci/t16a-f936ae0-linux/run.sh": "66b4f0c872598ce4b2c8da25e9fa2765adbd88c53656685b35f6115da6582984",
+    "ci/t16a-f936ae0-linux/validate.py": "4c33ae63ea6109bcc415335b40b100e3924eaf1ebe750cd5573cde6d72e45979"
+  }
+}
