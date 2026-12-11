@@ -1,0 +1,104 @@
+name: Decision Browser 818cff5 Ubuntu original seven native task scope
+
+"on":
+  push:
+    branches: [codex/t16-task-scope-818cff5-linux-keyless-20261211]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  t16-task-scope-linux-amd64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/t16-task-scope-818cff5-linux-keyless-20261211' && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == 1
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact transport
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify exact source and permitted additions
+        shell: bash
+        run: |
+          python3.10 -B - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import platform
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True)
+
+          env = os.environ
+          event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
+          head = env["GITHUB_SHA"]
+          source = "818cff58f1db11a4ad80440168cd6987c4cea61c"
+          tree = "a83a674f10d9f9527a5e733b73ace7a9232b3787"
+          ref = "refs/heads/codex/t16-task-scope-818cff5-linux-keyless-20261211"
+          release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
+          assert platform.machine() == "x86_64" and env["RUNNER_ARCH"] == "X64"
+          assert env["RUNNER_OS"] == "Linux" and env["RUNNER_ENVIRONMENT"] == "github-hosted"
+          assert release["ID"].strip('"') == "ubuntu" and release["VERSION_ID"].strip('"') == "22.04"
+          assert env["GITHUB_REPOSITORY"] == "HaffASE/decision-browser" and env["GITHUB_EVENT_NAME"] == "push"
+          assert env["GITHUB_REF"] == event["ref"] == ref and env["GITHUB_RUN_ATTEMPT"] == "1"
+          assert event["before"] == "0" * 40 and event["after"] == head and event["forced"] is False
+          assert git("rev-parse", "HEAD").strip() == head and git("rev-list", "--parents", "-n", "1", head).split() == [head, source]
+          assert git("rev-parse", source + "^{tree}").strip() == tree
+          assert len(git("ls-tree", "-r", "--name-only", source).splitlines()) == 625
+          paths = {".github/workflows/t16-task-scope-818cff5-linux-keyless.yml"}
+          paths.update("ci/t16-task-scope-818cff5-linux/" + name for name in (
+              "app-server-installed-probe.py",
+              "audit-seven.py",
+              "extract_codex.py",
+              "fetch_t17.py",
+              "fixture-host.rs",
+              "frozen-sources.json",
+              "frozen/examples/browser-control/settle.html",
+              "frozen/fixtures/cases.json",
+              "frozen/fixtures/workflows.html",
+              "frozen/src/matrix_fixtures.rs",
+              "input-provenance.json",
+              "mcp_recording_proxy.py",
+              "priorities.py",
+              "run.sh",
+              "seal_evidence.py",
+              "seven-probe.py",
+              "test_payload.py",
+              "validate_inputs.py",
+          ))
+          changes = git("diff", "--name-status", "--no-renames", "-z", source, head).split("\0")[:-1]
+          assert changes[::2] == ["A"] * len(paths) and set(changes[1::2]) == paths
+          assert not git("status", "--porcelain", "--untracked-files=all")
+          print(json.dumps({"source_commit": source, "source_tree": tree,
+                            "transport_commit": head, "added_files": len(paths), "run_attempt": 1}))
+          PY
+
+      - name: Set up Python for the native Codex client
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13.5'
+
+      - name: Fetch the retained official Ubuntu package and fixture helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B ci/t16-task-scope-818cff5-linux/fetch_t17.py --output "$RUNNER_TEMP/t16-task-scope-818cff5-input"
+
+      - name: Run seven original fixtures through native Codex
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B ci/t16-task-scope-818cff5-linux/test_payload.py
+          bash ci/t16-task-scope-818cff5-linux/run.sh
+
+      - name: Retain original task evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: t16-task-scope-818cff5-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ github.workspace }}/t16-task-scope-evidence/
+          if-no-files-found: error
+          retention-days: 14
