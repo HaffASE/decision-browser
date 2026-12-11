@@ -1,0 +1,153 @@
+{
+  "status": "SEALED_MACOS_RESULTS_AND_PORTABLE_LINUX_HANDOFF",
+  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "source_tree": "a83a674f10d9f9527a5e733b73ace7a9232b3787",
+  "verification_sha256": "014049e0ca73d1c999bd4475d10b122a4da528924ef830063168619aa78e2f55",
+  "portable_files": {
+    "driver.py": {
+      "sha256": "bcc5b004db970fc0c864161a121eea46bffec4d4c6efec89840f2a5268f206ba",
+      "bytes": 18450
+    },
+    "priorities.py": {
+      "sha256": "4974692da7c4061a03dc94bbcd668b806063aa376d811e673a20099e9e087038",
+      "bytes": 1790
+    },
+    "verify.py": {
+      "sha256": "7991db268eae8cf4122652a85ff9354eace319e134f605212219a3a29fef4f56",
+      "bytes": 12239
+    },
+    "harness/main.rs": {
+      "sha256": "1ecf389b05b8484068da73bb0dda5429dffa7be31b2133753a34c84c81dee96c",
+      "bytes": 31018
+    },
+    "harness/Cargo.toml": {
+      "sha256": "543edec54245c86ed13e08302837c53d8050ca1482961d202e0c9739c7d39d67",
+      "bytes": 286
+    },
+    "harness/Cargo.lock": {
+      "sha256": "b9d81197baa78265155bc6d435bee545340748e4555b3ca7f8739dc530621d7f",
+      "bytes": 23400
+    },
+    "harness/frozen/examples/browser-control/settle.html": {
+      "sha256": "4c2f7e29787052dfe7dcf1a10847aec7e599bf588d6bbabbd5ef4098d4c1f9f8",
+      "bytes": 3129
+    },
+    "harness/frozen/fixtures/cases.json": {
+      "sha256": "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e",
+      "bytes": 46079
+    },
+    "harness/frozen/fixtures/workflows.html": {
+      "sha256": "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503",
+      "bytes": 8229
+    },
+    "harness/frozen/src/matrix_fixtures.rs": {
+      "sha256": "059123d79ae7f939de3485d85f444dd9a909ac673836e44ae70b84e6650c8f25",
+      "bytes": 55899
+    }
+  },
+  "case_semantics_callable": "verify.verify_case(name, spec, binary_sha, harness_sha, root=evidence_root, expected_platform=\"linux\", expected_architecture=\"x86_64\")",
+  "original_diagnostic": "legacy confirmed rejects Hotel usage.calls=0; preserved raw and exit1 original. Semantic verifier proves7/7 without a retry.",
+  "required_linux_adaptations": [
+    "driver.chrome_pids executable path for Chrome on Ubuntu",
+    "driver runtime root prefix",
+    "native installation and source/ELF/archive binding",
+    "compile frozen harness from pinned Cargo.lock"
+  ],
+  "harness_build_command": [
+    "cargo",
+    "build",
+    "--offline",
+    "--locked",
+    "--manifest-path",
+    "harness/Cargo.toml",
+    "--target-dir",
+    "OWN_TARGET"
+  ],
+  "runtime_command": [
+    "python3",
+    "-B",
+    "driver.py",
+    "--binary",
+    "EXACT_INSTALLED_BINARY",
+    "--harness",
+    "OWN_TARGET/debug/standard-form-control",
+    "--fixtures",
+    "harness/frozen/fixtures",
+    "--chrome",
+    "NATIVE_CHROME",
+    "--output",
+    "first-attempts",
+    "--revision",
+    "818cff58f1db11a4ad80440168cd6987c4cea61c",
+    "--runtime-root",
+    "OWN_RUNTIME",
+    "--workers",
+    "1",
+    "--cases",
+    "calendar",
+    "hotel",
+    "autocomplete",
+    "consent",
+    "delayed_menu",
+    "below_fold",
+    "article",
+    "--arms",
+    "standard_approve"
+  ],
+  "paid_calls": 0,
+  "external_provider_calls": 0,
+  "human_T16": "PENDING",
+  "legacy_portable_source_commit": "aa87ece2878ded0b08362456d49e79d7a4ffd799",
+  "portable_files_scope": "Previously approved Ubuntu adapter and semantic verify_case implementation, fixture bytes equal exact818. This preserves original driver and verifier bytes.",
+  "current_mac_files": {
+    "driver.py": {
+      "sha256": "94a859c3749eba70a384e9175a7ead3008b6a145240d401f0ba1eb4d358d635f",
+      "bytes": 18705
+    },
+    "priorities.py": {
+      "sha256": "4974692da7c4061a03dc94bbcd668b806063aa376d811e673a20099e9e087038",
+      "bytes": 1790
+    },
+    "verify.py": {
+      "sha256": "57b5a0c6fc24c6bcd692e85313445dae6d823ba8bb414f2ee36a9d33f91df220",
+      "bytes": 13342
+    },
+    "harness/main.rs": {
+      "sha256": "1ecf389b05b8484068da73bb0dda5429dffa7be31b2133753a34c84c81dee96c",
+      "bytes": 31018
+    },
+    "harness/Cargo.toml": {
+      "sha256": "543edec54245c86ed13e08302837c53d8050ca1482961d202e0c9739c7d39d67",
+      "bytes": 286
+    },
+    "harness/Cargo.lock": {
+      "sha256": "b9d81197baa78265155bc6d435bee545340748e4555b3ca7f8739dc530621d7f",
+      "bytes": 23400
+    },
+    "harness/frozen/examples/browser-control/settle.html": {
+      "sha256": "4c2f7e29787052dfe7dcf1a10847aec7e599bf588d6bbabbd5ef4098d4c1f9f8",
+      "bytes": 3129
+    },
+    "harness/frozen/fixtures/cases.json": {
+      "sha256": "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e",
+      "bytes": 46079
+    },
+    "harness/frozen/fixtures/workflows.html": {
+      "sha256": "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503",
+      "bytes": 8229
+    },
+    "harness/frozen/src/matrix_fixtures.rs": {
+      "sha256": "059123d79ae7f939de3485d85f444dd9a909ac673836e44ae70b84e6650c8f25",
+      "bytes": 55899
+    }
+  },
+  "current_mac_summary": {
+    "original_attempts": 7,
+    "semantic_cases_verified": 7,
+    "original_driver_score": "6/7",
+    "original_driver_exit_code": 1,
+    "archive_sha256": "11a0aaf5ac099d0d03e356483e795e53a1f3aeff9347a1e53fcf263686be33f6",
+    "registered_binary_sha256": "f8909a4a3e1dcbeaf10aaf573d1b9d4d0f2ded535cfbe5cfe505b1f24f89b216",
+    "harness_sha256": "039ba62e892fdafef11870aff298b57024a2b046fa3e346d03815795a4227bbd"
+  }
+}

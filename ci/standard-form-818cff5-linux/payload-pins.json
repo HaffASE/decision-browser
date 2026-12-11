@@ -1,0 +1,74 @@
+{
+  "source_commit": "818cff58f1db11a4ad80440168cd6987c4cea61c",
+  "source_tree": "a83a674f10d9f9527a5e733b73ace7a9232b3787",
+  "files": {
+    "driver.py": {
+      "bytes": 18737,
+      "sha256": "befa2f099bc116b361da82c5cc9726d9ac78e9ff2e3e069897536071e189c53d"
+    },
+    "fetch_t17.py": {
+      "bytes": 5352,
+      "sha256": "42cdd0bad6ecde87149e0b6d2fe0db7ce6862b8fc954481d552934580562d66f"
+    },
+    "harness/Cargo.lock": {
+      "bytes": 23400,
+      "sha256": "b9d81197baa78265155bc6d435bee545340748e4555b3ca7f8739dc530621d7f"
+    },
+    "harness/Cargo.toml": {
+      "bytes": 286,
+      "sha256": "543edec54245c86ed13e08302837c53d8050ca1482961d202e0c9739c7d39d67"
+    },
+    "harness/frozen/examples/browser-control/settle.html": {
+      "bytes": 3129,
+      "sha256": "4c2f7e29787052dfe7dcf1a10847aec7e599bf588d6bbabbd5ef4098d4c1f9f8"
+    },
+    "harness/frozen/fixtures/cases.json": {
+      "bytes": 46079,
+      "sha256": "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e"
+    },
+    "harness/frozen/fixtures/workflows.html": {
+      "bytes": 8229,
+      "sha256": "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503"
+    },
+    "harness/frozen/src/matrix_fixtures.rs": {
+      "bytes": 55899,
+      "sha256": "059123d79ae7f939de3485d85f444dd9a909ac673836e44ae70b84e6650c8f25"
+    },
+    "harness/main.rs": {
+      "bytes": 31018,
+      "sha256": "1ecf389b05b8484068da73bb0dda5429dffa7be31b2133753a34c84c81dee96c"
+    },
+    "mac-handoff.json": {
+      "bytes": 5393,
+      "sha256": "cb8742363c6e72c78c75f7c21e7243d3d7733b5c09cfd73d7e46944149fda05f"
+    },
+    "mac_case_verifier.py": {
+      "bytes": 12239,
+      "sha256": "7991db268eae8cf4122652a85ff9354eace319e134f605212219a3a29fef4f56"
+    },
+    "priorities.py": {
+      "bytes": 1790,
+      "sha256": "4974692da7c4061a03dc94bbcd668b806063aa376d811e673a20099e9e087038"
+    },
+    "run.sh": {
+      "bytes": 1713,
+      "sha256": "f9fe27c0d1131fc94c2f883e733a5a9c902125cca651050002debed923499a67"
+    },
+    "run_installed.py": {
+      "bytes": 9541,
+      "sha256": "ef7dd71e9cc9a94ce34ee28ff13c417b48a89146ba642d2bb1f47dc438ed3fb9"
+    },
+    "test_payload.py": {
+      "bytes": 11416,
+      "sha256": "489b63a06001ceae9dd08c84956736d574843b9388f4fc4fec372dcbf32ac749"
+    },
+    "validate_payload.py": {
+      "bytes": 3741,
+      "sha256": "a50d5b0bf1f47a1a58cb6117c74ab63015bf26ce3adaa54d3887e4cd39f17ccd"
+    },
+    "validate_receipt.py": {
+      "bytes": 6606,
+      "sha256": "0ae779dc504a2f33a612887199fe70166d1f6f4cd75510c941e949fc3120062f"
+    }
+  }
+}
