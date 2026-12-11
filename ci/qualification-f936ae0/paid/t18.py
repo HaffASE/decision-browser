@@ -18,9 +18,9 @@ from urllib.parse import urlsplit
 
 import observer_adapter
 
-COMMIT = 'a9186eacd030a05df1454b109f681ff46ef59059'
-WRAPPER = '81c2887288c9d838b640d7544bc416bb48a73fab9696a5db63fca3ae84ed1894'
-ASSET_HASHES = {'linux': {'package': 'f56e60a028fa9732bba96913ab7612b88fc624afbc0a0de7a061e74328260fc0', 'product': 'bd65a904b301a584a85942976fcd839923130e576123dbe204068e21d8f50755', 'harness': '5c46daf158fe4f1ba977455a065321d7a7cc07a605e389870de7f6af8a8a08bb'}, 'macos': {'package': '46aae255e33d39f2a86ae3e077b53c8be5a570447f62757afb37596a20594947', 'product': '3adb410db676abae442e56c2323f4182b67f7a1ccc73dbb794a7de8f14006420', 'harness': 'ec2fc3d1560e3343bbbd0f92b2cf88a517049d1ec4441f6151360c2c309725c4'}}
+COMMIT = 'f936ae02488c2540cd3931f57ba6a176701bfa30'
+WRAPPER = 'dd2c19646df0cb17aacae9b19f6033e1491adf5e2c1658fe9b6bf1e4c287eed4'
+ASSET_HASHES = {'linux': {'package': '48226d0211dc77eb5ba8f56d33a210128576e457def85a98a511d7077e0a9855', 'product': '056c1d258e62b3021da56f5fec37a4316bbdaf0387a0c4f59ce594fdc93bbf5f', 'harness': '24e7ca9ae08a429e4594ca01758fa143e95443a2f5f9fea0c2472445e0b41f73'}, 'macos': {'package': '94f315025d9dfe1c8bdbf5b3f4887998dff6b303dbd6f615e87040c60ed611f0', 'product': 'e007dc84b2ad1703c2b5e3737378b6fabf41249cd65266f4b8e7021e4bb61548', 'harness': '702d9a851cef5f444531e992471c99a7dfef2e33feb161480a97d81156334bc6'}}
 FIXTURES = {'cases': '15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e',
             'workflows': 'c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503'}
 ROUTES = {'jev': {'model': 'jev-latest', 'endpoint': 'https://api.typesafe.ai/v1/systemone'},

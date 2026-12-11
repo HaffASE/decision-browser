@@ -16,7 +16,7 @@ import sys
 import time
 import uuid
 
-SOURCE = "a9186eacd030a05df1454b109f681ff46ef59059"
+SOURCE = "f936ae02488c2540cd3931f57ba6a176701bfa30"
 OBSERVATION_SHA = "d595bac289de334a0bcc55bc55e834b7fe17a9d2afee68139fa83b1d3991e807"
 HASH = re.compile(r"[a-f0-9]{64}\Z")
 
@@ -123,7 +123,7 @@ class Attempt:
         self.launcher = directory / (self.stem + ".launcher.sh")
         own = Path(__file__).resolve().parent
         observation = Path(__file__).resolve().parents[3] / "assets/matrix_observation.js"
-        # In staged CI this is repo/ci/qualification-a9186ea/paid/observer_adapter.py.
+        # In staged CI this is repo/ci/qualification-f936ae0/paid/observer_adapter.py.
         checked(observation, OBSERVATION_SHA)
         arguments = [sys.executable, "-B", str(own / "passive.py"),
                      "--real-chrome", os.environ["DECISION_BROWSER_CHROME"],

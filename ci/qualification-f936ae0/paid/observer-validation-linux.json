@@ -1,19 +1,19 @@
 {
-  "source_commit": "a9186eacd030a05df1454b109f681ff46ef59059",
+  "source_commit": "f936ae02488c2540cd3931f57ba6a176701bfa30",
   "observer_sha256": "11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460",
   "platform": "linux",
   "route": "local",
-  "tag": "products-a9186ea-linux-keyless-original",
+  "tag": "products-f936ae0-linux-keyless-original",
   "first_outcome": {
-    "run_id": "run-18f042e270fb6fe5-1",
+    "run_id": "run-18f050a9a7b645fa-1",
     "confirmed": true,
     "terminal": "verified",
     "logical_browser_steps": 1,
     "model_calls": 1
   },
   "paid_run": false,
-  "raw_sha256": "fbb38c5625fce508e89f1424e6decaaaba0c6621ceef4c034ebe4ec4ade341e2",
-  "command_sha256": "596cb64280bf25cccae7f031993d54d4a6741cce2d9e092e75da344afce27aa1",
+  "raw_sha256": "bf547dfdcf1f8ce6afa5479d9dd20623c640d79af65867b112c59c3af6ea716c",
+  "command_sha256": "68441e580ef96b755b975d771a44b12836cffe7d1f66d85839d291c7258f4449",
   "external_effect": "unknown",
   "observation_complete": true,
   "native_input_counts": {
@@ -28,7 +28,7 @@
   "unique_products_anchor_observed": true,
   "products_geometry_matched": true,
   "exact_destination_observed": true,
-  "observation_sha256": "347aa35ef878a74a9a74098c7afa74da3a22aaec6d957067c782bc97e279acf1",
-  "binding_sha256": "aaa46b8c39a1767a433a1b78f0e5085b97045d760adac8543d78ce2fd21ea2d8",
+  "observation_sha256": "9568f6f08b47d1b6bdcd38530aa1f86fe85b90ed6931e41c4d5e40b1d065fe7f",
+  "binding_sha256": "e9c6eed079d00e980340cd0ea8476fe0658b6fa775c87d46180474b881a1403c",
   "witness_state": "complete"
 }

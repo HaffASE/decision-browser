@@ -10,14 +10,14 @@ import shutil
 import subprocess
 import tarfile
 
-SOURCE = "a9186eacd030a05df1454b109f681ff46ef59059"
-TREE = "539667a1988382c7eca5328990063c5ec288cd3f"
+SOURCE = "f936ae02488c2540cd3931f57ba6a176701bfa30"
+TREE = "c5dbaafb63655e339c0dab0fecfec4a82d377547"
 BRANCH = "refs/heads/codex/paid-818cff5-20261211"
-CAMPAIGN = "t15-a9186ea-first-20261211"
-WRAPPER_SHA = "81c2887288c9d838b640d7544bc416bb48a73fab9696a5db63fca3ae84ed1894"
+CAMPAIGN = "t15-f936ae0-first-20261212"
+WRAPPER_SHA = "dd2c19646df0cb17aacae9b19f6033e1491adf5e2c1658fe9b6bf1e4c287eed4"
 FIXTURES = {"cases": ("cases.json", "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e"),
             "workflows": ("workflows.html", "c2a24e876e6d99b0c417792c47027f6f00a7e6eca73b71ef8706e1727f0e2503")}
-ASSETS = {'linux': {'target': 'x86_64-unknown-linux-gnu', 'architecture': 'x86_64', 'archive': 'decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz', 'archive_sha256': 'f56e60a028fa9732bba96913ab7612b88fc624afbc0a0de7a061e74328260fc0', 'product_sha256': 'bd65a904b301a584a85942976fcd839923130e576123dbe204068e21d8f50755', 'harness_archive': 'decision-browser-product-matrix-a9186eac-x86_64-unknown-linux-gnu.tar.gz', 'harness_archive_sha256': 'fcf447e9e964d81a68d4ce7a4b7cd50875ac899c2ef838c33338bf77dad02470', 'harness_sha256': '5c46daf158fe4f1ba977455a065321d7a7cc07a605e389870de7f6af8a8a08bb'}, 'macos': {'target': 'aarch64-apple-darwin', 'architecture': 'aarch64', 'archive': 'decision-browser-0.4.0-aarch64-apple-darwin.tar.gz', 'archive_sha256': '46aae255e33d39f2a86ae3e077b53c8be5a570447f62757afb37596a20594947', 'product_sha256': '3adb410db676abae442e56c2323f4182b67f7a1ccc73dbb794a7de8f14006420', 'harness_sha256': 'ec2fc3d1560e3343bbbd0f92b2cf88a517049d1ec4441f6151360c2c309725c4'}}
+ASSETS = {'linux': {'target': 'x86_64-unknown-linux-gnu', 'architecture': 'x86_64', 'archive': 'decision-browser-0.4.0-x86_64-unknown-linux-gnu.tar.gz', 'archive_sha256': '48226d0211dc77eb5ba8f56d33a210128576e457def85a98a511d7077e0a9855', 'product_sha256': '056c1d258e62b3021da56f5fec37a4316bbdaf0387a0c4f59ce594fdc93bbf5f', 'harness_archive': 'decision-browser-product-matrix-f936ae02-x86_64-unknown-linux-gnu.tar.gz', 'harness_archive_sha256': '2837bd8f8e0f7a7146109d9190f21e58952ad8444de9cb2dd9329e9e329850d2', 'harness_sha256': '24e7ca9ae08a429e4594ca01758fa143e95443a2f5f9fea0c2472445e0b41f73'}, 'macos': {'target': 'aarch64-apple-darwin', 'architecture': 'aarch64', 'archive': 'decision-browser-0.4.0-aarch64-apple-darwin.tar.gz', 'archive_sha256': '94f315025d9dfe1c8bdbf5b3f4887998dff6b303dbd6f615e87040c60ed611f0', 'product_sha256': 'e007dc84b2ad1703c2b5e3737378b6fabf41249cd65266f4b8e7021e4bb61548', 'harness_sha256': '702d9a851cef5f444531e992471c99a7dfef2e33feb161480a97d81156334bc6'}}
 ROUTES = {
     "jev": {"model": "jev-latest", "endpoint": "https://api.typesafe.ai/v1/systemone"},
     "luna": {"model": "gpt-6-luna", "endpoint": "https://api.openai.com/v1/decisions"},
@@ -94,11 +94,11 @@ def verify_event(repo, plan, system):
     git("merge-base", "--is-ancestor", SOURCE, "HEAD")
     require(git("status", "--porcelain", "--untracked-files=no") == b"", "checkout_dirty")
     changed = git("diff", "--name-only", "-z", SOURCE, "HEAD").decode().split("\0")
-    allowed = lambda name: name == ".github/workflows/t15-t18-candidate-ci.yml" or name.startswith("ci/qualification-a9186ea/")
+    allowed = lambda name: name == ".github/workflows/t15-t18-candidate-ci.yml" or name.startswith("ci/qualification-f936ae0/")
     require(all(not name or allowed(name) for name in changed), "product_source_changed")
 
 
-NATIVE_PINS = {'linux': 'fce37ffa5dedcf680142ea8e8fdf118c8b80a6f9b42708ffb71681d444428f26', 'macos': '5e0a84033632e9f03517b9685a89300a08c14be1252896ec6e7d358b1a397b18'}
+NATIVE_PINS = {'linux': '28d3f62c3066b48f822ad438409145a69c2c2262ddfcacd081bb6827cab55d43', 'macos': '2c2216aa207bdee1f8ef5c0681864a374427fa5576a167a69e163ab0e984d40d'}
 
 
 def verify_native(directory, plan=None, retained=False):
@@ -128,7 +128,7 @@ def verify_native(directory, plan=None, retained=False):
             "macos": {"receipt_sha256": NATIVE_PINS["macos"], "status": macos["status"]}}
 
 
-T18_FILES = {'t18.py': '0c03530c1eb963b3eb79b4851b3d7ef8c7d0c1eb200c756bfef75a7bcea06549', 'verify_t18.py': 'eca823d92f618a36647abdec67fe7950336ec1fe6b52b8b159ef216580d3db6f', 'cases.json': '15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e', 'expected-candidate.json': '81d7d22ad5b9a048cd6e707c5886431aefabd770d6a1c50aa6bf1b597cbb003b', 'observer_adapter.py': '730cce054ae5483b44c41e2f5d00a6fb35ce632c79ffe49d7559b180860de7c7', 'passive.py': '11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460', 'verify_t18_observation.py': '81a80a7a12205af23ffb9c16ca19f39dadc15ca0544101b044791de5f9447f76', 'observer-validation-macos.json': '9abe7656b5ab21074cbd3dbdaf2bf040cacbba7152ebd3e3e52f50fa05e517e5'}
+T18_FILES = {'t18.py': 'ee5a00eef63b8449320a67ef94415a441c6247004f4cb57b92bb0ea92b0663fc', 'verify_t18.py': 'eca823d92f618a36647abdec67fe7950336ec1fe6b52b8b159ef216580d3db6f', 'cases.json': '15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e', 'expected-candidate.json': '88ade9d8aae116336f9047cdaebd8aa7d3a6ed67b220e05d48bd859ae3087bb5', 'observer_adapter.py': '44d6429f34e76982b0029530ad8946db6294361c918af7339e750d7bd8fb2de7', 'passive.py': '11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460', 'verify_t18_observation.py': '80db0741b15133959ce6e86c6882b59e582f09992bfa7316887c00a149b7ce9c', 'observer-validation-macos.json': '95c24305674f5df71083d656d599fe9dba6576c898771980e378d9945240d601'}
 
 
 def verify_t18_assets(directory):
@@ -173,7 +173,7 @@ def prepare(repo, root, system, plan, native_evidence):
     verify_observer_policy(plan, system)
     root.mkdir(mode=0o700)
     root = root.resolve(strict=True)
-    inputs = repo / "ci/qualification-a9186ea" / system
+    inputs = repo / "ci/qualification-f936ae0" / system
     expected = ASSETS[system]
     archive = checked(inputs / expected["archive"], expected["archive_sha256"])
     safe_extract(archive, root / "product")

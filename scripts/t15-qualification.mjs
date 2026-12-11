@@ -234,6 +234,34 @@ function canonical(value) {
   return value;
 }
 
+function fixturePrefixAllowed(observation, spec) {
+  const events = observation.observed;
+  if (spec.name === 'navigate') {
+    return events.length === 0 && observation.counter === 0 && observation.details_visits <= 1;
+  }
+  if (observation.details_visits !== 0
+    || observation.counter !== (spec.name === 'counter' ? events.length : 0)) return false;
+  let expected;
+  switch (spec.name) {
+    case 'click': expected = [{ name: 'activate', query: null, order: null }]; break;
+    case 'select': expected = [{ name: 'sort', query: null, order: 'newest' }]; break;
+    case 'counter': expected = Array.from({ length: 3 }, () => ({ name: 'increment', query: null, order: null })); break;
+    case 'search': expected = [{ name: 'search', query: spec.values['Search query'], order: null }]; break;
+    default: expected = spec.expected_events;
+  }
+  if (events.length > expected.length) return false;
+  if (spec.name === 'hotel') {
+    const remaining = expected.slice(0, -1);
+    for (const event of events.slice(0, remaining.length)) {
+      const index = remaining.findIndex(wanted => same(event, wanted));
+      if (index < 0) return false;
+      remaining.splice(index, 1);
+    }
+    return events.length < expected.length || same(events.at(-1), expected.at(-1));
+  }
+  return same(events, expected.slice(0, events.length));
+}
+
 function checkFixtureObservation(row, spec) {
   const variants = { click: 'native_activation_form', select: 'native_sort_form',
     counter: 'native_counter_form', loading_overlay: 'auto_loading_service_form' };
@@ -250,6 +278,7 @@ function checkFixtureObservation(row, spec) {
     && Number.isSafeInteger(observation.details_visits) && observation.details_visits >= 0,
   'fixture_observation_missing');
   equal(observation.expected, spec.expected_events ?? null, 'fixture_expected_changed');
+  require(fixturePrefixAllowed(observation, spec), 'fixture_effect_violation');
   const events = observation.observed;
   let success;
   switch (spec.name) {

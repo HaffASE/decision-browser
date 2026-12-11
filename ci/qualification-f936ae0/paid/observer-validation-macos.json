@@ -1,19 +1,19 @@
 {
-  "source_commit": "a9186eacd030a05df1454b109f681ff46ef59059",
+  "source_commit": "f936ae02488c2540cd3931f57ba6a176701bfa30",
   "observer_sha256": "11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460",
   "platform": "macos",
   "route": "local",
-  "tag": "products-a9186ea-macos-keyless-public",
+  "tag": "products-f936ae0-macos-keyless-public",
   "first_outcome": {
-    "run_id": "run-18f042d472e6a4f0-1",
+    "run_id": "run-18f050a741549290-1",
     "confirmed": true,
     "terminal": "verified",
     "logical_browser_steps": 1,
     "model_calls": 1
   },
   "paid_run": false,
-  "raw_sha256": "687d41db95c70e5c90dfc7af342f5248a0b1612b44b0b70142077aade83ff0ad",
-  "command_sha256": "3e6cf651ebbe48253baef8a78f0adc6a4cd82058519c29dcbe08480835967946",
+  "raw_sha256": "8b395d85e453371395aa472b5850443e9afe3241b0a3835673bbb92a554318df",
+  "command_sha256": "3cccafc8c6a4bb3a9dd1582e39543110ebfdef2078277960303394325d10b875",
   "external_effect": "unknown",
   "observation_complete": true,
   "native_input_counts": {
@@ -28,7 +28,7 @@
   "unique_products_anchor_observed": true,
   "products_geometry_matched": true,
   "exact_destination_observed": true,
-  "observation_sha256": "b23279385e985fbfeef8acbea4e4b046ed2dc6e22505575a1a4dd0a5f2a33e45",
-  "binding_sha256": "c32ba00261ed60fa0890742b5e761355431efc12e9a976ec49847a8f15ab937e",
+  "observation_sha256": "4cdcc3dd843feee7868ba10594c40a75380f3116bab935af84952418b7ae72f1",
+  "binding_sha256": "811ceff50b4490ec45dd797e7ccd7aee60d2034f3c0e1e71cfdbc8ba983394e2",
   "witness_state": "complete"
 }

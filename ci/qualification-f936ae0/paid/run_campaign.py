@@ -155,9 +155,9 @@ def main():
         result["t15"] = {key: t15[key] for key in ("completeness", "qualification", "counters")}
         _, _, leaked = scan_evidence(root, [os.environ[key].encode() for key in KEYS])
         require(not leaked, "credential_detected_in_t15")
-        code = run(["python3", "-B", "ci/qualification-a9186ea/paid/t18.py", "--manifest", manifest,
+        code = run(["python3", "-B", "ci/qualification-f936ae0/paid/t18.py", "--manifest", manifest,
                     "--output", str(root / "t18"), "--observer-contract",
-                    "ci/qualification-a9186ea/paid/observer-contract.json"], "t18", root)
+                    "ci/qualification-f936ae0/paid/observer-contract.json"], "t18", root)
         require(code == 0 and not cancelled, "t18_process_incomplete")
         t18 = full_receipt(root / "t18/receipt.json", 3 if args.platform == "linux" else 13)
         _, _, leaked = scan_evidence(root, [os.environ[key].encode() for key in KEYS])

@@ -3199,6 +3199,7 @@ mod tests {
         for case in [
             AbortedRouteCase::ReadyProbeBecomesInteractive,
             AbortedRouteCase::ReadyProbeLoading,
+            AbortedRouteCase::ReadyProbeDeadline,
             AbortedRouteCase::LoaderChangesWhileLoading,
             AbortedRouteCase::CancelledWhileLoading,
         ] {
@@ -3222,6 +3223,7 @@ mod tests {
         ReadyProbeWithoutSession,
         FrameProbeLoaderMismatch,
         ReadyProbeLoading,
+        ReadyProbeDeadline,
         ReadyProbeBecomesInteractive,
         LoaderChangesWhileLoading,
         CancelledWhileLoading,
@@ -3231,7 +3233,7 @@ mod tests {
     fn check_aborted_route_replacement(case: AbortedRouteCase) -> BrowserResult<()> {
         use std::net::TcpListener;
         use std::sync::Arc;
-        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
         use tungstenite::Message;
 
         const ORIGIN: &str = "https://example.test";
@@ -3248,6 +3250,8 @@ mod tests {
         let committed = frame.clone();
         let retry_cancelled = Arc::new(AtomicBool::new(false));
         let peer_cancelled = Arc::clone(&retry_cancelled);
+        let ready_probes = Arc::new(AtomicUsize::new(0));
+        let peer_ready_probes = Arc::clone(&ready_probes);
         let peer = thread::spawn(move || -> BrowserResult<()> {
             let (stream, _) = listener.accept()?;
             stream.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -3386,6 +3390,11 @@ mod tests {
                 let retry = probes > 0;
                 let may_expire = always_loading && probes >= 2;
                 let tree = receive!("Page.getFrameTree", may_expire);
+                if case == AbortedRouteCase::ReadyProbeDeadline {
+                    thread::sleep(ROUTE_RECONCILIATION_TIMEOUT + Duration::from_millis(100));
+                    assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
+                    return Ok(());
+                }
                 if retry && case == AbortedRouteCase::CancelledWhileLoading {
                     peer_cancelled.store(true, Ordering::Release);
                     break;
@@ -3426,6 +3435,7 @@ mod tests {
                     reply.as_object_mut().unwrap().remove("sessionId");
                 }
                 send!(reply);
+                peer_ready_probes.fetch_add(1, Ordering::SeqCst);
                 probes += 1;
                 if !always_loading && (!retry_loading || retry) {
                     break;
@@ -3499,13 +3509,37 @@ mod tests {
                 Ok(())
             }
         });
-        if case == AbortedRouteCase::ReadyProbeLoading {
+        if matches!(
+            case,
+            AbortedRouteCase::ReadyProbeLoading | AbortedRouteCase::ReadyProbeDeadline
+        ) {
             let elapsed = started.elapsed();
             assert!(
                 elapsed >= ROUTE_RECONCILIATION_TIMEOUT.saturating_sub(STATE_POLL * 2)
                     && elapsed < ROUTE_RECONCILIATION_TIMEOUT + Duration::from_millis(500),
                 "reconciliation elapsed {elapsed:?}"
             );
+        }
+        if case == AbortedRouteCase::ReadyProbeLoading {
+            assert!(
+                ready_probes.load(Ordering::SeqCst) >= 2,
+                "still-loading renderer was not observed twice: {actual:?}"
+            );
+        }
+        let renderer_probe_timed_out = actual.as_ref().err().is_some_and(|error| {
+            error
+                .downcast_ref::<DiagnosedBrowserError>()
+                .is_some_and(|error| {
+                    error.diagnostic
+                        == (BrowserDiagnostic {
+                            stage: "action_reconciliation",
+                            code: "cdp_command_timeout",
+                        })
+                        && error.cause.is::<CdpProbeTimeout>()
+                })
+        });
+        if case == AbortedRouteCase::ReadyProbeDeadline {
+            assert!(renderer_probe_timed_out, "{actual:?}");
         }
         let unmet = match actual.as_ref() {
             Ok(RouteReconciliation::Unconfirmed(prerequisite)) => Some(*prerequisite),
@@ -3520,7 +3554,9 @@ mod tests {
             | AbortedRouteCase::LoaderChangesWhileLoading => {
                 Some(RouteReconciliationPrerequisite::FrameLoader)
             }
-            AbortedRouteCase::ReadyProbeLoading => {
+            AbortedRouteCase::ReadyProbeLoading | AbortedRouteCase::ReadyProbeDeadline
+                if !renderer_probe_timed_out =>
+            {
                 Some(RouteReconciliationPrerequisite::RendererReady)
             }
             _ => None,
@@ -3561,9 +3597,15 @@ mod tests {
             AbortedRouteCase::Replacement | AbortedRouteCase::ReadyProbeBecomesInteractive => {
                 Ok(true)
             }
+            AbortedRouteCase::ReadyProbeLoading | AbortedRouteCase::ReadyProbeDeadline
+                if renderer_probe_timed_out =>
+            {
+                Err("CDP probe deadline exceeded")
+            }
             AbortedRouteCase::SecondReplacement
             | AbortedRouteCase::FrameProbeLoaderMismatch
             | AbortedRouteCase::ReadyProbeLoading
+            | AbortedRouteCase::ReadyProbeDeadline
             | AbortedRouteCase::LoaderChangesWhileLoading
             | AbortedRouteCase::FrameAndReadyMismatch => Ok(false),
             AbortedRouteCase::Cancelled | AbortedRouteCase::CancelledWhileLoading => {

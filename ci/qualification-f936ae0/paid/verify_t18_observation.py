@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 
-SOURCE = "a9186eacd030a05df1454b109f681ff46ef59059"
+SOURCE = "f936ae02488c2540cd3931f57ba6a176701bfa30"
 OBSERVER = "11855ff5483e1881d6272dc5af34692d6d7a424a36ee6eb151c3ee38edb37460"
 OBSERVATION_SCRIPT = "d595bac289de334a0bcc55bc55e834b7fe17a9d2afee68139fa83b1d3991e807"
 CASE = "public_google_products"
@@ -26,14 +26,14 @@ REQUEST = {
 PLATFORMS = {
     "linux": {
         "architecture": "x86_64",
-        "product": "bd65a904b301a584a85942976fcd839923130e576123dbe204068e21d8f50755",
-        "harness": "5c46daf158fe4f1ba977455a065321d7a7cc07a605e389870de7f6af8a8a08bb",
+        "product": "056c1d258e62b3021da56f5fec37a4316bbdaf0387a0c4f59ce594fdc93bbf5f",
+        "harness": "24e7ca9ae08a429e4594ca01758fa143e95443a2f5f9fea0c2472445e0b41f73",
         "routes": ("local", "luna"),
     },
     "macos": {
         "architecture": "aarch64",
-        "product": "3adb410db676abae442e56c2323f4182b67f7a1ccc73dbb794a7de8f14006420",
-        "harness": "ec2fc3d1560e3343bbbd0f92b2cf88a517049d1ec4441f6151360c2c309725c4",
+        "product": "e007dc84b2ad1703c2b5e3737378b6fabf41249cd65266f4b8e7021e4bb61548",
+        "harness": "702d9a851cef5f444531e992471c99a7dfef2e33feb161480a97d81156334bc6",
         "routes": ("local", "luna", "gemini"),
     },
 }
