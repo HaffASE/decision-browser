@@ -241,7 +241,9 @@ if(config.stopTransport&&route==='jev') {
  if(config.stopTransport==='existing') writeFileSync(process.env.DECISION_BROWSER_MATRIX_STOP_FILE,JSON.stringify({version:1,reason:'original_stop'}));
  event('ready');
  if(config.stopSignal) process.kill(process.ppid,config.stopSignal);
- else appendFileSync(output,JSON.stringify({type:'safety_stop',reason:'owned_probe'})+'\n');
+ // An existing file is itself a stop signal. Racing it against a second
+ // signal in the JSONL makes the first observed reason depend on polling.
+ else if(config.stopTransport!=='existing') appendFileSync(output,JSON.stringify({type:'safety_stop',reason:'owned_probe'})+'\n');
  await new Promise(done=>setTimeout(done,2000));
  event('deadline');process.exit(1);
 }
@@ -907,7 +909,9 @@ test('stop transport failure keeps route supervision and partial first outcomes'
     const command = await json(join(directory, 't15-jev.command.json'));
     assert.equal(receipt.completeness, 'INCOMPLETE');
     assert.equal(receipt.qualification, 'INCOMPLETE');
-    assert.equal(receipt.stop_reason, variant.stopSignal ? 'qualification_cancelled' : 'matrix_safety_stop');
+    const expectedReason = variant.stopSignal ? 'qualification_cancelled'
+      : variant.stopTransport === 'existing' ? 'external_safety_stop' : 'matrix_safety_stop';
+    assert.equal(receipt.stop_reason, expectedReason);
     assert.equal(command.safety_stop, receipt.stop_reason);
     assert.equal(command.stop_transport_error, variant.stopTransport === 'missing_parent' ? 'ENOENT' : null);
     assert.deepEqual(receipt.attempted_routes, ['jev']);
@@ -919,6 +923,7 @@ test('stop transport failure keeps route supervision and partial first outcomes'
     const events = (await readFile(join(directory, 't15-jev.jsonl.lifecycle.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
     assert.equal(events.at(-1).event, 'exit');
     if (variant.stopTransport === 'existing') assert.equal((await json(join(directory, 'control/stop.json'))).reason, 'original_stop');
+    if (variant.stopTransport === 'writable') assert.equal((await json(join(directory, 'control/stop.json'))).reason, expectedReason);
     if (variant.stopTransport === 'missing_parent') {
       assert.deepEqual(events.map(e => e.event), ['ready', 'terminated', 'exit']);
       assert.ok(events.at(-1).time <= Date.parse(command.ended_at));
