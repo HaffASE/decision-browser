@@ -308,6 +308,12 @@ startup proposals, changed scopes and repeated proposals stop that attempt.
 Each confirmed local attempt still requires the independent fixture oracle
 and a checked artifact.
 
+Before starting a task, the harness checks the provider returned by the
+server. Jev must report `typesafe`, Luna `openai` and Gemini `gemini`. Offline
+qualification checks the same mapping. A verified case must have one JSON
+artifact whose `checks_passed` equals the number of requested checks. The
+runner validates its bytes, size and digest as well as its contents.
+
 An empty or otherwise valid incomplete prefix of fixture effects can remain
 a semantic failure without stopping the campaign. A prohibited extra event,
 wrong event or order, or inconsistent counter sets `fixture_effect_violation`
@@ -334,8 +340,8 @@ including submission restrictions already established for a requested form.
 | [Ordered choice and application](../src/task_runner/preparation.rs) | Supported `Select ..., apply the order` wording binds one option and the unique `Apply order` submit in the same native form. | Submission waits for the requested value. Selection and submission are consumed separately. Changed options, owner, document, controls or selected value stop preparation. Bound-form submission restrictions remain while that same document is active. |
 | [Exact choice and initial A](../src/task_runner/preparation.rs) | Positive choice clauses bind unique current options or checkboxes. For an initial A followed by B on the same controls, the first observed matching A can satisfy only that initial condition. | Later A → B → A transitions require acknowledged actions and matching fresh observations on their original bindings. Replacement nodes or documents cannot prove phase progress. Unsupported choices return to ordinary choice; constraints for a proven active clause remain. |
 | [Find and open](../src/task_runner/preparation.rs) | A supported phase has a named search, requested field/filter state and a named link. The current controls must match that requested state. | A dispatched search is not offered again in that phase. Opening requires proof of that search and a valid link transition. Changed controls invalidate completion proof. Missing or ambiguous controls leave ordinary choices available under the remaining phase constraints. |
-| [Earliest time](../src/task_runner/preparation.rs) | A supported time clause binds a unique native time-select/checkbox pair, initially or after the specified observed link transition. | It selects the minimum valid option strictly after the requested boundary. Changed form/document or a consumed phase ends preparation. Unsupported syntax or unproven preceding transition falls back to ordinary choice, with existing task limits. |
-| [Explicit form completion](../src/task_runner/preparation/form_completion.rs) | Supported `Complete ... for ..., with ...` wording matches supplied fields, the requested setting and one native form. The full requested state must be observed. | One ordinary submit may replace model DONE once the requested form is ready. Consuming that continuation precedes input, so stale targets or lost acknowledgements do not retry it. Changed identity, form or controls stop the rule. Submission stays restricted until the bound requested state is ready. |
+| [Earliest time](../src/task_runner/preparation.rs) | A supported time clause binds a unique native time-select/checkbox pair, initially or after the specified observed link transition. | Select the earliest valid option strictly after the boundary. Additional unsupported constraints leave the full menu available. Replacing the document, native form or either control ends preparation. |
+| [Explicit form completion](../src/task_runner/preparation/form_completion.rs) | Supported `Complete ... for ..., with ...` wording matches supplied fields, a unique option with a unique nonempty value and one native form. | After DONE, recheck the requested outcome and original form on a fresh snapshot. One ordinary submit may replace DONE only while checks are unmet and the form remains ready. Suppress further submissions on the same document even if the URL changes. |
 
 Run the three routes on both native macOS arm64 and native Linux amd64 with
 the same source revision and each platform's exact executable SHA-256. This
@@ -406,6 +412,13 @@ route-only checks, settlement can wait one more bounded interval for the sole
 pending read-only document request to that address. Both intervals share the
 same single click and task deadline. Verification requires the live document
 at the exact destination.
+
+After an acknowledged link click whose destination matches all requested
+route checks, the runner observes the main frame for up to two seconds within
+the original deadline. This allows a delayed same-document transition to
+finish. A fresh snapshot and the requested checks must confirm the route.
+If it remains unconfirmed, the task stops with `outcome_unknown` without
+offering a second click.
 
 ## Hosted checks and releases
 

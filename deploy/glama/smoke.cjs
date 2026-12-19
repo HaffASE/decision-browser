@@ -70,6 +70,8 @@ function client(admission) {
       if (message.method) {
         throw new Error(`Unexpected server request ${message.method}; human admission is outside this smoke`);
       }
+      assert.equal(message.jsonrpc, '2.0', 'Invalid MCP JSON-RPC version');
+      assert(Object.hasOwn(message, 'result') !== Object.hasOwn(message, 'error'), 'Expected one MCP result or error');
       const request = pending.get(message.id);
       if (!request) return;
       pending.delete(message.id);
@@ -107,12 +109,39 @@ function client(admission) {
     rpc,
     async tool(name, args) {
       const result = await rpc('tools/call', { name, arguments: args });
-      assert(!result.isError, JSON.stringify(result));
-      assert(result.structuredContent, 'Missing structuredContent');
+      assertObject(result, 'MCP tool result');
+      assert(result.isError === undefined || result.isError === false, JSON.stringify(result));
+      assert(Array.isArray(result.content) && result.content.length > 0, 'Missing MCP content');
+      assert(result.content.every(item => item?.type === 'text' && typeof item.text === 'string'), 'Expected MCP text content');
+      assertObject(result.structuredContent, 'structuredContent');
       return result.structuredContent;
     },
     close() { child.stdin.end(); },
   };
+}
+
+// Validate the consumed TaskSnapshot/ArtifactBody fields from generated-tools.json.
+// Keep the deployed smoke self-contained (the launcher does not ship the contracts directory).
+function assertObject(value, label) {
+  assert(value !== null && typeof value === 'object' && !Array.isArray(value), `Expected ${label} object`);
+}
+
+function taskResult(snapshot) {
+  assertObject(snapshot, 'TaskSnapshot');
+  assert(Object.hasOwn(snapshot, 'pending_proposal'), 'Missing pending_proposal');
+  assert.equal(snapshot.pending_proposal, null, 'Unexpected pending admission in extraction smoke');
+  const { result } = snapshot;
+  assertObject(result, 'TaskResult');
+  assert(typeof result.run_id === 'string' && result.run_id.length > 0, 'Expected nonempty run_id');
+  assert(['queued', 'running', 'verified'].includes(result.terminal), 'Unexpected task terminal');
+  assertObject(result.usage, 'usage');
+  for (const key of ['calls', 'input_bytes', 'output_bytes', 'steps', 'stored_bytes']) {
+    assert(Number.isSafeInteger(result.usage[key]) && result.usage[key] >= 0, `Invalid usage.${key}`);
+  }
+  assertObject(result.timings, 'timings');
+  assert(Object.values(result.timings).every(value => typeof value === 'number' && Number.isFinite(value)), 'Invalid timings');
+  assert(Array.isArray(result.artifact_ids) && result.artifact_ids.every(id => typeof id === 'string' && id.length > 0), 'Invalid artifact_ids');
+  return result;
 }
 
 async function run() {
@@ -156,7 +185,7 @@ async function run() {
   const scoped = client('task_scope');
   assert.deepEqual((await scoped.initialize()).serverInfo, report.server);
   assert.equal((await scoped.tool('capabilities', {})).admission_mode, 'task_scope');
-  let { result } = await scoped.tool('start_task', {
+  let result = taskResult(await scoped.tool('start_task', {
     request: {
       start_url: url, goal: 'Read this page and independently verify its title.',
       mode: 'isolated', values: {}, visual: false,
@@ -165,31 +194,49 @@ async function run() {
       privacy: { blocked_literals: [], send_images: false },
       limits: { max_seconds: 40, max_steps: 3, max_provider_calls: 1, max_stored_bytes: 64000 },
     },
-  });
+  }));
+  const runId = result.run_id;
   const deadline = Date.now() + 45000;
   while (['queued', 'running'].includes(result.terminal) && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 100));
-    ({ result } = await scoped.tool('get_task', { run_id: result.run_id }));
+    result = taskResult(await scoped.tool('get_task', { run_id: runId }));
+    assert.equal(result.run_id, runId, 'Task run_id changed while polling');
   }
   report.task = result;
   assert.equal(result.terminal, 'verified');
   assert.equal(result.functional, 'verified');
   assert.equal(result.usage.calls, 0);
   assert.equal(result.artifact_ids.length, 1);
+  const artifactId = result.artifact_ids[0];
   let offset = 0;
   let metadata;
   const chunks = [];
   do {
     const chunk = await scoped.tool('read_artifact', {
-      run_id: result.run_id, artifact_id: result.artifact_ids[0],
+      run_id: runId, artifact_id: artifactId,
       channel: 'structured', offset, limit: 1024,
     });
+    assert.equal(chunk.id, artifactId, 'Artifact chunk id changed');
+    assert.equal(chunk.format, 'decision-browser-artifact-range-v1');
+    assert.equal(typeof chunk.media_type, 'string');
+    assert.equal(typeof chunk.content, 'string');
+    assert.equal(typeof chunk.eof, 'boolean', 'Expected boolean eof');
+    for (const key of ['offset', 'total_bytes']) {
+      assert(Number.isSafeInteger(chunk[key]) && chunk[key] >= 0, `Invalid chunk ${key}`);
+    }
+    assert(chunk.next_offset === null || (Number.isSafeInteger(chunk.next_offset) && chunk.next_offset >= 0), 'Invalid next_offset');
+    for (const key of ['sha256', 'chunk_sha256']) {
+      assert(/^[a-f0-9]{64}$/.test(chunk[key]), `Invalid ${key}`);
+    }
     const bytes = Buffer.from(chunk.content, 'base64');
+    assert.equal(bytes.toString('base64'), chunk.content, 'Invalid base64 content');
+    assert(bytes.length <= 1024, 'Artifact chunk exceeded requested limit');
     assert.equal(chunk.offset, offset);
     assert.equal(hash(bytes), chunk.chunk_sha256);
     if (metadata) {
       assert.equal(chunk.sha256, metadata.sha256);
       assert.equal(chunk.total_bytes, metadata.total_bytes);
+      assert.equal(chunk.media_type, metadata.media_type);
     }
     metadata = chunk;
     chunks.push(bytes);

@@ -15,6 +15,7 @@ const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const SEMANTIC_ERROR = 'one or more product scenarios were not confirmed';
 const HASH = /^[a-f0-9]{64}$/;
 const ROUTES = ['jev', 'luna', 'gemini'];
+const REPORTED_PROVIDERS = { jev: 'typesafe', luna: 'openai', gemini: 'gemini' };
 const KEYS = { jev: 'TYPESAFE_API_KEY', luna: 'OPENAI_API_KEY', gemini: 'OPENCODE_API_KEY' };
 const CONFIGURATION = {
   jev: { model: 'jev-latest', endpoint: 'https://api.typesafe.ai/v1/systemone' },
@@ -330,6 +331,12 @@ async function checkArtifactBytes(row, output, route) {
   const artifacts = row.artifacts ?? [];
   const ids = row.snapshot.result.artifact_ids;
   require(Array.isArray(artifacts) && Array.isArray(ids), 'artifact_inventory_missing');
+  // Even an unconfirmed fixture can claim verified page checks. Validate that
+  // claim while allowing failed attempts to retain no artifact or partial data.
+  const result = row.snapshot.result;
+  const checked = result.terminal === 'verified' || result.functional === 'verified'
+    || result.verification?.page_checks === 'verified';
+  if (checked) require(artifacts.length === 1 && ids.length === 1, 'checked_artifact_inventory_invalid');
   equal(artifacts.map(item => item.id).sort(), [...ids].sort(), 'artifact_inventory_disagrees');
   require(new Set(artifacts.map(item => item.file)).size === artifacts.length, 'duplicate_artifact_filename');
   for (const item of artifacts) {
@@ -341,11 +348,19 @@ async function checkArtifactBytes(row, output, route) {
     require(info.isFile() && !info.isSymbolicLink(), 'unsafe_artifact_file');
     const content = await bytes(path);
     require(content.length === item.bytes && sha(content) === item.sha256, 'artifact_bytes_disagree');
+    if (checked) {
+      let value;
+      try { value = JSON.parse(content.toString('utf8')); } catch { throw new Error('checked_artifact_invalid_json'); }
+      require(value !== null && typeof value === 'object' && !Array.isArray(value)
+        && Object.keys(value).length === 1 && Number.isSafeInteger(value.checks_passed)
+        && value.checks_passed === row.request.checks.length, 'checked_artifact_checks_disagree');
+    }
   }
 }
 
 function checkCase(row, route, manifest, spec) {
   require(row.type === 'case' && row.case === spec.name && row.provider === route && typeof row.confirmed === 'boolean', 'case_identity_changed');
+  require(row.reported_provider === REPORTED_PROVIDERS[route], 'reported_provider_changed');
   require(row.start_task_calls === 1 && typeof row.run_id === 'string' && row.run_id.startsWith('run-'), 'actual_start_missing');
   const result = row.snapshot?.result;
   require(result && result.run_id === row.run_id, 'run_identity_changed');

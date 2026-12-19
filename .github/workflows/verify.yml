@@ -77,8 +77,8 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Test the optional native launcher
-        run: node --test npm/test/*.test.cjs deploy/glama/smoke.test.cjs
+      - name: Test the native launcher, Glama smoke and offline T15 qualification
+        run: node --test npm/test/*.test.cjs deploy/glama/smoke.test.cjs scripts/t15-qualification.test.mjs
 
       - name: Build and inspect the native candidate
         env:

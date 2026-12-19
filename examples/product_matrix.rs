@@ -661,12 +661,39 @@ fn store_artifact(
     Ok(filename)
 }
 
-fn read_artifacts(client: &mut Client, result: &Value) -> Result<Vec<Value>> {
-    let mut artifacts = Vec::new();
-    for id in result["artifact_ids"]
-        .as_array()
-        .ok_or("missing artifact IDs")?
+fn checked_artifact(bytes: &[u8], expected_checks: usize) -> Result<()> {
+    let value: Value = serde_json::from_slice(bytes)?;
+    if !value.as_object().is_some_and(|object| object.len() == 1)
+        || value["checks_passed"].as_u64() != Some(expected_checks as u64)
     {
+        return Err("artifact check count mismatch".into());
+    }
+    Ok(())
+}
+
+fn canonical_provider(provider: &str) -> Option<&'static str> {
+    match provider {
+        "jev" => Some("typesafe"),
+        "luna" => Some("openai"),
+        "gemini" => Some("gemini"),
+        "local" => Some("local"),
+        _ => None,
+    }
+}
+
+fn read_artifacts(
+    client: &mut Client,
+    result: &Value,
+    expected_checks: Option<usize>,
+) -> Result<Vec<Value>> {
+    let mut artifacts = Vec::new();
+    let ids = result["artifact_ids"]
+        .as_array()
+        .ok_or("missing artifact IDs")?;
+    if expected_checks.is_some() && ids.len() != 1 {
+        return Err("checked artifact inventory mismatch".into());
+    }
+    for id in ids {
         let mut bytes = Vec::new();
         loop {
             let chunk = client.tool(
@@ -697,6 +724,9 @@ fn read_artifacts(client: &mut Client, result: &Value) -> Result<Vec<Value>> {
                     &bytes,
                 )? {
                     artifact["file"] = json!(filename);
+                }
+                if let Some(expected) = expected_checks {
+                    checked_artifact(&bytes, expected)?;
                 }
                 artifacts.push(artifact);
                 break;
@@ -911,6 +941,9 @@ fn run_case(
         }
         let capabilities = client.tool("capabilities", json!({}))?;
         report["reported_provider"] = capabilities["provider"].clone();
+        if capabilities["provider"].as_str() != canonical_provider(provider) {
+            return Err("reported provider does not match route".into());
+        }
         if capabilities["admission_mode"] != "task_scope" || capabilities["provider_ready"] != true
         {
             return Err("provider or admission prerequisites unavailable".into());
@@ -983,7 +1016,6 @@ fn run_case(
         if snapshot["result"]["run_id"] != run_id {
             return Err("terminal fixture run identity changed".into());
         }
-        report["artifacts"] = json!(read_artifacts(client, &snapshot["result"])?);
         let terminal = &snapshot["result"];
         if synthetic_enabled
             && terminal["terminal"] == "verified"
@@ -991,6 +1023,20 @@ fn run_case(
         {
             return Err("verified fixture skipped expected step confirmations".into());
         }
+        let checked = terminal["terminal"] == "verified"
+            || terminal["functional"] == "verified"
+            || terminal["verification"]["page_checks"] == "verified";
+        report["artifacts"] = json!(read_artifacts(
+            client,
+            terminal,
+            checked.then_some(
+                fixture
+                    .checks
+                    .as_array()
+                    .ok_or("missing fixture checks")?
+                    .len()
+            )
+        )?);
         if terminal["terminal"] == "verified" && terminal["reason"].is_null() {
             report["browser_cleanup"] = json!("reported_complete_by_product");
         }
@@ -1208,6 +1254,83 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t15_checked_artifact_requires_exact_requested_count() {
+        assert!(checked_artifact(br#"{"checks_passed":2}"#, 2).is_ok());
+        for content in [
+            r#"{"checks_passed":1}"#,
+            r#"{"checks_passed":3}"#,
+            r#"{"checks_passed":"2"}"#,
+            r#"{"checks_passed":2.5}"#,
+            r#"{"checks_passed":2,"extra":true}"#,
+            "null",
+            "[]",
+            "{bad json",
+        ] {
+            assert!(
+                checked_artifact(content.as_bytes(), 2).is_err(),
+                "{content}"
+            );
+        }
+    }
+
+    #[test]
+    fn t15_canonical_provider_codes_match_server_capabilities() {
+        assert_eq!(canonical_provider("jev"), Some("typesafe"));
+        assert_eq!(canonical_provider("luna"), Some("openai"));
+        assert_eq!(canonical_provider("gemini"), Some("gemini"));
+        assert_eq!(canonical_provider("local"), Some("local"));
+        assert_eq!(canonical_provider("unknown"), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn t15_wrong_reported_provider_never_starts_a_task() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!(
+            "t15-provider-preflight-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let server = directory.join("server");
+        fs::write(&server, r##"#!/bin/sh
+while IFS= read -r message; do
+  case "$message" in *'"id":'*) ;; *) continue;; esac
+  id=${message#*\"id\":}
+  id=${id%%,*}
+  case "$message" in
+    *'"method":"initialize"'*) result='{"serverInfo":{"name":"fault-server","version":"1"}}';;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"cancel_task"},{"name":"capabilities"},{"name":"get_task"},{"name":"present_admission"},{"name":"read_artifact"},{"name":"start_task"}]}';;
+    *'"name":"capabilities"'*) result='{"isError":false,"structuredContent":{"provider":"wrong-provider","admission_mode":"task_scope","provider_ready":true}}';;
+    *'"name":"start_task"'*) : > "${0%/*}/started"; exit 4;;
+    *) exit 5;;
+  esac
+  printf '{"id":%s,"jsonrpc":"2.0","result":%s}\n' "$id" "$result"
+done
+"##).unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        for provider in ["jev", "luna", "gemini"] {
+            let report = run_case(
+                &server,
+                &digest(&server).unwrap(),
+                provider,
+                "click",
+                &directory.join("absent.json"),
+                true,
+            );
+            assert_eq!(report["reported_provider"], "wrong-provider");
+            assert_eq!(report["error"], "reported provider does not match route");
+            assert_eq!(report["start_task_calls"], 0);
+            assert_eq!(report["confirmed"], false);
+            assert!(!directory.join("started").exists());
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn t15_fixture_effect_stop_accepts_native_prefixes_and_is_unconditional() {
