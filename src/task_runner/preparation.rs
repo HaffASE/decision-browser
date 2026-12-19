@@ -1487,20 +1487,42 @@ fn parse_time_intent(body: &str) -> Option<TimeIntent> {
     // Consume the complete supported sequence. Skipping an earlier sentence or
     // extracting only its last action could discard a constraint on the slot.
     let mut sentences = body.trim_end_matches('.').split('.').map(str::trim);
-    let mut sentence = sentences.next()?;
-    if let Some(visit) = strip_verb(sentence, "plan a ") {
-        let (subject, period) = visit.split_once(" visit in ")?;
-        if !time_name(subject) || !time_name(period) {
-            return None;
-        }
-        sentence = sentences.next()?;
-    }
-    let activation = if strip_verb(sentence, "choose the earliest slot after ").is_some() {
-        TimeActivation::Initial
+    let first = sentences.next()?;
+    let (activation, sentence) = if strip_verb(first, "choose the earliest slot after ").is_some() {
+        (TimeActivation::Initial, first)
     } else {
-        let label = predecessor_label(sentence)?;
-        sentence = sentences.next()?;
-        TimeActivation::AfterLink { label }
+        let previous = if let Some(visit) = strip_verb(first, "plan a ") {
+            let (subject, period) = visit.split_once(" visit in ")?;
+            // A calendar period can introduce an itinerary. Arbitrary trailing
+            // text may constrain the time of day and must not be skipped.
+            const PERIODS: &[&str] = &[
+                "spring",
+                "summer",
+                "autumn",
+                "fall",
+                "winter",
+                "january",
+                "february",
+                "march",
+                "april",
+                "may",
+                "june",
+                "july",
+                "august",
+                "september",
+                "october",
+                "november",
+                "december",
+            ];
+            if !time_name(subject) || !PERIODS.contains(&period.to_ascii_lowercase().as_str()) {
+                return None;
+            }
+            sentences.next()?
+        } else {
+            first
+        };
+        let label = predecessor_label(previous)?;
+        (TimeActivation::AfterLink { label }, sentences.next()?)
     };
     let rest = strip_verb(sentence, "choose the earliest slot after ")?;
     let (after, checkbox) = rest.split_once(" with ")?;
@@ -1525,17 +1547,42 @@ fn parse_time_intent(body: &str) -> Option<TimeIntent> {
 }
 
 fn time_name(value: &str) -> bool {
+    const MODIFIERS: &[&str] = &[
+        "and",
+        "then",
+        "exclude",
+        "excluding",
+        "except",
+        "avoid",
+        "only",
+        "skip",
+        "after",
+        "before",
+        "between",
+        "from",
+        "until",
+        "since",
+        "past",
+        "earlier",
+        "later",
+        "at",
+        "morning",
+        "noon",
+        "afternoon",
+        "evening",
+        "night",
+        "midnight",
+        "am",
+        "pm",
+    ];
     !value.is_empty()
         && value.trim() == value
         && value
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-'))
-        && !value.split_whitespace().any(|word| {
-            matches!(
-                word.to_ascii_lowercase().as_str(),
-                "and" | "then" | "exclude" | "excluding" | "except" | "avoid" | "only" | "skip"
-            )
-        })
+            .all(|c| c.is_alphabetic() || matches!(c, ' ' | '-'))
+        && !value
+            .split([' ', '-'])
+            .any(|word| MODIFIERS.contains(&word.to_ascii_lowercase().as_str()))
 }
 
 fn independent_itinerary_completion(sentence: &str) -> bool {
@@ -2340,6 +2387,12 @@ mod tests {
                 "Start with a map, then exclude 12:30, then follow its linked wing to the Hall. {TIME_GOAL}"
             ),
             format!("Plan a gallery visit in Spring. Exclude 12:30. Open Hall. {TIME_GOAL}"),
+            format!("Plan a gallery visit in June after 2pm. Open Hall. {TIME_GOAL}"),
+            format!("Plan a gallery visit in the afternoon. Open Hall. {TIME_GOAL}"),
+            format!("Plan a morning museum visit in June. Open Hall. {TIME_GOAL}"),
+            format!(
+                "Start with a map after 2pm, then follow its linked wing to the Hall. {TIME_GOAL}"
+            ),
             format!("Exclude 12:30. {TIME_GOAL}"),
             format!("Exclude 12:30. {museum}"),
         ];
@@ -2375,10 +2428,6 @@ mod tests {
             prep.dispatched(&prior, link, true);
             let (selected, menu) = choose(&mut prep, &snapshot, &values);
             let narrowed = menu_keys(&menu) != original;
-            println!(
-                "prefix case: {goal}; selected={:?}; narrowed={narrowed}",
-                selected.as_ref().map(|action| action.value.as_deref())
-            );
             if selected.is_some() || narrowed || prep.governed || parse_time_intent(&goal).is_some()
             {
                 failures.push(goal);
@@ -2395,6 +2444,7 @@ mod tests {
         for (prefix, expected) in [
             ("", None),
             ("Open Hall. ", Some("Hall")),
+            ("Plan a gallery visit in June. Open Hall. ", Some("Hall")),
             (
                 "Start with City Map, then follow its linked passage to the Gallery. ",
                 Some("Gallery"),
@@ -2492,6 +2542,19 @@ mod tests {
                 assert!(!prep.governed);
                 assert_eq!(menu.len(), original_len);
             }
+        }
+    }
+
+    #[test]
+    fn unsupported_visit_period_does_not_override_the_slot_constraint() {
+        let values = json!({});
+        let snapshot = time_page(&["12:30", "14:30"]);
+        let goal = format!("Plan a museum visit in June after 2pm. {TIME_GOAL}");
+        let mut prep = new(&goal, &values);
+        let (selected, menu) = choose(&mut prep, &snapshot, &values);
+        assert!(selected.is_none() && !prep.governed);
+        for value in ["12:30", "14:30"] {
+            assert!(menu.iter().any(|a| a.value.as_deref() == Some(value)));
         }
     }
 

@@ -1787,6 +1787,75 @@ impl Page {
     }
 }
 
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_stale_undispatched_route_link_is_reoffered_for_mixed_checks() {
+    let page = Page::new(
+        r#"<!doctype html><a id="link" href="/products/" onclick="event.preventDefault();fetch('/event',{method:'POST',body:'{&quot;name&quot;:&quot;activate&quot;}'}).then(()=>{history.pushState({},'','/products/');document.querySelector('#status').textContent='Complete';})">Products</a><p id="status">Waiting</p>"#,
+    );
+    let temporary = std::env::temp_dir().join(format!("t15-stale-link-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let profile = temporary.clone();
+    let url = format!("{}/", page.server.url);
+    let mut first = true;
+    let adapter = Adapter::new(move |options| {
+        if first {
+            evaluate_owned_chrome(
+                &profile,
+                &url,
+                r#"(() => {
+                const link = document.querySelector('#link');
+                const href = link.href;
+                link.textContent = 'Open Products';
+                return link === document.querySelector('#link') && link.href === href;
+            })()"#,
+            );
+            first = false;
+        }
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Click "))
+            .or_else(|| {
+                options
+                    .iter()
+                    .position(|(_, label)| label.starts_with("UNABLE"))
+            })
+            .unwrap()
+    });
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let mut request = page.request("Open Products", json!({}));
+    request["checks"].as_array_mut().unwrap().push(json!({
+        "kind":"route", "expected":format!("{}/products/", page.server.url)
+    }));
+    let result = run(&mut client, request, &[]);
+    let events = page.events.lock().unwrap().clone();
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+    assert_eq!(result.result["terminal"], "verified", "{}", result.result);
+    assert_eq!(events, vec![json!({"name":"activate"})]);
+    assert!(
+        evidence_records(&result.result)
+            .iter()
+            .any(|line| *line == "recovery:observe_and_repropose"),
+        "{}",
+        result.result
+    );
+    let decisions = adapter.decisions.lock().unwrap();
+    assert_eq!(decisions.len(), 2, "{decisions:?}");
+    assert!(
+        decisions[0]["selected"]
+            .as_str()
+            .unwrap()
+            .starts_with("Click \"Products\"")
+    );
+    assert!(
+        decisions[1]["selected"]
+            .as_str()
+            .unwrap()
+            .starts_with("Click \"Open Products\"")
+    );
+}
+
 const OPTIONAL_PAGE: &str = r#"<!doctype html><meta charset="utf-8">
 <label>Note<input id="note"></label><button id="inspect">Show result</button><p id="status">Waiting</p>
 <script>document.querySelector('#inspect').onclick=async()=>{await fetch('/event',{method:'POST',

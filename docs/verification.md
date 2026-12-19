@@ -340,7 +340,7 @@ including submission restrictions already established for a requested form.
 | [Ordered choice and application](../src/task_runner/preparation.rs) | Supported `Select ..., apply the order` wording binds one option and the unique `Apply order` submit in the same native form. | Submission waits for the requested value. Selection and submission are consumed separately. Changed options, owner, document, controls or selected value stop preparation. Bound-form submission restrictions remain while that same document is active. |
 | [Exact choice and initial A](../src/task_runner/preparation.rs) | Positive choice clauses bind unique current options or checkboxes. For an initial A followed by B on the same controls, the first observed matching A can satisfy only that initial condition. | Later A → B → A transitions require acknowledged actions and matching fresh observations on their original bindings. Replacement nodes or documents cannot prove phase progress. Unsupported choices return to ordinary choice; constraints for a proven active clause remain. |
 | [Find and open](../src/task_runner/preparation.rs) | A supported phase has a named search, requested field/filter state and a named link. The current controls must match that requested state. | A dispatched search is not offered again in that phase. Opening requires proof of that search and a valid link transition. Changed controls invalidate completion proof. Missing or ambiguous controls leave ordinary choices available under the remaining phase constraints. |
-| [Earliest time](../src/task_runner/preparation.rs) | A supported time clause binds a unique native time-select/checkbox pair, initially or after the specified observed link transition. | Select the earliest valid option strictly after the boundary. Additional unsupported constraints leave the full menu available. Changing the observed URL, document, native form or either control ends preparation. |
+| [Earliest time](../src/task_runner/preparation.rs) | A supported time clause binds a unique native time-select/checkbox pair, initially or after the specified observed link transition. A visit introduced by a month or season requires the link transition. | Select the earliest valid option strictly after the boundary. Additional unsupported constraints leave the full menu available. Changing the observed URL, document, native form or either control ends preparation. |
 | [Explicit form completion](../src/task_runner/preparation/form_completion.rs) | Supported `Complete ... for ..., with ...` wording matches supplied fields, a unique option with a unique nonempty value and one native form. | After DONE, recheck the requested outcome and original form on a fresh snapshot. One ordinary submit may replace DONE only while checks are unmet and the form remains ready. Suppress further submissions on the same document even if the URL changes. |
 
 Run the three routes on both native macOS arm64 and native Linux amd64 with
@@ -413,12 +413,14 @@ pending read-only document request to that address. Both intervals share the
 same single click and task deadline. Verification requires the live document
 at the exact destination.
 
-After an acknowledged link click whose destination matches all requested
-route checks, the runner observes the main frame for up to two seconds within
+After an acknowledged link click whose destination matches a requested
+route check, the runner observes the main frame for up to two seconds within
 the original deadline. This allows a delayed same-document transition to
 finish. A fresh snapshot and the requested checks must confirm the route.
 If it remains unconfirmed, the task stops with `outcome_unknown` without
-offering a second click.
+offering a second click. If the route is confirmed but other checks remain,
+the runner can offer other actions. A stale target rejected before input
+remains eligible for a fresh proposal.
 
 ## Hosted checks and releases
 

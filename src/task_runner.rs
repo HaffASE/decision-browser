@@ -2078,6 +2078,7 @@ pub(crate) fn execute_with_existing_tab(
                     action_guard()?;
                     let mut settlement_route = None;
                     let mut exact_route_click = false;
+                    let mut pending_link = None;
                     if !matches!(selected.operation.as_str(), "wait" | "scroll") {
                         let choice = snapshot["choices"]
                             .as_array()
@@ -2108,7 +2109,7 @@ pub(crate) fn execute_with_existing_tab(
                                 check["kind"] == "route" && check["expected"] == destination
                             });
                         if exact_route_click && !route_only {
-                            activated_link = page.observation_context().map(|(world, loader)| {
+                            pending_link = page.observation_context().map(|(world, loader)| {
                                 (
                                     world,
                                     loader.to_owned(),
@@ -2263,6 +2264,11 @@ pub(crate) fn execute_with_existing_tab(
                         return reject("action_outcome_unknown");
                     }
                     last_dispatch.set(RecoveryDispatch::Completed);
+                    // A stale proposal can be retried only when no input was
+                    // sent. Commit the original binding after dispatch succeeds.
+                    if let Some(link) = pending_link {
+                        activated_link = Some(link);
+                    }
                     awaiting_route = exact_route_click;
                     proof.driver = page.recovery_evidence();
                     active_recovery_proof.set(Some(proof));
