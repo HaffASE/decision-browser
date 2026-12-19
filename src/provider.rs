@@ -540,6 +540,16 @@ impl ProviderSession {
     pub fn max_choices(&self) -> usize {
         self.max_choices
     }
+    pub(crate) fn decision_request_bytes(
+        &self,
+        goal: &str,
+        state: &Value,
+        choices: &[String],
+    ) -> ProviderResult<Vec<u8>> {
+        let mut payload = self.provider.matrix_payload(goal, state, choices)?;
+        payload["model"] = json!(self.model);
+        serde_json::to_vec(&payload).map_err(|_| failure("provider_request_invalid"))
+    }
     pub fn decide(
         &self,
         goal: &str,
@@ -593,10 +603,7 @@ impl ProviderSession {
         if choices.len() > self.max_choices {
             return Err(failure("provider_invalid_choices"));
         }
-        let mut payload = self.provider.matrix_payload(goal, state, choices)?;
-        payload["model"] = json!(self.model);
-        let bytes =
-            serde_json::to_vec(&payload).map_err(|_| failure("provider_request_invalid"))?;
+        let bytes = self.decision_request_bytes(goal, state, choices)?;
         if bytes.len() > remaining_input_bytes {
             return Err(failure("provider_input_budget_exhausted"));
         }

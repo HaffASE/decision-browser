@@ -55,14 +55,37 @@ pub fn names() -> Vec<String> {
         .collect()
 }
 
-pub fn start(name: &str) -> Result<Fixture> {
-    let spec = specs()["cases"]
+fn case_spec(name: &str) -> Result<Value> {
+    specs()["cases"]
         .as_array()
         .unwrap()
         .iter()
         .find(|case| case["name"] == name)
         .cloned()
-        .ok_or("unknown matrix case")?;
+        .ok_or_else(|| "unknown matrix case".into())
+}
+
+pub fn start(name: &str) -> Result<Fixture> {
+    start_spec(case_spec(name)?)
+}
+
+/// Select the dedicated task-scope variants of the product fixtures.
+pub fn start_product(name: &str) -> Result<Fixture> {
+    let mut spec = case_spec(name)?;
+    if matches!(name, "search" | "navigate") {
+        spec["exact_effects"] = json!(true);
+    }
+    let variant = match name {
+        "click" => Some(("native_baseline", "native_activation_form")),
+        "select" => Some(("native_baseline", "native_sort_form")),
+        "counter" => Some(("native_baseline", "native_counter_form")),
+        "loading_overlay" => Some(("native_loading", "auto_loading_service_form")),
+        _ => None,
+    };
+    if let Some((kind, variant)) = variant {
+        spec["kind"] = json!(kind);
+        spec["fixture_variant"] = json!(variant);
+    }
     start_spec(spec)
 }
 
@@ -178,29 +201,55 @@ fn start_spec(spec: Value) -> Result<Fixture> {
 }
 
 impl Fixture {
+    pub fn variant(&self) -> Option<&str> {
+        self.spec["fixture_variant"].as_str()
+    }
+
     pub fn verify(&self) -> Result<bool> {
         let state = self
             .state
             .lock()
             .map_err(|_| "fixture state lock poisoned")?;
+        Ok(self.matches_expected(&state))
+    }
+
+    fn matches_expected(&self, state: &State) -> bool {
         let name = self.spec["name"].as_str().unwrap();
         if self.spec["kind"] == "public" {
-            return Ok(true);
+            return true;
+        }
+        if self.spec["kind"] == "native_baseline" {
+            return match name {
+                "click" => state.activated == 1,
+                "select" => state.order == "newest" && state.events.len() == 1,
+                "counter" => state.count == 3,
+                _ => false,
+            };
         }
         if self.spec["kind"] == "baseline" {
-            return Ok(match name {
+            let exact_effects = self.spec["exact_effects"] == true;
+            return match name {
                 "click" => state.activated >= 1,
                 "counter" => state.count == 3,
-                "search" => state.query == "orbital mechanics",
+                "search" => {
+                    state.query == "orbital mechanics"
+                        && (!exact_effects
+                            || state.events.as_slice()
+                                == [
+                                    json!({"name":"search","query":"orbital mechanics","order":null}),
+                                ])
+                }
                 "select" => state.order == "newest",
-                "navigate" => state.details_visits >= 1,
+                "navigate" => {
+                    state.details_visits >= 1 && (!exact_effects || state.details_visits == 1)
+                }
                 _ => false,
-            });
+            };
         }
         let expected = self.spec["expected_events"].as_array().unwrap();
         if name == "hotel" {
             if state.events.len() != expected.len() || state.events.last() != expected.last() {
-                return Ok(false);
+                return false;
             }
             let mut observed = state.events[..state.events.len() - 1]
                 .iter()
@@ -212,19 +261,18 @@ impl Fixture {
                 .collect::<Vec<_>>();
             observed.sort();
             wanted.sort();
-            return Ok(observed == wanted);
+            return observed == wanted;
         }
-        Ok(state.events == *expected)
+        state.events == *expected
     }
 
     pub fn oracle(&self) -> Result<Value> {
-        let success = self.verify()?;
         let state = self
             .state
             .lock()
             .map_err(|_| "fixture state lock poisoned")?;
         Ok(
-            json!({"success":success,"observed":state.events,"expected":self.spec["expected_events"],
+            json!({"success":self.matches_expected(&state),"observed":state.events,"expected":self.spec["expected_events"],
             "counter":state.count,"details_visits":state.details_visits}),
         )
     }
@@ -303,9 +351,18 @@ fn serve(
     }
     let mut state = state.lock().map_err(|_| "fixture state lock poisoned")?;
     if name == "counter" && suffix.is_empty() && parsed.query() == Some("control=native") {
-        return native_counter(&mut stream, &method, &mut state);
+        return native_counter(&mut stream, &method, "?control=native", &mut state);
     }
     match spec["kind"].as_str().unwrap() {
+        "native_baseline" if suffix.is_empty() && parsed.query().is_none() => match name {
+            "click" => native_click(&mut stream, &method, &mut state),
+            "select" => native_sort(&mut stream, &method, body, &mut state),
+            "counter" => native_counter(&mut stream, &method, "/counter/", &mut state),
+            _ => reply(&mut stream, 404, "text/plain", "not found", None),
+        },
+        "native_loading" if suffix.is_empty() && parsed.query().is_none() => {
+            native_loading(&mut stream, &method, body, &mut state)
+        }
         "baseline" => baseline(&mut stream, &method, suffix, body, spec, &mut state),
         "workflow" => workflow(
             &mut stream,
@@ -438,7 +495,12 @@ fn settle_request(
     reply(stream, 200, "text/html; charset=utf-8", &page, None)
 }
 
-fn native_counter(stream: &mut TcpStream, method: &str, state: &mut State) -> Result<()> {
+fn native_counter(
+    stream: &mut TcpStream,
+    method: &str,
+    form_action: &str,
+    state: &mut State,
+) -> Result<()> {
     match method {
         "POST" => {
             state
@@ -451,10 +513,119 @@ fn native_counter(stream: &mut TcpStream, method: &str, state: &mut State) -> Re
     }
     let page = format!(
         r#"<!doctype html><html lang="en"><title>Benchmark counter</title><body>
-<h1>Counter</h1><form action="?control=native" method="post">
+<h1>Counter</h1><form action="{form_action}" method="post">
 <button id="increment" type="submit">Increase</button></form>
 <p id="status">Count: {}</p></body></html>"#,
         state.count
+    );
+    reply(stream, 200, "text/html; charset=utf-8", &page, None)
+}
+
+fn native_sort(stream: &mut TcpStream, method: &str, body: &str, state: &mut State) -> Result<()> {
+    match method {
+        "POST" => {
+            let url = reqwest::Url::parse(&format!("http://localhost/?{body}"))?;
+            let order = &query_values(&url)["sort"];
+            if !matches!(order.as_str(), Some("oldest" | "newest")) {
+                return reply(stream, 400, "text/plain", "invalid sort order", None);
+            }
+            state.order = order.clone();
+            state
+                .events
+                .push(json!({"name":"sort","query":null,"order":order}));
+        }
+        "GET" => {}
+        _ => return reply(stream, 404, "text/plain", "not found", None),
+    }
+    let (status, oldest, newest) = match state.order.as_str() {
+        Some("newest") => ("Sorted newest first", "", " selected"),
+        Some("oldest") => ("Sorted oldest first", " selected", ""),
+        _ => ("Not sorted", " selected", ""),
+    };
+    let page = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Benchmark select</title>
+<h1>Results ordering</h1><form action="/select/" method="post">
+<label for="sort">Sort order</label> <select id="sort" name="sort">
+<option value="oldest"{oldest}>Oldest first</option>
+<option value="newest"{newest}>Newest first</option></select>
+<button type="submit">Apply order</button></form>
+<p id="status">{status}</p></html>"#
+    );
+    reply(stream, 200, "text/html; charset=utf-8", &page, None)
+}
+
+fn native_click(stream: &mut TcpStream, method: &str, state: &mut State) -> Result<()> {
+    match method {
+        "POST" => {
+            state
+                .events
+                .push(json!({"name":"activate","query":null,"order":null}));
+            state.activated += 1;
+        }
+        "GET" => {}
+        _ => return reply(stream, 404, "text/plain", "not found", None),
+    }
+    let status = if state.activated == 0 {
+        "Not activated"
+    } else {
+        "Activated"
+    };
+    let page = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Benchmark click</title>
+<h1>Activation</h1><form action="/click/" method="post">
+<button id="activate" type="submit">Activate</button></form><p id="status">{status}</p></html>"#
+    );
+    reply(stream, 200, "text/html; charset=utf-8", &page, None)
+}
+
+fn native_loading(
+    stream: &mut TcpStream,
+    method: &str,
+    body: &str,
+    state: &mut State,
+) -> Result<()> {
+    match method {
+        "POST" => {
+            let url = reqwest::Url::parse(&format!("http://localhost/?{body}"))?;
+            let query = query_values(&url)["query"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            state
+                .events
+                .push(json!({"name":"services","data":{"query":query}}));
+            state.query = json!(query);
+        }
+        "GET" => {}
+        _ => return reply(stream, 404, "text/plain", "not found", None),
+    }
+    let (overlay, form, query, status) = if let Some(query) = state.query.as_str() {
+        (
+            " hidden",
+            "",
+            escape(query),
+            format!("Services for {}", escape(query)),
+        )
+    } else {
+        ("", " hidden", String::new(), "Not complete".to_owned())
+    };
+    let page = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Benchmark loading_overlay</title>
+<style>[hidden]{{display:none!important}}#overlay{{position:fixed;inset:0;background:white;z-index:20;padding:48px}}</style>
+<div id="overlay" role="status"{overlay}>Loading services</div>
+<form id="serviceForm" action="/loading_overlay/" method="post"{form}>
+<label for="query">Service query</label> <input id="query" name="query" value="{query}">
+<button type="submit">Search services</button></form>
+<p id="status">{status}</p>
+<script>
+if (!document.getElementById('overlay').hidden) {{
+  setTimeout(() => {{
+    document.getElementById('overlay').hidden = true;
+    document.getElementById('serviceForm').hidden = false;
+    document.getElementById('status').textContent = 'Services loaded. Enter a query and choose Search services.';
+  }}, 500);
+}}
+</script></html>"#
     );
     reply(stream, 200, "text/html; charset=utf-8", &page, None)
 }
@@ -839,6 +1010,186 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn product_native_baselines_preserve_controls_and_require_exact_effect_counts() {
+        let client = local_client();
+        for (name, variant, label, body, status, event, count) in [
+            (
+                "select",
+                "native_sort_form",
+                "Apply order",
+                "sort=newest",
+                "Sorted newest first",
+                json!({"name":"sort","query":null,"order":"newest"}),
+                1,
+            ),
+            (
+                "counter",
+                "native_counter_form",
+                "Increase",
+                "",
+                "Count: 3",
+                json!({"name":"increment","query":null,"order":null}),
+                3,
+            ),
+        ] {
+            let legacy = start(name).unwrap();
+            let fixture = start_product(name).unwrap();
+            assert_eq!(fixture.variant(), Some(variant));
+            assert!(legacy.variant().is_none());
+            assert_eq!(fixture.goal, legacy.goal);
+            assert_eq!(fixture.max_steps, legacy.max_steps);
+            assert_eq!(fixture.max_calls, legacy.max_calls);
+            let get_page = |url: &str| client.get(url).send().unwrap().text().unwrap();
+            let original = get_page(&legacy.url);
+            let native = get_page(&fixture.url);
+            assert!(original.contains("onclick=") && original.contains(label));
+            assert!(
+                native.contains(&format!(r#"<form action="/{name}/" method="post">"#))
+                    && native.contains(label)
+                    && !native.contains("onclick=")
+            );
+            assert!(!fixture.verify().unwrap());
+            let post = || client.post(&fixture.url).body(body).send().unwrap();
+            for index in 1..=count {
+                assert_eq!(post().status(), 200);
+                assert_eq!(fixture.verify().unwrap(), index == count);
+            }
+            assert!(get_page(&fixture.url).contains(status));
+            assert_eq!(
+                fixture.oracle().unwrap()["observed"],
+                json!(vec![event; count])
+            );
+            assert_eq!(post().status(), 200);
+            assert!(!fixture.verify().unwrap());
+        }
+    }
+
+    #[test]
+    fn product_sort_rejects_oldest_oldest_newest_with_a_correct_final_page() {
+        let fixture = start_product("select").unwrap();
+        let client = local_client();
+        for order in ["oldest", "oldest", "newest"] {
+            assert_eq!(
+                client
+                    .post(&fixture.url)
+                    .body(format!("sort={order}"))
+                    .send()
+                    .unwrap()
+                    .status(),
+                200
+            );
+        }
+        let page = client.get(&fixture.url).send().unwrap().text().unwrap();
+        assert!(page.contains("Sorted newest first"));
+        let oracle = fixture.oracle().unwrap();
+        assert_eq!(oracle["success"], false);
+        assert_eq!(
+            oracle["observed"],
+            json!([
+                {"name":"sort","query":null,"order":"oldest"},
+                {"name":"sort","query":null,"order":"oldest"},
+                {"name":"sort","query":null,"order":"newest"}
+            ])
+        );
+    }
+
+    #[test]
+    fn product_search_requires_one_exact_event_and_preserves_the_standalone_goal() {
+        let client = local_client();
+        for product in [false, true] {
+            let fixture = if product {
+                start_product("search").unwrap()
+            } else {
+                start("search").unwrap()
+            };
+            assert!(!fixture.verify().unwrap());
+            for index in 1..=2 {
+                assert_eq!(
+                    client
+                        .post(format!("{}event", fixture.url))
+                        .json(&json!({"name":"search","query":"orbital mechanics"}))
+                        .send()
+                        .unwrap()
+                        .status(),
+                    200
+                );
+                assert_eq!(fixture.verify().unwrap(), !product || index == 1);
+            }
+            assert_eq!(
+                fixture.oracle().unwrap()["observed"],
+                json!([
+                    {"name":"search","query":"orbital mechanics","order":null},
+                    {"name":"search","query":"orbital mechanics","order":null}
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn product_navigation_requires_one_visit_and_preserves_the_standalone_goal() {
+        let client = local_client();
+        for product in [false, true] {
+            let fixture = if product {
+                start_product("navigate").unwrap()
+            } else {
+                start("navigate").unwrap()
+            };
+            assert!(!fixture.verify().unwrap());
+            for index in 1..=2 {
+                let response = client
+                    .get(format!("{}details", fixture.url))
+                    .send()
+                    .unwrap();
+                assert!(
+                    response
+                        .text()
+                        .unwrap()
+                        .contains("Observatory details opened")
+                );
+                assert_eq!(fixture.verify().unwrap(), !product || index == 1);
+            }
+            assert_eq!(fixture.oracle().unwrap()["details_visits"], 2);
+        }
+    }
+
+    #[test]
+    fn product_loading_form_begins_loading_on_get_and_records_one_query() {
+        let client = local_client();
+        let fixture = start_product("loading_overlay").unwrap();
+        let legacy = start("loading_overlay").unwrap();
+        assert_eq!(fixture.variant(), Some("auto_loading_service_form"));
+        assert_eq!(fixture.goal, legacy.goal);
+        assert_eq!(fixture.values, legacy.values);
+        let before = client.get(&fixture.url).send().unwrap().text().unwrap();
+        assert!(before.contains(r#"id="overlay" role="status">Loading services"#));
+        assert!(before.contains(r#"action="/loading_overlay/" method="post" hidden"#));
+        assert!(before.contains("}, 500);"));
+        assert!(!fixture.verify().unwrap());
+        let submit = || {
+            client
+                .post(&fixture.url)
+                .body("query=climate")
+                .send()
+                .unwrap()
+        };
+        let after = submit();
+        assert_eq!(after.url().as_str(), fixture.url);
+        assert!(
+            after
+                .text()
+                .unwrap()
+                .contains(r#"<p id="status">Services for climate</p>"#)
+        );
+        assert!(fixture.verify().unwrap());
+        assert_eq!(
+            fixture.oracle().unwrap()["observed"],
+            json!([{"name":"services","data":{"query":"climate"}}])
+        );
+        assert_eq!(submit().status(), 200);
+        assert!(!fixture.verify().unwrap());
     }
 
     #[test]

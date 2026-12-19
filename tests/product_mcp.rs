@@ -11,6 +11,9 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "t15_mcp/mod.rs"]
+mod t15_mcp;
+
 struct Client {
     child: Child,
     input: ChildStdin,
@@ -140,6 +143,42 @@ fn reads_report_prerequisites_and_unknown_runs_without_starting_work() {
     assert_eq!(recovery["result"]["isError"], true);
 }
 #[test]
+fn capabilities_match_published_native_form_evidence() {
+    let mut client = Client::start();
+    let caps = client.tool("capabilities", json!({}));
+    let fact = &caps["result"]["structuredContent"]["published_form_evidence"][0];
+    let report_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(fact["report_path"].as_str().unwrap());
+    assert!(report_path.is_file());
+    let results: Value =
+        serde_json::from_slice(&std::fs::read(report_path.with_file_name("results.json")).unwrap())
+            .unwrap();
+    assert_eq!(fact["release_version"], results["release_version"]);
+    assert_eq!(fact["platform"], results["environment"]["platform"]);
+    assert_eq!(fact["architecture"], results["environment"]["architecture"]);
+    assert_eq!(fact["binary_sha256"], results["product"]["binary_sha256"]);
+    assert_eq!(fact["browser_mode"], "isolated");
+    assert_eq!(fact["admission_mode"], "standard_form");
+    let client_version = format!(
+        "{} {}",
+        fact["client"].as_str().unwrap(),
+        fact["client_version"].as_str().unwrap()
+    );
+    assert_eq!(fact["manual_reviewed_values"], json!([true, false]));
+    for action in ["accept", "decline"] {
+        let observed = results["client_acceptance"]["native_codex"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["expected_form_action"] == action)
+            .unwrap();
+        assert_eq!(observed["client"], client_version);
+        assert_eq!(observed["binary_sha256"], fact["binary_sha256"]);
+        assert_eq!(observed["status"], "PASS");
+        assert_eq!(observed["native_form_response_observed"], true);
+    }
+}
+#[test]
 fn task_scope_existing_chrome_requires_a_valid_explicit_selection() {
     let selected = std::env::temp_dir().join(format!(
         "decision-browser-devtools-test-{}-{}",
@@ -225,6 +264,60 @@ fn unknown_or_coerced_arguments_are_rejected_before_start() {
 }
 
 #[test]
+fn pipelined_keyed_starts_recover_one_run_and_reject_a_rotated_instance() {
+    let mut client = Client::start();
+    let capabilities = client.tool("capabilities", json!({}));
+    let instance = capabilities["result"]["structuredContent"]["server_instance_id"].clone();
+    let args = json!({
+        "idempotency_key":"lost-start-response","server_instance_id":instance,
+        "request":{"goal":"Read the owned page","start_url":"http://127.0.0.1:9/", "values":{},"checks":[],"limits":{"max_seconds":10.0},"privacy":{},"extract":{"mode":"main"}}
+    });
+    for id in [701, 702] {
+        client.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"start_task","arguments":args}}));
+    }
+    let first = client.receive();
+    let second = client.receive();
+    assert_eq!(first["id"], 701);
+    assert_eq!(second["id"], 702);
+    let run_id = first["result"]["structuredContent"]["result"]["run_id"].clone();
+    assert!(run_id.is_string());
+    assert_eq!(
+        second["result"]["structuredContent"]["result"]["run_id"],
+        run_id
+    );
+    let caps = client.tool("capabilities", json!({}));
+    assert_eq!(
+        caps["result"]["structuredContent"]["idempotency"]["consumed_keys"],
+        1
+    );
+    let mut changed = args.clone();
+    changed["request"]["goal"] = json!("Different goal");
+    let conflict = client.tool("start_task", changed);
+    assert_eq!(
+        conflict["result"]["structuredContent"]["error"],
+        "idempotency_conflict"
+    );
+    let cancelled = client.tool("cancel_task", json!({"run_id":run_id}));
+    assert_eq!(
+        cancelled["result"]["structuredContent"]["result"]["run_id"],
+        run_id
+    );
+    let recovered = client.tool("start_task", args.clone());
+    assert_eq!(
+        recovered["result"]["structuredContent"]["result"]["run_id"],
+        run_id
+    );
+    let mut replacement = Client::start();
+    let stale = replacement.tool("start_task", args);
+    assert_eq!(
+        stale["result"]["structuredContent"]["error"],
+        "server_instance_mismatch"
+    );
+    let untouched = replacement.tool("get_task", json!({}));
+    assert_eq!(untouched["result"]["structuredContent"]["error"], "unknown");
+}
+
+#[test]
 fn retained_task_requires_the_bound_form_and_decline_prevents_execution() {
     let mut client = Client::start();
     let started = client.tool(
@@ -306,16 +399,25 @@ fn stable_terminal(client: &mut Client, terminal: &str, reason: &str) {
 }
 #[test]
 fn form_decline_and_cancel_survive_worker_finalization() {
-    for (action, terminal, reason) in [
-        ("decline", "blocked", "admission_declined"),
-        ("cancel", "cancelled", "cancelled"),
+    for (response, terminal, reason) in [
+        (json!({"action":"decline"}), "blocked", "admission_declined"),
+        (
+            json!({"action":"accept","content":{"reviewed":false}}),
+            "blocked",
+            "admission_declined",
+        ),
+        (json!({"action":"cancel"}), "cancelled", "cancelled"),
     ] {
         let mut client = Client::start();
         let scope = pending_task(&mut client, 5.0);
         present(&mut client, &scope);
         let form = client.receive();
         assert_eq!(form["method"], "elicitation/create");
-        client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":action}}));
+        assert_eq!(
+            form["params"]["requestedSchema"]["properties"]["reviewed"]["title"],
+            "Allow this browser action scope?"
+        );
+        client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":response}));
         assert_eq!(client.receive()["id"], 3);
         stable_terminal(&mut client, terminal, reason);
     }
@@ -410,6 +512,10 @@ impl ExtractFixture {
                 recorded.lock().unwrap().push((method, path.clone()));
                 let (status, extra, body) = match path.split('?').next().unwrap_or_default() {
                     "/read" => ("200 OK", String::new(), extract_page()),
+                    "/example" => (
+                        "200 OK", String::new(),
+                        "<!doctype html><title>Example Domain</title><main><p>Example text.</p></main>".into(),
+                    ),
                     "/large" => (
                         "200 OK",
                         String::new(),
@@ -537,7 +643,38 @@ fn extract_request(url: &str, mode: &str) -> Value {
     })
 }
 
-fn wait_extract(client: &mut Client, started: Value) -> Value {
+#[test]
+fn browser_launch_failure_reports_a_fixed_stage_and_code() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_decision-browser"));
+    command
+        .args(["serve", "--admission", "task_scope"])
+        .env_clear()
+        .env("DECISION_BROWSER_PROVIDER", "local")
+        .env(
+            "DECISION_BROWSER_ENDPOINT",
+            "http://127.0.0.1:9/v1/systemone",
+        )
+        .env("DECISION_BROWSER_MODEL", "test-local")
+        .env("DECISION_BROWSER_CHROME", std::env::temp_dir());
+    let mut client = Client::spawn(command, json!({}));
+    let started = client.tool(
+        "start_task",
+        json!({"request":{
+            "goal":"Observe the local test page", "start_url":"http://127.0.0.1:9/",
+            "values":{},"checks":[],"privacy":{},"limits":{"max_seconds":5.0}
+        }}),
+    );
+    let result = wait_without_model_calls(&mut client, started);
+    assert_eq!(result["terminal"], "failed", "{result}");
+    assert_eq!(result["reason"], "execution_failed", "{result}");
+    assert_eq!(result["artifact_ids"], json!([]));
+    assert_eq!(
+        result["evidence"],
+        json!(["browser:stage=chrome_launch code=executable_unavailable"])
+    );
+}
+
+fn wait_without_model_calls(client: &mut Client, started: Value) -> Value {
     assert_ne!(started["result"]["isError"], true, "{started}");
     let run = started["result"]["structuredContent"]["result"]["run_id"].clone();
     assert!(run.is_string(), "{started}");
@@ -549,6 +686,14 @@ fn wait_extract(client: &mut Client, started: Value) -> Value {
         let result = &snapshot["result"];
         if !matches!(result["terminal"].as_str(), Some("queued" | "running")) {
             assert_eq!(result["usage"]["calls"], 0, "{result}");
+            assert!(
+                result["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| { !item.as_str().unwrap().starts_with("model:") }),
+                "{result}"
+            );
             assert_eq!(result["usage"]["steps"], 0, "{result}");
             return result.clone();
         }
@@ -560,7 +705,7 @@ fn wait_extract(client: &mut Client, started: Value) -> Value {
 
 fn start_extract(client: &mut Client, request: Value) -> Value {
     let started = client.tool("start_task", json!({"request":request}));
-    wait_extract(client, started)
+    wait_without_model_calls(client, started)
 }
 
 fn artifact_bytes(client: &mut Client, result: &Value, channel: &str, limit: usize) -> Vec<u8> {
@@ -642,6 +787,23 @@ fn assert_extract_envelope(value: &Value, mode: &str, url: &str) {
     assert_eq!(value["title"], "Public title");
     assert_eq!(value["truncated"], false);
     assert_eq!(value["truncation_reasons"], json!([]));
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_quick_start_verifies_title_and_reads_the_hashed_artifact() {
+    let mut request: Value =
+        serde_json::from_str(include_str!("../examples/live-readonly-task.json")).unwrap();
+    let fixture = ExtractFixture::start(None);
+    request["start_url"] = json!(fixture.url("/example"));
+    let mut client = extract_client("task_scope", None, None);
+    let result = start_extract(&mut client, request);
+    assert_eq!(result["terminal"], "verified", "{result}");
+    let bytes = artifact_bytes(&mut client, &result, "structured", 128);
+    let artifact: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(artifact["title"], "Example Domain");
+    assert_eq!(artifact["data"]["text"], "Example text.");
+    assert_eq!(artifact["truncated"], false);
 }
 
 #[test]
@@ -884,7 +1046,7 @@ fn extraction_rejects_redirects_and_retains_form_denial_and_cancellation() {
         "result":{"action":"accept","content":{"reviewed":true}}
     }));
     let admitted = client.receive();
-    let result = wait_extract(&mut client, admitted);
+    let result = wait_without_model_calls(&mut client, admitted);
     assert_eq!(result["terminal"], "completed_unverified", "{result}");
     assert_eq!(result["artifact_ids"].as_array().unwrap().len(), 1);
     assert_eq!(result["admission_class"], "ordinary_admitted");
@@ -1023,5 +1185,60 @@ fn extraction_existing_chrome_closes_only_its_task_tab_without_a_form() {
     assert_eq!(artifact["data"]["text"], "А Б\nВ\nГ\nНижний абзац");
     assert_eq!(chrome.targets(), before);
     assert!(chrome.child.try_wait().unwrap().is_none());
+    assert!(fixture.requests().iter().all(|(method, _)| method == "GET"));
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_sequential_runs_keep_prior_artifacts_and_isolate_cancellation() {
+    let fixture = ExtractFixture::start(None);
+    let mut client = extract_client("task_scope", None, None);
+    let first = start_extract(&mut client, extract_request(&fixture.url("/read"), "main"));
+    let first_bytes = artifact_bytes(&mut client, &first, "structured", 127);
+    let second_start = client.tool(
+        "start_task",
+        json!({"request":extract_request(&fixture.url("/read"), "tables")}),
+    );
+    assert_ne!(second_start["result"]["isError"], true, "{second_start}");
+    let second_id = second_start["result"]["structuredContent"]["result"]["run_id"].clone();
+    assert_ne!(second_id, first["run_id"]);
+    let recovered = client.tool("get_task", json!({}));
+    assert_eq!(
+        recovered["result"]["structuredContent"]["result"]["run_id"],
+        second_id
+    );
+    let cancelled = client.tool("cancel_task", json!({"run_id":first["run_id"]}));
+    assert_eq!(cancelled["result"]["structuredContent"]["result"], first);
+    let stale_form = client.tool(
+        "present_admission",
+        json!({
+            "run_id":first["run_id"],"proposal_id":"old","digest":"0".repeat(64)
+        }),
+    );
+    assert_eq!(
+        stale_form["result"]["structuredContent"]["error"],
+        "presentation_resolved"
+    );
+    let second = wait_without_model_calls(&mut client, second_start);
+    assert_eq!(second["terminal"], "completed_unverified");
+    let second_bytes = artifact_bytes(&mut client, &second, "resource", 127);
+    assert_ne!(first_bytes, second_bytes);
+    assert_eq!(
+        artifact_bytes(&mut client, &first, "resource", 113),
+        first_bytes
+    );
+    let mut invalid_next = extract_request(&fixture.url("/read"), "main");
+    invalid_next.as_object_mut().unwrap().remove("extract");
+    let rejected = client.tool("start_task", json!({"request":invalid_next}));
+    assert_eq!(
+        rejected["result"]["structuredContent"]["error"],
+        "provider_unavailable"
+    );
+    let recovered = client.tool("get_task", json!({"run_id":null}));
+    assert_eq!(recovered["result"]["structuredContent"]["result"], second);
+    assert_eq!(
+        artifact_bytes(&mut client, &first, "structured", 97),
+        first_bytes
+    );
     assert!(fixture.requests().iter().all(|(method, _)| method == "GET"));
 }

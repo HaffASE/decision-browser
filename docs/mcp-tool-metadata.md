@@ -6,8 +6,9 @@ same advertised inputs before work starts.
 
 - `start_task` starts one asynchronous run. Recover a lost response with
   `get_task` without an ID and retain the current run.
-- `get_task` polls a run or recovers the single retained run. A missing or expired
-  run provides insufficient evidence about prior browser effects.
+- `get_task` polls an exact run ID. Without an ID it recovers the current run,
+  or the most recent completed run. A missing or expired run provides
+  insufficient evidence about prior browser effects.
 - `present_admission` uses the exact run ID, proposal ID and digest from the
   pending proposal. The client presents its scope form to the user.
 - `cancel_task` revokes admission and requests cancellation. Poll until cleanup
@@ -15,6 +16,8 @@ same advertised inputs before work starts.
 - `read_artifact` reads server-owned evidence with bounded whole or ranged
   envelopes and SHA-256 checksums.
 - `capabilities` reports modes, actions, provider prerequisites and policy.
+  Its `server_version` identifies the responding process build, matching
+  `initialize.serverInfo.version`. Older servers may omit that field.
 
 ## Optional page extraction
 
@@ -59,8 +62,27 @@ The server preserves legacy, structured and resource artifact channels. Each
 ranged read reports total size, offset, next offset, EOF and chunk checksum.
 Chunks are at most 65,536 bytes. The whole-artifact SHA-256 stays constant
 across chunks; structured/resource reads also report each chunk's SHA-256.
-Runs and artifacts are held in memory for up to 120 seconds and are lost when
-the server exits.
+After cleanup completes, a new task can start immediately. Earlier results
+and artifacts stay in memory for 120 seconds after completion and remain
+accessible by their exact run IDs. `get_task` without an ID returns the current
+run, or the most recent completed run. Cancelling an earlier completed run
+returns its final snapshot and leaves the current task running.
+Coordinate callers when recovering a lost start response. If another caller
+started a task in between, the ID-less result may describe that newer task and
+cannot establish which earlier goal ran.
+
+One task can execute at a time, including admission and browser cleanup.
+`start_task` returns `busy` while that slot is occupied. The server retains at
+most 32 runs and reserves at most 100 MiB for their artifacts. A new task's
+`max_stored_bytes` counts against the remaining capacity, with the usual 10 MiB
+default. Extraction reserves the smaller of `max_stored_bytes` and
+`extract.max_bytes`, whose default is 64,000 bytes. If that reservation or the
+run count would exceed the limit, `start_task` returns `retention_limit` before
+starting work. Read needed evidence and wait for completed runs to expire
+before starting again. Existing results
+stay available for their full retention period. A server restart loses all
+results and artifacts.
+
 The six checked-in definitions come from the migration's captured discovery.
 [Discovery](../contracts/generated-tools.json) · [Native validator](../src/tool_contracts.rs)
 

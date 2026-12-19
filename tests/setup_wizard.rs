@@ -233,6 +233,143 @@ mod unix {
     }
 
     #[test]
+    fn diagnostics_hide_stale_paths_after_registration_deletion_or_replacement() {
+        for global in [false, true] {
+            let root = TempDirectory::new("diagnostic registration changes");
+            let home = root.path().join("temporary home");
+            let project = root.path().join("selected project");
+            fs::create_dir(&home).unwrap();
+            fs::create_dir(&project).unwrap();
+            let scope = if global {
+                vec!["--global"]
+            } else {
+                vec!["--project", project.to_str().unwrap()]
+            };
+            let mut install_args = vec!["install", "both", "--json"];
+            install_args.extend_from_slice(&scope);
+            let installed = parse_report(run_redirected(&install_args, &project, &home));
+            let (codex_path, claude_path, skill_root) = if global {
+                (
+                    home.join(".codex/config.toml"),
+                    home.join(".claude.json"),
+                    &home,
+                )
+            } else {
+                (
+                    project.join(".codex/config.toml"),
+                    project.join(".mcp.json"),
+                    &project,
+                )
+            };
+            let codex_bytes = fs::read(&codex_path).unwrap();
+            let claude_bytes = fs::read(&claude_path).unwrap();
+            let managed_binary = installed["clients"]["codex"]["executable_path"]
+                .as_str()
+                .unwrap();
+            for client in ["codex", "claude"] {
+                assert_eq!(installed["clients"][client]["registration_matches"], true);
+                assert_eq!(installed["clients"][client]["executable_present"], true);
+                assert_eq!(
+                    installed["clients"][client]["executable_path"],
+                    managed_binary
+                );
+            }
+            for relative in [
+                ".agents/skills/decision-browser/SKILL.md",
+                ".claude/skills/decision-browser/SKILL.md",
+            ] {
+                let skill = fs::read_to_string(skill_root.join(relative)).unwrap();
+                assert_eq!(skill, include_str!("../assets/native-skill.md"));
+                assert_pending_proposal_instructions(&skill);
+            }
+            assert_pending_proposal_instructions(include_str!(
+                "../skills/decision-browser/SKILL.md"
+            ));
+
+            for change in ["entry_deleted", "replaced", "file_deleted"] {
+                if change == "file_deleted" {
+                    fs::remove_file(&codex_path).unwrap();
+                    fs::remove_file(&claude_path).unwrap();
+                } else {
+                    let mut codex: toml::Value =
+                        toml::from_str(std::str::from_utf8(&codex_bytes).unwrap()).unwrap();
+                    let mut claude: Value = serde_json::from_slice(&claude_bytes).unwrap();
+                    if change == "entry_deleted" {
+                        codex["mcp_servers"]
+                            .as_table_mut()
+                            .unwrap()
+                            .remove("decision_browser");
+                        claude["mcpServers"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("decision_browser");
+                    } else {
+                        codex["mcp_servers"]["decision_browser"]["command"] =
+                            toml::Value::String("/private-replacement-command-canary".into());
+                        codex["mcp_servers"]["decision_browser"]["args"] =
+                            toml::Value::Array(vec![toml::Value::String(KEY.into())]);
+                        claude["mcpServers"]["decision_browser"]["command"] =
+                            Value::String("/private-replacement-command-canary".into());
+                        claude["mcpServers"]["decision_browser"]["args"] = serde_json::json!([KEY]);
+                    }
+                    fs::write(&codex_path, toml::to_string(&codex).unwrap()).unwrap();
+                    fs::write(&claude_path, serde_json::to_vec(&claude).unwrap()).unwrap();
+                }
+                assert!(Path::new(managed_binary).is_file());
+                for command in ["doctor", "install-status"] {
+                    let mut args = vec![command, "--json"];
+                    args.extend_from_slice(&scope);
+                    let report = parse_report(run_redirected(&args, &project, &home));
+                    for client in ["codex", "claude"] {
+                        let record = &report["clients"][client];
+                        assert_eq!(record["registration_matches"], false, "{change}: {report}");
+                        assert_eq!(record["version_status"], "registration_mismatch");
+                        for field in ["executable_path", "executable_present", "runtime_version"] {
+                            assert!(record[field].is_null(), "{change}: {report}");
+                        }
+                    }
+                    let json = report.to_string();
+                    let mut args = vec![command];
+                    args.extend_from_slice(&scope);
+                    let mut process = PtyProcess::start(&args, &project, &home);
+                    assert!(process.finish().success(), "{}", process.output);
+                    assert_eq!(
+                        process
+                            .output
+                            .matches("  Executable      unavailable")
+                            .count(),
+                        2,
+                        "{change}: {}",
+                        process.output
+                    );
+                    assert_eq!(process.output.matches("(registration_mismatch)").count(), 2);
+                    assert!(!process.output.trim_start().starts_with('{'));
+                    for output in [&json, &process.output] {
+                        for hidden in [managed_binary, "/private-replacement-command-canary", KEY] {
+                            assert!(!output.contains(hidden), "{change}: {output}");
+                        }
+                    }
+                }
+                fs::write(&codex_path, &codex_bytes).unwrap();
+                fs::write(&claude_path, &claude_bytes).unwrap();
+            }
+        }
+    }
+
+    fn assert_pending_proposal_instructions(skill: &str) {
+        for required in [
+            "Under `task_scope` or `standard_form`",
+            "when it returns an actual pending proposal, call `present_admission`",
+            "that proposal's exact run ID, proposal ID and digest",
+            "Only the human may answer.",
+            "Never submit the host's answer or synthesize its `reviewed` value.",
+            "polling the same run after the host resolves the proposal",
+        ] {
+            assert!(skill.contains(required), "missing instruction: {required}");
+        }
+    }
+
+    #[test]
     fn setup_saves_hidden_key_and_installs_in_the_selected_spaced_project() {
         let root = TempDirectory::new("wizard happy");
         let home = root.path().join("temporary home");
@@ -483,6 +620,50 @@ mod unix {
             &home,
         ));
         assert_eq!(initial_status["status"], "clear");
+        assert_eq!(initial_status["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(initial_status["installation_scope"], "user");
+        assert_eq!(initial_status["installation_root"], home.to_str().unwrap());
+        let receipt: Value = serde_json::from_slice(
+            &fs::read(home.join(".decision-browser-install/native-manifest.json")).unwrap(),
+        )
+        .unwrap();
+        use sha2::Digest;
+        let runtime_digest = sha2::Sha256::digest(fs::read(&original_binary).unwrap())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        for client in ["codex", "claude"] {
+            assert_eq!(
+                receipt["user_clients"][client]["runtime_version"],
+                env!("CARGO_PKG_VERSION")
+            );
+            assert_eq!(
+                receipt["user_clients"][client]["runtime_sha256"],
+                runtime_digest
+            );
+            assert_eq!(
+                initial_status["clients"][client]["runtime_version"],
+                env!("CARGO_PKG_VERSION")
+            );
+            assert_eq!(
+                initial_status["clients"][client]["version_status"],
+                "verified"
+            );
+            assert_eq!(
+                initial_status["clients"][client]["executable_path"],
+                original_binary.to_str().unwrap()
+            );
+        }
+        let mut doctor = PtyProcess::start(&["doctor", "--global"], &other_project, &home);
+        assert!(doctor.finish().success(), "{}", doctor.output);
+        assert!(
+            doctor
+                .output
+                .contains(&format!("Decision Browser {}", env!("CARGO_PKG_VERSION")))
+        );
+        assert!(doctor.output.contains("Installation      user"));
+        assert!(doctor.output.contains("(verified)"));
+        assert!(!doctor.output.trim_start().starts_with('{'));
         assert_eq!(
             initial_status["clients"]["codex"]["registration_matches"],
             true

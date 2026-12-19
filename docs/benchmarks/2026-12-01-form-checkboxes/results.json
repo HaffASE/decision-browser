@@ -1,0 +1,1467 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-01",
+  "baseline_commit": "5751fad20b317e7e66473a5272d40627f6ec8978",
+  "candidate_commit": "11d3f040745460714de518a81ea17a59764e8597",
+  "corpus_sha256": "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e",
+  "method": {
+    "cases": [
+      "rail_itinerary",
+      "equipment_pickup",
+      "support_handoff",
+      "exhibit_planner"
+    ],
+    "routes": [
+      "jev",
+      "luna",
+      "gemini"
+    ],
+    "attempts_per_case_per_route": 1,
+    "expected_state": "on",
+    "checkbox_expectations_per_platform": 15,
+    "state_observation": "field values in the recorded expected form POST",
+    "not_reached": "the expected form POST was absent",
+    "end_to_end": "complete product verification, artifact verification, fixture oracle and clean server exit",
+    "latency_comparison": "not_performed"
+  },
+  "platforms": {
+    "macos": {
+      "baseline": {
+        "routes": {
+          "jev": {
+            "source": {
+              "path": ".review/development-mcp-2026-12-01/macos/jev.jsonl",
+              "sha256": "2c1e3d6934d95272870ffa082a871aaae03c3e930668b4064b570e7e94fb39a6"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed27a7a949c630-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "not_reached",
+                    "form_submissions": 0
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 0,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "e2c5f0ad6c673b926f70a01330d4b99b9c249780ece56c93f7d23de0f079e5fe"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed27b29a971330-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 3,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "93b8892afc69bab6412184cc1cb796bb03122c728467dfef956bef20f16c6c5c"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed27b9ea22a138-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 5,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "b94b4cbb48d4ae06f46d76fe7cc0e9f04662ee082f04d1053b921f21668d7ca0"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed27c09953ad90-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 17,
+                "steps": 16,
+                "recorded_events": 6,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "8d849698c36861a7a4d76988681ae66080a1e13613b58dbe8a350fad4b3ddb1f"
+              }
+            ]
+          },
+          "luna": {
+            "source": {
+              "path": ".review/development-mcp-2026-12-01/macos/luna.jsonl",
+              "sha256": "6715f6e9a15b2f82e2deaa027bd05803c04beadb0d89ff1fc99d9dc1e655526c"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed27aa470e3160-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 9,
+                "steps": 8,
+                "recorded_events": 3,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "6b312272fd67f2dccb030a0aaa8dd6a90c568daeb31b175432394c0e7007490c"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed27b1d5167790-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 16,
+                "steps": 15,
+                "recorded_events": 7,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "80040b2fd883d04b48843a68ae8e34bd58263cd029626be0d851e0dbcea0c947"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed27b8cc51fd58-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 16,
+                "steps": 16,
+                "recorded_events": 8,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "7bd1be97529c3917c60e5111e3f4f6cb3297a079b77507b30df081000dd5857b"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed27be25a00ee0-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 23,
+                "steps": 22,
+                "recorded_events": 9,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "bb099837f8aff9d4adc48edb5c5549e8e3140fd1e3f3669db50f9e154f580c4b"
+              }
+            ]
+          },
+          "gemini": {
+            "source": {
+              "path": ".review/development-mcp-2026-12-01/macos/gemini.jsonl",
+              "sha256": "a39866ca1633d83811b7c785ac885fddf7349b0e5f7b45230eb347ae31280cba"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed27aa74ede418-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 16,
+                "steps": 15,
+                "recorded_events": 5,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "4d627b05fc36492644f742184ce5c8e44f70ef4177da157c965e947cc60fc9ca"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed27b4700646c0-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 22,
+                "steps": 22,
+                "recorded_events": 7,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "7fba053a27a600db867a6762bd119c49f6738b360fc05848cf92f43fbdb9ffe3"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed27bc25038ae0-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 18,
+                "steps": 17,
+                "recorded_events": 8,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "de36e58cb47df86b856e1d089add7badd33784d65fdb5ea2808e460b1d07807a"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed27c2409fc498-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "not_reached",
+                    "form_submissions": 0
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 5,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "79e1724b4905bcaff0c10d1383070ee91f7071d39c73b976dffde8fb46fd257c"
+              }
+            ]
+          }
+        },
+        "summary": {
+          "attempts": 12,
+          "confirmed": 2,
+          "provider_calls": 233,
+          "checkbox_expectations": 15,
+          "on": 4,
+          "off": 9,
+          "not_reached": 2
+        },
+        "binary_sha256": "9dab9c0c36f35f37c568a5ca750a765d615974f1e863f77041df8bb4d42e5155",
+        "harness_sha256": "6fd74ab551b2662ebe51f038b9dee7ad2249a030db7c8088d2ba524af0052197"
+      },
+      "baseline_metadata": {
+        "path": ".review/development-mcp-2026-12-01/macos/run-metadata.json",
+        "sha256": "6f095671d971c080f2ece23c58d85988c463d868cf184e76a3a558bb6415c24c"
+      },
+      "candidate": {
+        "routes": {
+          "jev": {
+            "source": {
+              "path": ".review/checkbox-followup-2026-12-01/macos/jev.jsonl",
+              "sha256": "a9b5f72467912e03441eda17221bf9c6bbc79977bd1540214c92e7acb6779acc"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed2b636583b900-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "not_reached",
+                    "form_submissions": 0
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 0,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "97c97e76cb9dde2094a3786bae08ef1b45b9a0a350c8da4dbc4402162b275899"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed2b6b72a42ce8-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 4,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "854e27684d6945343a13e290e1b8102b35c6a0642070d15faf917d641dcb76e1"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed2b72d993c470-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 15,
+                "steps": 14,
+                "recorded_events": 5,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "bf3fdb4039dc363038ffa8549400d1c2a4dce8c568eebe83069552bad202f490"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed2b77212f3360-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 18,
+                "steps": 18,
+                "recorded_events": 9,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "001266db07f677bc301f6d92dba4ebfef8abafc67e9d37ab069ae61a92d79a66"
+              }
+            ]
+          },
+          "luna": {
+            "source": {
+              "path": ".review/checkbox-followup-2026-12-01/macos/luna.jsonl",
+              "sha256": "cc3aabbb745c848be27827958f0b23e64f8b1ec5d5dc9044053554f8a7ecc9cb"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed2b6365850cd8-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 9,
+                "steps": 8,
+                "recorded_events": 3,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "ab3108ef38bffdc1feccb28e3520cba6220ccde74bc90e28b7241cff7b474b36"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed2b67fb3c3dd8-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 14,
+                "steps": 14,
+                "recorded_events": 7,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "d7218c16730472bc8dc75d270e22d235758e114969762a40a006dbcde2737e22"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed2b6d4d0b0f40-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 16,
+                "steps": 16,
+                "recorded_events": 8,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "e70be5a32b411622877907ed11040c9880fc08063e507ff110e13e75bd5787a5"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed2b730e693428-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 18,
+                "steps": 18,
+                "recorded_events": 9,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "d26b9e19a2e0f26b04c1f65fe5fd4ff183658041896a9270022dbd74c948ca5f"
+              }
+            ]
+          },
+          "gemini": {
+            "source": {
+              "path": ".review/checkbox-followup-2026-12-01/macos/gemini.jsonl",
+              "sha256": "2bac7d2dc291afbee6c1286fc6b822c5a9898c86fbccff8b7fd19a331ae5568c"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed2b6365827c98-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "not_reached",
+                    "form_submissions": 0
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 11,
+                "steps": 10,
+                "recorded_events": 0,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "639ccdfa8a284f7a2c88cb648d84288069ba914e042690cf384b51450435c64f"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed2b68f1c7df68-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 16,
+                "steps": 16,
+                "recorded_events": 7,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "1037b1dec54e882ad1f148cfc4817177a82894843ea241d9cf68f7a989f72c0f"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed2b6e50b45b50-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 16,
+                "steps": 16,
+                "recorded_events": 8,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "aa1b6f60bc687fc97459019a8b0549751790d4bfee58a129c4665fcc6ba1e31b"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed2b73c3e85a90-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 18,
+                "steps": 18,
+                "recorded_events": 9,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "42beee3ac4818929babaa0f395620d51e738bba67b8c74f7f1d96a952bb887eb"
+              }
+            ]
+          }
+        },
+        "summary": {
+          "attempts": 12,
+          "confirmed": 7,
+          "provider_calls": 199,
+          "checkbox_expectations": 15,
+          "on": 13,
+          "off": 0,
+          "not_reached": 2
+        },
+        "binary_sha256": "6e3d5184dc2d4d7c8f533ea7c7a6a159f293b7c804487137531b9874cf4a9906",
+        "harness_sha256": "4812130d5f2d2844a48186075a9b209e77e16336504d10a861c6aabc1fdd4ba3"
+      },
+      "candidate_metadata": {
+        "path": ".review/checkbox-followup-2026-12-01/macos/run-metadata.json",
+        "sha256": "7961fe2ca743195ce1cc21a1b9a17afd1be82b56d6793d7f1491c1cf4c988303"
+      },
+      "exit_codes": {
+        "jev": 1,
+        "luna": 1,
+        "gemini": 1
+      },
+      "environment": {
+        "platform": "macos",
+        "architecture": "aarch64",
+        "chrome": "Google Chrome 158.0.8127.89"
+      }
+    },
+    "linux": {
+      "baseline": {
+        "routes": {
+          "jev": {
+            "source": {
+              "path": ".review/development-mcp-2026-12-01/linux/jev.jsonl",
+              "sha256": "7e4e37923336d330c8588a4ea73c21fee1939071f388c00dd47c30a0bbfd3c6d"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed27dd2388fae3-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "not_reached",
+                    "form_submissions": 0
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 0,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "39d4d67e46e58f3c71c8b19c770b1c20055bd68d2c6bef7b2ec12e098edc80e8"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed27ea4146bb6e-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 3,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "639c82dee9f195cdd99dcd95d723d80b378b8cfeb86516f5c15f5e102021d5f6"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed27f3004b5581-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 19,
+                "steps": 18,
+                "recorded_events": 5,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "2ab556c1edd8275d56e1e82a55bf5fe4101fae29f1555e4b20f4798710e16ba6"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed27f97c522009-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 22,
+                "steps": 21,
+                "recorded_events": 9,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "4b13430d4e476b9ea968de11a0d1809e7569b9e70db58e33652f0ec57a99d1d6"
+              }
+            ]
+          },
+          "luna": {
+            "source": {
+              "path": ".review/development-mcp-2026-12-01/linux/luna.jsonl",
+              "sha256": "a33cdb7f28acdb34290784fc0ffdf892a7effb4921a8cf0e8df407c067331455"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed28292b3fba8a-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 9,
+                "steps": 8,
+                "recorded_events": 3,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "3257f6afee8b379bb2945ed113eee8da47bdaf31f31cd44eccbb275f6e89f0e4"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed2833956249cf-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 14,
+                "steps": 14,
+                "recorded_events": 7,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "50da491de1406ee307c71a3369a3d8051ef4d2f99fd3ce9883ac22740d07aabd"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed2839db82fb30-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 16,
+                "steps": 16,
+                "recorded_events": 8,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "fbe1bfc888d1907a0906d2226a40a3e9b47dbe63fd575767e932040c52fed970"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed28409584d267-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 23,
+                "steps": 23,
+                "recorded_events": 9,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "f77a35ee002cd440ec399205c566a63ee90e5c65f304816232c35c1aa2aba36e"
+              }
+            ]
+          },
+          "gemini": {
+            "source": {
+              "path": ".review/development-mcp-2026-12-01/linux/gemini.jsonl",
+              "sha256": "531b6ec1240b3d0029e8e1b72281a3712f90bdcd45233af2efc1d9b5c6439850"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed287699fe1935-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "not_reached",
+                    "form_submissions": 0
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 0,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "9b9b424178bfd8b5eed3146971aa81fc5576a38772e08745c21f6253a2bea6eb"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed2886cf58b424-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 22,
+                "steps": 22,
+                "recorded_events": 7,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "1fbdce7aedd685de56551a484cfbc622ef8d49bd3d4d36009c018f3f5871e5d0"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed288f60648009-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 24,
+                "steps": 23,
+                "recorded_events": 8,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "6a8949ffd72074bed20035ca1a35e662449278b94a4cdd86b7fdd827458effc1"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed2898aa6baf28-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "off",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "not_reached",
+                    "form_submissions": 0
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 5,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "84b794b23a4d2e7b3aba6faf4a20200d5670bc20a3f4109b8ed2cf8c7a280965"
+              }
+            ]
+          }
+        },
+        "summary": {
+          "attempts": 12,
+          "confirmed": 4,
+          "provider_calls": 245,
+          "checkbox_expectations": 15,
+          "on": 6,
+          "off": 6,
+          "not_reached": 3
+        },
+        "binary_sha256": "91cc33890b9b92b53306377916cd618632bdddb71b9bd1ce99fd852248acbf45",
+        "harness_sha256": "7e7e81b0f50f7eb58a2ad8d9ad7a5b356fe1af14d299f7395792baf2acb0f945"
+      },
+      "baseline_metadata": {
+        "path": ".review/development-mcp-2026-12-01/linux/run-metadata.json",
+        "sha256": "d040827737d8556ebaef74fd532ebd0001756d3fa413ee9f459c282536b95e04"
+      },
+      "candidate": {
+        "routes": {
+          "jev": {
+            "source": {
+              "path": ".review/checkbox-followup-2026-12-01/linux/jev.jsonl",
+              "sha256": "0b68e27ae28a427444af0eabfcae8039f3b6bee1dfc6b7db209603b38d75504e"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed2b7551869739-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "not_reached",
+                    "form_submissions": 0
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 0,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "6c1eeb59687c09c03a9f16cb2522924cfddc9320b4b6584de6d0c7726995beae"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed2b7e8d99a7b9-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 4,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "b98f9d9bc1ed51f3e20874bb9b66fe51180b569b04cb1e41c96c1de0c56aca1d"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed2b86f383bb02-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "limit_exceeded",
+                "reason": "budget_limit",
+                "provider_calls": 24,
+                "steps": 24,
+                "recorded_events": 5,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "c8211cfd024f65c79f365fe4f1c451163d3e938a497f83284c1727929a587c13"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed2b8f16ef94ff-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 18,
+                "steps": 18,
+                "recorded_events": 9,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "a1a09bcec6dbcfe1c022c438393d3b20688f4de835138532d1c69a80d7da27ae"
+              }
+            ]
+          },
+          "luna": {
+            "source": {
+              "path": ".review/checkbox-followup-2026-12-01/linux/luna.jsonl",
+              "sha256": "a3c48d8e83b1b58416ebb8febdf8e073e6fa327b852c9d97b2bea51518cd4d71"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed2b9705a1b310-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": false,
+                "terminal": "verification_failed",
+                "reason": "verification_failed",
+                "provider_calls": 9,
+                "steps": 8,
+                "recorded_events": 3,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [],
+                "source_row_sha256": "1dad72a3345e34055245a99aff149001154ece102d0f28ffa00e199f6a827224"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed2b9b78c39256-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 14,
+                "steps": 14,
+                "recorded_events": 7,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "c86303cbdcc2b0629cb3b9caf65ec2c90b209c930090de71c6befa7e4acdba50"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed2ba18a3e0824-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 16,
+                "steps": 16,
+                "recorded_events": 8,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "c30376f42a93ed44f1f6d4856d0061cf577fe2db63ba664a9017d3ccaa501592"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed2ba8365e8c50-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 21,
+                "steps": 21,
+                "recorded_events": 9,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "3c7d506d26282ca4bd4f2fec987dbf76d6d58a38e6e7da4d3764afbc91b3eb07"
+              }
+            ]
+          },
+          "gemini": {
+            "source": {
+              "path": ".review/checkbox-followup-2026-12-01/linux/gemini.jsonl",
+              "sha256": "449b3098a410a747f038d2d57b1c79d17cc3174b4ae0c908a1ccaae656506489"
+            },
+            "attempts": [
+              {
+                "case": "rail_itinerary",
+                "run_id": "run-18ed2bb18ef6e015-0",
+                "checkboxes": [
+                  {
+                    "name": "Quiet coach",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 13,
+                "steps": 13,
+                "recorded_events": 5,
+                "expected_events": 5,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "541f36b00673d14967e769e9e37e125873583bd7c7290c6cbe4b057f3e373e32"
+              },
+              {
+                "case": "equipment_pickup",
+                "run_id": "run-18ed2bb7fcf19b77-0",
+                "checkboxes": [
+                  {
+                    "name": "Protective case",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 14,
+                "steps": 14,
+                "recorded_events": 7,
+                "expected_events": 7,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "3c0ef0cdde5cc8a3c097603588569e7dbe96a04fbea9ebe5d3cee6ad171ba605"
+              },
+              {
+                "case": "support_handoff",
+                "run_id": "run-18ed2bbf133f3152-0",
+                "checkboxes": [
+                  {
+                    "name": "On-call rotation",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 16,
+                "steps": 16,
+                "recorded_events": 8,
+                "expected_events": 8,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "902e31fbf1251bc5aa19572ebadf67727278d09adf0e06024092e195a7a7572a"
+              },
+              {
+                "case": "exhibit_planner",
+                "run_id": "run-18ed2bc60eee6031-0",
+                "checkboxes": [
+                  {
+                    "name": "Audio guide",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  },
+                  {
+                    "name": "Step-free access",
+                    "expected": "on",
+                    "observed": "on",
+                    "form_submissions": 1
+                  }
+                ],
+                "confirmed": true,
+                "terminal": "verified",
+                "reason": null,
+                "provider_calls": 18,
+                "steps": 18,
+                "recorded_events": 9,
+                "expected_events": 9,
+                "server_exited_cleanly": true,
+                "artifact_hashes": [
+                  "8cd756fc8359fb9bf875c8a687a6bef825573a8afe3e5a12ae1d5f8bad7371e1"
+                ],
+                "source_row_sha256": "4eb4c2036d19a575218a73c60fa0c84dc4e8c10d8741c002a6b661df41cd195e"
+              }
+            ]
+          }
+        },
+        "summary": {
+          "attempts": 12,
+          "confirmed": 8,
+          "provider_calls": 211,
+          "checkbox_expectations": 15,
+          "on": 14,
+          "off": 0,
+          "not_reached": 1
+        },
+        "binary_sha256": "177d9e320744667f3675212356990fb86f0474cec6ef0c271686d67aac4bda08",
+        "harness_sha256": "49b90653baa5142e542850b450e204eef3f8c25002ad43746ee6661cd58bc54a"
+      },
+      "candidate_metadata": {
+        "path": ".review/checkbox-followup-2026-12-01/linux/run-metadata.json",
+        "sha256": "26584efa11a034c86e30360bfb00fd5b254fc94f16c96f775d424f0f6dd20375"
+      },
+      "exit_codes": {
+        "jev": 1,
+        "luna": 1,
+        "gemini": 0
+      },
+      "environment": {
+        "platform": "linux",
+        "architecture": "x86_64",
+        "chrome": "Debian Chromium 156.0.8078.114",
+        "host": "Docker Desktop 29.9.3 / Rosetta on macOS arm64"
+      }
+    }
+  },
+  "linux_environment": {
+    "source": {
+      "path": ".review/checkbox-followup-2026-12-01/linux/environment.json",
+      "sha256": "cc4a5aed42a9e1f59c4d1eafcfa439f61f9e78b92cdc8bbefffdef1078dc5d53"
+    },
+    "platform": "linux/amd64, Rosetta on an arm64 Darwin host",
+    "native_linux_hardware": false,
+    "browser": "Chromium 156.0.8078.114 Debian bookworm",
+    "docker_desktop": "29.9.3",
+    "browser_no_sandbox": false,
+    "seccomp_sha256": "cc3e61cabda6bbc1e53e54d27ba4d55a9d3be829b6dd1a596f4a7b31b1cc7849"
+  },
+  "directional_form_acceptance": {
+    "source": {
+      "path": ".review/checkbox-followup-2026-12-01/form-acceptance-final/results.json",
+      "sha256": "ccebbbd9b5ef4753fa4ae8ff055ed95331c61df01ae73785201d1c07dcda23a4"
+    },
+    "binary_sha256": "6e3d5184dc2d4d7c8f533ea7c7a6a159f293b7c804487137531b9874cf4a9906",
+    "external_model_calls": 0,
+    "trials": {
+      "enable": {
+        "terminal": "verified",
+        "expected_keep_cold": "on",
+        "posted_keep_cold": "on",
+        "preserved_include_lid": "on",
+        "preserved_add_tags": "off",
+        "form_posts": 1,
+        "provider_calls": 2,
+        "steps": 2,
+        "artifact_sha256": "a2126f92e3ae991acf217f39c25b59f830abd042fd355ecc52469cf1c8d4236c"
+      },
+      "disable": {
+        "terminal": "verified",
+        "expected_keep_cold": "off",
+        "posted_keep_cold": "off",
+        "preserved_include_lid": "on",
+        "preserved_add_tags": "off",
+        "form_posts": 1,
+        "provider_calls": 2,
+        "steps": 2,
+        "artifact_sha256": "a2126f92e3ae991acf217f39c25b59f830abd042fd355ecc52469cf1c8d4236c"
+      },
+      "tight_budget": {
+        "terminal": "verification_failed",
+        "provider_calls": 1,
+        "steps": 0,
+        "input_bytes": 1165,
+        "limit": 1165,
+        "additional_posts": 0
+      }
+    }
+  },
+  "validation": {
+    "rust": {
+      "passed": 276,
+      "failed": 0,
+      "ignored": 0,
+      "source": {
+        "path": ".review/checkbox-followup-2026-12-01/native-final.log",
+        "sha256": "305d6f2f357cc20892ec5ebe9f4f9a97d8538b0c6c789a33ed68e6ec2e3ef94a"
+      }
+    },
+    "node": {
+      "passed": 14,
+      "failed": 0,
+      "source": {
+        "path": ".review/checkbox-followup-2026-12-01/node-final.log",
+        "sha256": "051b0269a01e9002362f6a9abc30a616d00388f6378ca3ad1cad59ab2a278778"
+      }
+    }
+  }
+}

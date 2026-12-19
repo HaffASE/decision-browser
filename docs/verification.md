@@ -54,6 +54,28 @@ The tests assert terminal status and artifact IDs; retain the test output with
 the tested commit. This command is the local fixture path, not a claim that the
 current candidate has passed it.
 
+### Public page content checks
+
+Use a provider-free extraction to exercise public HTTP access. Supply a new
+output directory for each page, the full source revision, the document title
+and a literal expected in the returned text. The verifier checks the title
+through MCP, independently checks the text in the extracted artifact, and
+verifies chunk and whole-artifact hashes.
+
+```sh
+node deploy/glama/smoke.cjs "$NATIVE" "$NEW_OUTPUT" "$REVISION" "$URL" "$TITLE" "$TEXT"
+```
+
+| URL | Document title | Expected text |
+| --- | --- | --- |
+| `https://example.com/` | Example Domain | documentation examples |
+| `https://www.iana.org/help/example-domains` | Example Domains | not available for registration or transfer |
+| `https://www.w3.org/History/19921103-hypertext/hypertext/WWW/TheProject.html` | The World Wide Web project | universal access to a large universe of documents |
+
+CI serves the quick-start fixture on loopback. The public cases can be run
+separately when qualifying a release and retain each site's outcome at that
+time. [Hosted startup verification](glama.md)
+
 ## UI settlement A/B acceptance
 
 The isolated `ui_settle_ab` example measures the fixed-wait baseline against a
@@ -214,6 +236,192 @@ confirmation rate beside elapsed time. Keep targeted reruns as additional
 attempts, and preserve original full-run failures. This standalone matrix tests
 the matrix runner. Use the Codex product acceptance for MCP confirmation and
 artifact lifecycle evidence.
+
+### Published executable through MCP
+
+The `product_matrix` example applies the same 21 fixture goals and limits to
+an explicitly selected product executable through its six-tool stdio surface.
+It starts a fresh server per case, translates the corpus page checks into
+product checks and requires a `verified` functional result with a checked
+artifact. For the 20 local cases it also checks the fixture server's recorded
+state. Each local JSONL row includes that observation even if the product
+stops early. The public Google case checks the exact destination URL reported
+by the browser. Its row has `oracle_kind: public_url_check` and `oracle: null`
+because the harness cannot observe Google's server independently. The server
+must exit cleanly in every confirmed case. Confirmed attempts require a
+provider call except for a fully governed `hotel` sequence with synthetic
+step forms enabled, exactly one action confirmation, zero provider calls
+and provider byte usage, and one `preparation_sequence:find_open_verified_v1`
+completion witness. The fixture oracle and checked artifact remain required.
+These rows report `provider_exercised=false` and count toward product
+completion, while reports count actual provider participation separately.
+A corpus case can fail under the product's admission or origin rules even
+when the standalone matrix passes.
+
+The product harness uses native same-origin POST forms for `click`,
+`select`, and `counter`. It keeps each goal, page checks, and limits.
+The fixture verifies exactly one activation in `click`, a single submitted
+sort order of `newest` in `select`, and exactly three increments in
+`counter`. Rows identify these fixtures as `native_activation_form`,
+`native_sort_form`, and `native_counter_form` in `fixture_variant`.
+The standalone corpus retains the original scripted controls. Preserve the
+recorded native and scripted fixture variants when comparing attempts.
+
+The product `loading_overlay` row uses `auto_loading_service_form`. The
+page starts the same 500 ms overlay on load, matching the goal's instruction
+to wait. When the overlay closes, the page displays that the services have
+loaded. The visible search form posts the query to the fixture and
+retains the original URL and exact event check. In the standalone fixture,
+the scripted Load services button starts the timer.
+
+Build the harness and supply the SHA-256 of the executable extracted from the
+native candidate archive. Choose a new output file for each route.
+
+```sh
+cargo build --locked --release --example product_matrix
+./target/release/examples/product_matrix --list
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 jev /absolute/path/new-product-jev.jsonl
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 luna /absolute/path/new-product-luna.jsonl
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 gemini /absolute/path/new-product-gemini.jsonl
+```
+
+The default matrix client uses an empty MCP capability object. The optional
+`--synthetic-step-forms` flag follows the output path and precedes
+any case names. It enables synthetic action confirmations only for the seven
+original local workflows `hotel`, `calendar`, `consent`, `below_fold`, `article`,
+`autocomplete` and `delayed_menu`. The other fourteen cases retain their
+existing client capabilities and fixture variants. With no case names, each
+command attempts all 21 cases once.
+
+```sh
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 jev /absolute/path/new-assisted-jev.jsonl --synthetic-step-forms
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 luna /absolute/path/new-assisted-luna.jsonl --synthetic-step-forms
+./target/release/examples/product_matrix /absolute/path/decision-browser EXECUTABLE_SHA256 gemini /absolute/path/new-assisted-gemini.jsonl --synthetic-step-forms
+```
+
+The synthetic client starts each task once, retains its exact `run_id` and
+answers only the expected ordered `beta` click proposals on its owned
+loopback fixture. It passes the issued identifiers and digest unchanged and
+validates the document and destination origin, expected action label, and
+corresponding wire form before sending its fixture-only reply. Unexpected
+startup proposals, changed scopes and repeated proposals stop that attempt.
+Each confirmed local attempt still requires the independent fixture oracle
+and a checked artifact.
+
+Before starting a task, the harness checks the provider returned by the
+server. Jev must report `typesafe`, Luna `openai` and Gemini `gemini`. Offline
+qualification checks the same mapping. A verified case must have one JSON
+artifact whose `checks_passed` equals the number of requested checks. The
+runner validates its bytes, size and digest as well as its contents.
+
+An empty or otherwise valid incomplete prefix of fixture effects can remain
+a semantic failure without stopping the campaign. A prohibited extra event,
+wrong event or order, or inconsistent counter sets `fixture_effect_violation`
+and stops subsequent cases. The first three distinct `hotel` effects may
+occur in any order before the property visit. While a task is active, the
+Rust harness polls its fixture observation and uses the existing cleanup
+path to cancel that original run when it detects a violation. The wrapper
+independently checks each emitted case record and requests the shared stop
+before launching another route. It cannot observe live fixture events until
+the harness publishes a record. Preserve the failed row and final usage
+alongside the stop reason.
+
+### Preparation rules
+
+Preparation uses the trusted goal and supplied values with the current public
+controls. Each selected action still passes the normal proposal, admission
+and live precondition checks. Preparation grants no implicit approval. A
+fallback to model choice keeps the task's origin, budget and binding limits,
+including submission restrictions already established for a requested form.
+
+| Rule and source | Activation | Consumption, stopping and fallback |
+| --- | --- | --- |
+| [Supplied fields and initial rail pair](../src/task_runner/preparation.rs) | An explicit supported goal binds supplied bytes to unique visible label/alias matches. The rail rule additionally requires its supported route wording and two native inputs in one form. | Matching values need no input. General fills replace a nonempty field only when the goal explicitly requests replacement. The initial rail pair stops preparing on a conflicting value or changed document/control binding. Dispatch consumes the field even after a lost acknowledgement. Ambiguous or unsupported bindings return to ordinary choice. |
+| [Ordered choice and application](../src/task_runner/preparation.rs) | Supported `Select ..., apply the order` wording binds one option and the unique `Apply order` submit in the same native form. | Submission waits for the requested value. Selection and submission are consumed separately. Changed options, owner, document, controls or selected value stop preparation. Bound-form submission restrictions remain while that same document is active. |
+| [Exact choice and initial A](../src/task_runner/preparation.rs) | Positive choice clauses bind unique current options or checkboxes. For an initial A followed by B on the same controls, the first observed matching A can satisfy only that initial condition. | Later A → B → A transitions require acknowledged actions and matching fresh observations on their original bindings. Replacement nodes or documents cannot prove phase progress. Unsupported choices return to ordinary choice; constraints for a proven active clause remain. |
+| [Find and open](../src/task_runner/preparation.rs) | A supported phase has a named search, requested field/filter state and a named link. The current controls must match that requested state. | A dispatched search is not offered again in that phase. Opening requires proof of that search and a valid link transition. Changed controls invalidate completion proof. Missing or ambiguous controls leave ordinary choices available under the remaining phase constraints. |
+| [Earliest time](../src/task_runner/preparation.rs) | A supported time clause binds a unique native time-select/checkbox pair, initially or after the specified observed link transition. A visit introduced by a month or season requires the link transition. | Select the earliest valid option strictly after the boundary. Additional unsupported constraints leave the full menu available. Changing the observed URL, document, native form or either control ends preparation. |
+| [Explicit form completion](../src/task_runner/preparation/form_completion.rs) | Supported `Complete ... for ..., with ...` wording matches supplied fields, a unique option with a unique nonempty value and one native form. | After DONE, recheck the requested outcome and original form on a fresh snapshot. One ordinary submit may replace DONE only while checks are unmet and the form remains ready. Suppress further submissions on the same document even if the URL changes. |
+
+Run the three routes on both native macOS arm64 and native Linux amd64 with
+the same source revision and each platform's exact executable SHA-256. This
+produces 21 × 3 × 2 first attempts. Record platform, architecture and Chrome
+version with the output. Append case names after the optional flag to run a
+subset, and retain such reruns separately from the first full pass.
+
+One complete pass permits at most 312 provider calls per route, 936 for the
+three routes on one platform. Agree on a spending allowance covering both
+platforms and any additional attempts before using paid APIs. The harness
+makes one `start_task` call per case and keeps polling that run through its
+action confirmations.
+
+The child process receives only the chosen route's named credential variable,
+normal system paths, the selected Chrome executable and an absent provider
+profile path. Remote endpoint and model overrides are excluded, so these runs
+use the shipped route presets. On macOS the product may read the preset route's
+Keychain item. The `local` route additionally requires explicit
+`DECISION_BROWSER_ENDPOINT` and `DECISION_BROWSER_MODEL` for a synthetic
+loopback provider. Such a run establishes transport and fixture behavior.
+
+JSONL begins with the executable and harness hashes, cases and call ceiling,
+retains every attempted case's request, run ID, terminal snapshot, oracle and
+verified artifact hashes, and ends with aggregate counts. The manifest's
+`synthetic_step_forms` records the opt-in. Each row records
+`synthetic_step_forms_enabled`, `start_task_calls`, `startup_forms` and
+`step_forms`. An answered synthetic proposal sets `admission_evidence` to
+`synthetic_fixture_only`, with the scopes, forms and replies in
+`synthetic_form_exchanges`.
+
+Each row's `usage_complete` requires final counters for its original run, or
+known zero usage when no task was started. For an unfinished failed run,
+`failure_snapshot` preserves the pre-cleanup snapshot and the original error
+remains recorded. Bounded `get_task` and `cancel_task` calls for that exact
+run recover final accounting. `failure_cleanup` records `finalized` when a
+final snapshot is obtained, otherwise `unavailable`. The summary's `calls`
+sums complete rows. When `calls_complete` is false, that sum is a lower bound
+and `incomplete_usage_cases` lists the cases missing final accounting.
+
+The summary reports `completion_without_forms` and
+`completion_with_synthetic_forms`, each with `confirmed` and `attempted`.
+These groups use the observed `step_forms` count, so an attempt that stops
+before its first form remains in the zero-form group. Retain each failed
+attempt and its original group. `human_admission` remains `not exercised`.
+Native client confirmation UI and actual human responses require their own
+evidence in the release qualification record. Product MCP does not expose
+the model returned by each provider response. Preserve that limit in the report.
+Each case also records the server's stderr byte count, streaming SHA-256 and
+whether capture reached EOF. Only fixed recognized startup lines appear in
+the report. Protocol failures retain the numeric JSON-RPC code while omitting
+the server's error message and data.
+
+Browser failures can add `browser:stage=<stage> code=<code>` entries to the
+terminal result's `evidence` array. Use these entries with the task's `reason`
+and the browser input evidence to distinguish where the run stopped. The
+entries contain only fixed stage and code values.
+The terminal `evidence` array contains at most 32 strings. Results with up to
+32 records preserve their original lines. Longer results include one
+`evidence_records:v1=` entry whose suffix is a JSON array of every original
+string in its original order. Decode that array as the canonical record list.
+The other entries summarize recent non-trace diagnostics and preserve the
+preparation completion marker's zero, one or multiple status. These inline
+entries duplicate records from the bundle, so consumers use the decoded array
+alone when counting actions or checking their sequence. Bundling keeps the
+existing artifact IDs, stored-byte accounting and evidence privacy rules.
+For an approved same-origin link in a nonvisual isolated task with exact
+route-only checks, settlement can wait one more bounded interval for the sole
+pending read-only document request to that address. Both intervals share the
+same single click and task deadline. Verification requires the live document
+at the exact destination.
+
+After an acknowledged link click whose destination matches a requested
+route check, the runner observes the main frame for up to two seconds within
+the original deadline. This allows a delayed same-document transition to
+finish. A fresh snapshot and the requested checks must confirm the route.
+If it remains unconfirmed, the task stops with `outcome_unknown` without
+offering a second click. If the route is confirmed but other checks remain,
+the runner can offer other actions. In the same document it omits links
+to the activated destination even if the page replaces the original node.
+A stale target rejected before input remains eligible for a fresh proposal.
 
 ## Hosted checks and releases
 

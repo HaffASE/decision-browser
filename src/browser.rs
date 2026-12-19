@@ -15,8 +15,11 @@ use tungstenite::{Message, WebSocket};
 
 #[path = "matrix_browser.rs"]
 mod matrix_browser;
+#[cfg(test)]
+pub(crate) use matrix_browser::RouteReconciliationPrerequisite;
 pub(crate) use matrix_browser::{
-    ExistingTabPresentation, explicit_existing_chrome_available,
+    ActionPrecondition, BrowserDiagnostic, ExistingTabPresentation, FormActionPrecondition,
+    RecoveryEvidence, RouteReconciliation, browser_diagnostics, explicit_existing_chrome_available,
     run_existing_task_scenario_with_presentation, run_extraction_scenario,
 };
 pub use matrix_browser::{
@@ -41,6 +44,104 @@ impl std::fmt::Display for CdpProtocolError {
 
 impl Error for CdpProtocolError {}
 
+#[derive(Debug)]
+pub(crate) struct NetworkGuardCommandError {
+    pub(crate) command: &'static str,
+    pub(crate) code: &'static str,
+    pub(crate) request: NetworkGuardRequest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NetworkGuardRequest {
+    phase: &'static str,
+    resource: &'static str,
+    method: &'static str,
+    decision: &'static str,
+    redirected: bool,
+    network_cancellation_observed: bool,
+}
+
+impl NetworkGuardRequest {
+    pub(crate) fn from_paused(event: &Value, allow: bool) -> Self {
+        let params = &event["params"];
+        Self {
+            phase: match params.get("responseErrorReason") {
+                Some(error) if error == "Aborted" => "response_aborted",
+                Some(_) => "response_error",
+                None if params.get("responseStatusCode").is_some()
+                    || params.get("responseHeaders").is_some() =>
+                {
+                    "response_headers"
+                }
+                None => "request",
+            },
+            resource: match params["resourceType"].as_str() {
+                Some("Document") => "document",
+                Some("Fetch") => "fetch",
+                Some("XHR") => "xhr",
+                Some("Image") => "image",
+                None | Some("") => "unknown",
+                Some(_) => "other",
+            },
+            method: match params["request"]["method"].as_str() {
+                Some("GET") => "GET",
+                Some("HEAD") => "HEAD",
+                Some("OPTIONS") => "OPTIONS",
+                None | Some("") => "unknown",
+                Some(_) => "other",
+            },
+            decision: if allow { "allow" } else { "block" },
+            redirected: params["redirectedRequestId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            network_cancellation_observed: false,
+        }
+    }
+}
+
+impl NetworkGuardCommandError {
+    fn from_response(command: &'static str, error: &Value, request: NetworkGuardRequest) -> Self {
+        let code = match (error["code"].as_i64(), error["message"].as_str()) {
+            (Some(-32602), Some("Invalid InterceptionId.")) => "invalid_interception_id",
+            (Some(-32601), _) => "unsupported_command",
+            (Some(-32602), _) => "invalid_params",
+            (Some(-32000), _) => "cdp_server_error",
+            _ => "cdp_protocol_error",
+        };
+        Self {
+            command,
+            code,
+            request,
+        }
+    }
+
+    pub(crate) fn request_evidence(&self) -> String {
+        format!(
+            "browser:network_guard_request command={} code={} phase={} resource={} method={} decision={} redirected={} network_cancellation_observed={}",
+            self.command,
+            self.code,
+            self.request.phase,
+            self.request.resource,
+            self.request.method,
+            self.request.decision,
+            self.request.redirected,
+            self.request.network_cancellation_observed
+        )
+    }
+}
+
+impl std::fmt::Display for NetworkGuardCommandError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(if self.command == "Fetch.getResponseBody" {
+            "document response inspection failed"
+        } else {
+            "network guard command failed"
+        })
+    }
+}
+
+impl Error for NetworkGuardCommandError {}
+
 impl CdpProtocolError {
     fn unsupported_command(&self, method: &str) -> bool {
         self.method == method && matches!(self.code, Some(-32601 | -32602))
@@ -59,6 +160,17 @@ impl std::fmt::Display for CdpProbeTimeout {
 impl Error for CdpProbeTimeout {}
 
 #[derive(Debug)]
+struct NetworkSettlementTimeout;
+
+impl std::fmt::Display for NetworkSettlementTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("network settlement deadline exceeded")
+    }
+}
+
+impl Error for NetworkSettlementTimeout {}
+
+#[derive(Debug)]
 struct CdpWriteNotStarted;
 
 impl std::fmt::Display for CdpWriteNotStarted {
@@ -73,6 +185,7 @@ impl Error for CdpWriteNotStarted {}
 struct ProbeLimits<'a> {
     deadline: Instant,
     guard: &'a dyn Fn() -> BrowserResult<()>,
+    require_reply_session: bool,
 }
 
 struct CdpSocket {
@@ -124,6 +237,7 @@ impl Write for CdpSocket {
 
 const COUNTER_HTML: &str = include_str!("../examples/browser-control/counter.html");
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const NETWORK_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 const CDP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 const OBSERVE_COUNTER: &str = "(() => { const count = document.getElementById('count'); const button = document.getElementById('inc'); if (!count || !button || document.readyState !== 'complete') return null; const r = button.getBoundingClientRect(); return {url: location.href, count: Number(count.textContent), label: button.textContent, x: r.x + r.width / 2, y: r.y + r.height / 2, width: r.width, height: r.height}; })()";
@@ -151,15 +265,7 @@ pub fn run_counter_guarded(
     check_cancelled()?;
     let mut chrome = OwnedChrome::launch()?;
     let outcome = run_counter_in_browser(&fixture.url, &chrome, choose_increment, &check_cancelled);
-    let cleanup = chrome.finish();
-    match (outcome, cleanup) {
-        (Ok(evidence), Ok(())) => Ok(evidence),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(_), Err(error)) => Err(error),
-        (Err(error), Err(cleanup)) => Err(failure(format!(
-            "{error}; browser cleanup failed: {cleanup}"
-        ))),
-    }
+    combine_owned_cleanup(outcome, chrome.finish())
 }
 
 fn run_counter_in_browser(
@@ -297,10 +403,442 @@ struct Cdp {
     next_id: u64,
     deadline: Instant,
     origin_filter: Option<(String, String)>,
-    filter_commands: std::collections::HashSet<u64>,
+    filter_commands: std::collections::HashMap<u64, PausedNetworkCommand>,
     document_responses: std::collections::HashMap<u64, Value>,
-    pending_network: std::collections::HashSet<String>,
+    pending_network: std::collections::HashMap<String, PendingNetwork>,
+    initial_navigation: Option<InitialNavigation>,
     extraction: Option<ExtractionDocument>,
+    route_navigation: Option<RouteNavigation>,
+}
+
+struct RouteNavigation {
+    frame: String,
+    initial_loader: String,
+    expected: String,
+    anchor_requested: bool,
+    native_default_click: bool,
+    context: i64,
+    binding: String,
+    click_reports: u8,
+    network_id: Option<String>,
+    document: Option<RouteDocument>,
+    committed_loader: Option<String>,
+    invalidated: bool,
+}
+
+struct RouteDocument {
+    interception_id: String,
+    phase: RouteDocumentPhase,
+}
+
+enum RouteDocumentPhase {
+    Requested,
+    Acknowledged,
+    Aborted {
+        interception_expired: bool,
+        replacement: Option<RouteReplacement>,
+    },
+}
+
+struct RouteReplacement {
+    interception_id: String,
+    continued: bool,
+    fulfilled: bool,
+    response_loader: Option<String>,
+}
+
+impl RouteNavigation {
+    fn observe(&mut self, event: &Value) {
+        let params = &event["params"];
+        match event["method"].as_str() {
+            Some("Runtime.bindingCalled") if params["name"] == self.binding => {
+                if params["executionContextId"].as_i64() != Some(self.context)
+                    || self.click_reports != 0
+                    || params["payload"] != "native_default_click"
+                {
+                    self.invalidated = true;
+                } else {
+                    self.native_default_click = true;
+                }
+                self.click_reports = self.click_reports.saturating_add(1);
+            }
+            Some("Page.frameRequestedNavigation") if params["frameId"] == self.frame => {
+                if self.anchor_requested
+                    || params["reason"] != "anchorClick"
+                    || params["disposition"] != "currentTab"
+                    || params["url"] != self.expected
+                {
+                    self.invalidated = true;
+                }
+                self.anchor_requested = true;
+            }
+            Some("Fetch.requestPaused") if params["resourceType"] == "Document" => {
+                self.observe_document_pause(params);
+            }
+            Some("Network.requestWillBeSent")
+                if params["requestId"].as_str() == self.network_id.as_deref()
+                    && params.get("redirectResponse").is_some() =>
+            {
+                self.invalidated = true;
+            }
+            Some("Network.responseReceived")
+                if params["requestId"].as_str() == self.network_id.as_deref()
+                    && let Some(RouteDocument {
+                        phase:
+                            RouteDocumentPhase::Aborted {
+                                replacement: Some(replacement),
+                                ..
+                            },
+                        ..
+                    }) = self.document.as_mut() =>
+            {
+                let loader = params["loaderId"].as_str().filter(|id| !id.is_empty());
+                if params["type"] != "Document"
+                    || params["frameId"] != self.frame
+                    || params["response"]["url"] != self.expected
+                    || !matches!(params["response"]["status"].as_u64(), Some(200..=299))
+                    || loader.is_none()
+                    || replacement.response_loader.is_some()
+                {
+                    self.invalidated = true;
+                } else {
+                    replacement.response_loader = loader.map(str::to_owned);
+                }
+            }
+            Some("Page.frameNavigated") if params["frame"]["id"] == self.frame => {
+                let frame = &params["frame"];
+                let loader = frame["loaderId"]
+                    .as_str()
+                    .filter(|loader| !loader.is_empty());
+                if !self.anchor_requested
+                    || self.committed_loader.is_some()
+                    || frame["parentId"].is_string()
+                    || Cdp::frame_document_url(frame).as_deref() != Some(self.expected.as_str())
+                    || loader.is_none()
+                    || loader == Some(self.initial_loader.as_str())
+                {
+                    self.invalidated = true;
+                }
+                self.committed_loader = loader.map(str::to_owned);
+            }
+            Some("Page.navigatedWithinDocument" | "Page.documentOpened")
+                if params["frameId"] == self.frame || params["frame"]["id"] == self.frame =>
+            {
+                self.invalidated = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn observe_document_pause(&mut self, params: &Value) {
+        let direct_get = params["request"]["method"] == "GET";
+        if params["frameId"] != self.frame
+            || params["request"]["url"] != self.expected
+            || !(direct_get || params["request"]["method"] == "HEAD")
+            || params.get("redirectedRequestId").is_some()
+        {
+            self.invalidated = true;
+            return;
+        }
+        let network = params["networkId"].as_str().filter(|id| !id.is_empty());
+        let interception = params["requestId"].as_str().filter(|id| !id.is_empty());
+        let status = params.get("responseStatusCode");
+        let headers = params.get("responseHeaders");
+        let error = params.get("responseErrorReason");
+        if status.is_none() && headers.is_none() && error.is_none() {
+            // Chrome can replace an aborted interception within the same
+            // navigation. A different network ID is a different witness.
+            if direct_get
+                && network.is_some()
+                && network == self.network_id.as_deref()
+                && self.committed_loader.is_none()
+                && let Some(interception) = interception
+                && let Some(RouteDocument {
+                    interception_id,
+                    phase: RouteDocumentPhase::Aborted { replacement, .. },
+                }) = self.document.as_mut()
+                && replacement.is_none()
+                && interception != interception_id.as_str()
+            {
+                *replacement = Some(RouteReplacement {
+                    interception_id: interception.to_owned(),
+                    continued: false,
+                    fulfilled: false,
+                    response_loader: None,
+                });
+            } else if self.anchor_requested && self.network_id.is_none() && network.is_some() {
+                self.network_id = network.map(str::to_owned);
+                if direct_get && let Some(interception) = interception {
+                    self.document = Some(RouteDocument {
+                        interception_id: interception.to_owned(),
+                        phase: RouteDocumentPhase::Requested,
+                    });
+                }
+            } else {
+                self.invalidated = true;
+            }
+            return;
+        }
+        if network != self.network_id.as_deref() {
+            self.invalidated = true;
+        } else if let Some(document) = self.document.as_mut() {
+            match &mut document.phase {
+                RouteDocumentPhase::Acknowledged
+                    if direct_get
+                        && interception == Some(document.interception_id.as_str())
+                        && status.is_none()
+                        && headers.is_none()
+                        && error.and_then(Value::as_str) == Some("Aborted")
+                        && self.committed_loader.is_none() =>
+                {
+                    document.phase = RouteDocumentPhase::Aborted {
+                        interception_expired: false,
+                        replacement: None,
+                    };
+                }
+                RouteDocumentPhase::Aborted { replacement, .. } => {
+                    if !direct_get
+                        || replacement.as_ref().is_none_or(|replacement| {
+                            interception != Some(replacement.interception_id.as_str())
+                                || replacement.fulfilled
+                        })
+                        || !matches!(status.and_then(Value::as_u64), Some(200..=203 | 205..=299))
+                        || headers.is_none()
+                        || error.is_some()
+                    {
+                        self.invalidated = true;
+                    }
+                }
+                _ => self.document = None,
+            }
+        }
+    }
+
+    fn observe_guard_reply(&mut self, command: &PausedNetworkCommand, reply: &Value) {
+        if self.invalidated
+            || command.session.as_deref() != reply["sessionId"].as_str()
+            || command.network_id != self.network_id
+            || command.request.resource != "document"
+            || command.request.method != "GET"
+            || command.request.decision != "allow"
+            || command.request.redirected
+        {
+            return;
+        }
+        let Some(document) = self.document.as_mut() else {
+            return;
+        };
+        let original = command.request_id.as_deref() == Some(document.interception_id.as_str());
+        let success = reply.get("error").is_none() && reply["result"].is_object();
+        match &mut document.phase {
+            RouteDocumentPhase::Requested
+                if original
+                    && success
+                    && command.request.phase == "request"
+                    && command.command.method() == "Fetch.continueRequest" =>
+            {
+                document.phase = RouteDocumentPhase::Acknowledged;
+            }
+            RouteDocumentPhase::Aborted {
+                interception_expired,
+                replacement,
+            } => {
+                if original
+                    && command.request.phase == "response_aborted"
+                    && command.command.method() == "Fetch.continueRequest"
+                    && invalid_interception_id(&reply["error"])
+                {
+                    *interception_expired = true;
+                } else if success
+                    && let Some(replacement) = replacement
+                    && command.request_id.as_deref() == Some(replacement.interception_id.as_str())
+                {
+                    match (command.request.phase, command.command.method()) {
+                        ("request", "Fetch.continueRequest") => replacement.continued = true,
+                        ("response_headers", "Fetch.fulfillRequest") => {
+                            replacement.fulfilled = true
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn expired_aborted_document(&self) -> bool {
+        !self.invalidated
+            && matches!(
+                self.document,
+                Some(RouteDocument {
+                    phase: RouteDocumentPhase::Aborted {
+                        interception_expired: true,
+                        ..
+                    },
+                    ..
+                })
+            )
+    }
+
+    fn replacement_committed(&self) -> bool {
+        matches!(&self.document, Some(RouteDocument {
+            phase: RouteDocumentPhase::Aborted {
+                interception_expired: true,
+                replacement: Some(RouteReplacement { continued: true, fulfilled: true, response_loader: Some(loader), .. }),
+            },
+            ..
+        }) if self.committed_loader.as_ref() == Some(loader))
+    }
+
+    fn document_aborted(&self) -> bool {
+        matches!(
+            self.document,
+            Some(RouteDocument {
+                phase: RouteDocumentPhase::Aborted { .. },
+                ..
+            })
+        )
+    }
+
+    fn replacement_response(&self, command: &PausedNetworkCommand) -> bool {
+        matches!(&self.document, Some(RouteDocument {
+            phase: RouteDocumentPhase::Aborted {
+                replacement: Some(replacement),
+                ..
+            },
+            ..
+        }) if command.request_id.as_deref() == Some(replacement.interception_id.as_str())
+            && command.network_id == self.network_id)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InitialNavigation {
+    BeforeDocumentHeaders,
+    AfterDocumentHeaders,
+}
+
+enum FilterCommand {
+    Required(&'static str),
+    DenyReadOnlySubresource,
+    ResumeAbortedInitialDocument,
+}
+
+struct PausedNetworkCommand {
+    command: FilterCommand,
+    request: NetworkGuardRequest,
+    session: Option<String>,
+    network_id: Option<String>,
+    request_id: Option<String>,
+}
+
+impl PausedNetworkCommand {
+    fn new(command: FilterCommand, request: NetworkGuardRequest, event: &Value) -> Self {
+        Self {
+            command,
+            request,
+            session: event["sessionId"].as_str().map(str::to_owned),
+            network_id: event["params"]["networkId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+            request_id: if request.resource == "document" {
+                event["params"]["requestId"].as_str().map(str::to_owned)
+            } else {
+                None
+            },
+        }
+    }
+}
+
+fn invalid_interception_id(error: &Value) -> bool {
+    error["code"] == -32602 && error["message"] == "Invalid InterceptionId."
+}
+
+impl FilterCommand {
+    fn method(&self) -> &'static str {
+        match self {
+            Self::Required(method) => method,
+            Self::DenyReadOnlySubresource => "Fetch.failRequest",
+            Self::ResumeAbortedInitialDocument => "Fetch.continueRequest",
+        }
+    }
+}
+
+enum PendingNetwork {
+    Loading,
+    ReadOnlyDocument(String),
+    FetchHeaders(String),
+    BodyBytes(u64),
+}
+
+impl PendingNetwork {
+    fn observes_completion(&mut self, method: &str, params: &Value) -> bool {
+        match method {
+            "Network.loadingFinished" | "Network.loadingFailed" => return true,
+            "Network.requestWillBeSent" if params["redirectResponse"].is_object() => {
+                *self = Self::Loading;
+            }
+            "Network.requestWillBeSent"
+                if matches!(self, Self::ReadOnlyDocument(url)
+                    if params["request"]["url"].as_str() != Some(url.as_str())
+                        || !matches!(params["request"]["method"].as_str(), Some("GET" | "HEAD"))) =>
+            {
+                *self = Self::Loading;
+            }
+            "Network.responseReceived" => {
+                let length = match self {
+                    Self::FetchHeaders(url)
+                        if params["response"]["url"].as_str() == Some(url.as_str())
+                            && matches!(params["type"].as_str(), Some("Fetch" | "XHR"))
+                            && params["response"]["protocol"] == "http/1.1"
+                            && params["response"]["status"].as_u64() == Some(200) =>
+                    {
+                        Self::unencoded_body_length(&params["response"]["headers"])
+                    }
+                    _ => None,
+                };
+                *self = length.map_or(Self::Loading, Self::BodyBytes);
+            }
+            "Network.dataReceived" => {
+                if let Self::BodyBytes(remaining) = self {
+                    match params["dataLength"]
+                        .as_u64()
+                        .and_then(|size| remaining.checked_sub(size))
+                    {
+                        Some(0) => return true,
+                        Some(left) => *remaining = left,
+                        None => *self = Self::Loading,
+                    }
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    // A page can consume fetch headers without reading the body. Chrome then
+    // reports its delivered bytes but may withhold loadingFinished. Count those
+    // bytes only for an HTTP/1.1 response framed by an unambiguous length.
+    fn unencoded_body_length(headers: &Value) -> Option<u64> {
+        let mut length = None;
+        for (name, value) in headers.as_object()? {
+            if ["transfer-encoding", "content-encoding", "content-range"]
+                .iter()
+                .any(|excluded| name.eq_ignore_ascii_case(excluded))
+            {
+                return None;
+            }
+            if name.eq_ignore_ascii_case("content-length") {
+                let value = value.as_str()?;
+                if length.is_some() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                length = Some(value.parse().ok()?);
+            }
+        }
+        length.filter(|size| *size > 0)
+    }
 }
 
 struct ExtractionDocument {
@@ -369,10 +907,12 @@ impl Cdp {
             next_id: 0,
             deadline,
             origin_filter: None,
-            filter_commands: std::collections::HashSet::new(),
+            filter_commands: std::collections::HashMap::new(),
             document_responses: std::collections::HashMap::new(),
-            pending_network: std::collections::HashSet::new(),
+            pending_network: std::collections::HashMap::new(),
+            initial_navigation: None,
             extraction: None,
+            route_navigation: None,
         })
     }
 
@@ -545,9 +1085,18 @@ impl Cdp {
         let url = event["params"]["request"]["url"]
             .as_str()
             .ok_or_else(|| failure("paused request URL missing"))?;
-        let document_request = event["params"]["resourceType"] == "Document";
-        let document_response = event["params"].get("responseStatusCode").is_some()
-            || event["params"].get("responseErrorReason").is_some();
+        let resource_type = event["params"]["resourceType"].as_str();
+        let document_request = resource_type == Some("Document");
+        let response_status = event["params"].get("responseStatusCode");
+        let response_headers = event["params"].get("responseHeaders");
+        let response_error = event["params"].get("responseErrorReason");
+        if document_request
+            && (response_status.is_some() || response_headers.is_some())
+            && self.initial_navigation.is_some()
+        {
+            self.initial_navigation = Some(InitialNavigation::AfterDocumentHeaders);
+        }
+        let document_response = response_status.is_some() || response_error.is_some();
         let mut extraction_request_allowed = true;
         if let Some(document) = self.extraction.as_mut()
             && document_request
@@ -567,11 +1116,9 @@ impl Cdp {
                 document.invalidated = true;
             }
         }
-        let read_only_allowed = self.extraction.is_none()
-            || matches!(
-                event["params"]["request"]["method"].as_str(),
-                Some("GET" | "HEAD")
-            );
+        let http_method = event["params"]["request"]["method"].as_str();
+        let read_only_allowed =
+            self.extraction.is_none() || matches!(http_method, Some("GET" | "HEAD"));
         let allow = extraction_request_allowed
             && read_only_allowed
             && reqwest::Url::parse(url).ok().is_some_and(|url| {
@@ -580,23 +1127,60 @@ impl Cdp {
                     && url.password().is_none()
                     && url.origin().ascii_serialization() == *origin
             });
+        let request = NetworkGuardRequest::from_paused(event, allow);
         if self.filter_commands.len() >= 4096 {
             return Err(failure("network guard queue limit"));
         }
-        let wait_for_completion = event["params"]["resourceType"] == "Document"
-            || !matches!(
-                event["params"]["request"]["method"].as_str(),
-                Some("GET" | "HEAD" | "OPTIONS")
+        let wait_for_completion =
+            document_request || !matches!(http_method, Some("GET" | "HEAD" | "OPTIONS"));
+        let network_id = event["params"]["networkId"].as_str();
+        let aborted_initial_document = self.initial_navigation
+            == Some(InitialNavigation::BeforeDocumentHeaders)
+            && allow
+            && document_request
+            && http_method == Some("GET")
+            && response_status.is_none()
+            && response_headers.is_none()
+            && response_error.and_then(Value::as_str) == Some("Aborted")
+            && network_id.and_then(|id| self.pending_network.get(id)).is_some_and(
+                |pending| matches!(pending, PendingNetwork::ReadOnlyDocument(initial) if initial == url),
             );
-        if allow
-            && wait_for_completion
-            && let Some(id) = event["params"]["networkId"].as_str()
-        {
-            self.pending_network.insert(id.to_owned());
+        if let Some(id) = network_id {
+            // A second interception for this network ID may be a redirect,
+            // a response, or a request with changed semantics. Only the
+            // original request stage may qualify for supplemental settlement.
+            if let Some(pending @ PendingNetwork::ReadOnlyDocument(_)) =
+                self.pending_network.get_mut(id)
+            {
+                *pending = PendingNetwork::Loading;
+            }
+            if allow && wait_for_completion {
+                self.pending_network
+                    .entry(id.to_owned())
+                    .or_insert_with(|| {
+                        if document_request
+                            && !document_response
+                            && !id.is_empty()
+                            && event["params"].get("redirectedRequestId").is_none()
+                            && matches!(http_method, Some("GET" | "HEAD"))
+                        {
+                            PendingNetwork::ReadOnlyDocument(url.to_owned())
+                        } else if !document_response
+                            && matches!(
+                                event["params"]["resourceType"].as_str(),
+                                Some("Fetch" | "XHR")
+                            )
+                        {
+                            PendingNetwork::FetchHeaders(url.to_owned())
+                        } else {
+                            PendingNetwork::Loading
+                        }
+                    });
+            }
         }
         self.next_id += 1;
         let id = self.next_id;
-        let response_code = event["params"]["responseStatusCode"].as_u64();
+        let response_code = response_status.and_then(Value::as_u64);
         let (method, params) = if allow
             && response_code.is_some_and(|code| (300..400).contains(&code) || code == 204)
         {
@@ -622,10 +1206,12 @@ impl Cdp {
             // phrase from the status code when reconstructing the response.
             self.document_responses.insert(id,json!({"requestId":request_id,"responseCode":event["params"]["responseStatusCode"],"responseHeaders":headers}));
             ("Fetch.getResponseBody", json!({"requestId":request_id}))
+        } else if allow && document_response {
+            ("Fetch.continueRequest", json!({"requestId":request_id}))
         } else if allow {
             (
                 "Fetch.continueRequest",
-                json!({"requestId":request_id,"interceptResponse":event["params"]["resourceType"]=="Document"}),
+                json!({"requestId":request_id,"interceptResponse":document_request}),
             )
         } else {
             (
@@ -641,7 +1227,19 @@ impl Cdp {
             ),
             limits,
         )?;
-        self.filter_commands.insert(id);
+        let command = if aborted_initial_document {
+            FilterCommand::ResumeAbortedInitialDocument
+        } else if !allow
+            && resource_type.is_some_and(|kind| !kind.is_empty() && kind != "Document")
+            && !document_response
+            && matches!(http_method, Some("GET" | "HEAD"))
+        {
+            FilterCommand::DenyReadOnlySubresource
+        } else {
+            FilterCommand::Required(method)
+        };
+        self.filter_commands
+            .insert(id, PausedNetworkCommand::new(command, request, event));
         Ok(())
     }
 
@@ -650,6 +1248,35 @@ impl Cdp {
         event: &Value,
         limits: Option<ProbeLimits<'_>>,
     ) -> BrowserResult<bool> {
+        // Chrome can share a Network ID across redirect hops. Keep a matching
+        // cancellation as diagnostic evidence for the network chain.
+        if event["method"] == "Network.loadingFailed"
+            && event["params"]["canceled"] == true
+            && event["params"]["errorText"] == "net::ERR_ABORTED"
+            && self
+                .origin_filter
+                .as_ref()
+                .is_some_and(|(session, _)| event["sessionId"] == *session)
+            && let Some(network_id) = event["params"]["requestId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+        {
+            for command in self.filter_commands.values_mut() {
+                if command.session.as_deref() == event["sessionId"].as_str()
+                    && command.network_id.as_deref() == Some(network_id)
+                {
+                    command.request.network_cancellation_observed = true;
+                }
+            }
+        }
+        if self
+            .origin_filter
+            .as_ref()
+            .is_some_and(|(session, _)| event["sessionId"] == *session)
+            && let Some(route) = self.route_navigation.as_mut()
+        {
+            route.observe(event);
+        }
         if let Some(document) = self.extraction.as_mut()
             && event["sessionId"] == document.session
         {
@@ -702,9 +1329,25 @@ impl Cdp {
             .and_then(|id| self.document_responses.remove(&id))
         {
             use base64::Engine;
-            self.filter_commands.remove(&event["id"].as_u64().unwrap());
-            if event.get("error").is_some() {
-                return Err(failure("document response inspection failed"));
+            let mut command = self
+                .filter_commands
+                .remove(&event["id"].as_u64().unwrap())
+                .ok_or_else(|| failure("document response command context missing"))?;
+            if self
+                .route_navigation
+                .as_ref()
+                .is_some_and(|route| route.replacement_response(&command))
+                && command.session.as_deref() != event["sessionId"].as_str()
+            {
+                return Err(failure("document response session mismatch"));
+            }
+            if let Some(error) = event.get("error") {
+                return Err(NetworkGuardCommandError::from_response(
+                    "Fetch.getResponseBody",
+                    error,
+                    command.request,
+                )
+                .into());
             }
             let body = event["result"]["body"]
                 .as_str()
@@ -732,33 +1375,49 @@ impl Cdp {
             self.next_id += 1;
             let id = self.next_id;
             self.send_message(Message::Text(json!({"id":id,"method":"Fetch.fulfillRequest","params":response,"sessionId":self.origin_filter.as_ref().unwrap().0}).to_string().into()), limits)?;
-            self.filter_commands.insert(id);
+            command.command = FilterCommand::Required("Fetch.fulfillRequest");
+            self.filter_commands.insert(id, command);
             return Ok(true);
         }
         if event["method"] == "Fetch.requestPaused" {
             self.handle_paused_request(event, limits)?;
             return Ok(true);
         }
-        if matches!(
-            event["method"].as_str(),
-            Some("Network.loadingFinished" | "Network.loadingFailed")
-        ) {
-            if self
-                .origin_filter
-                .as_ref()
-                .is_some_and(|(session, _)| event["sessionId"] == *session)
-                && let Some(id) = event["params"]["requestId"].as_str()
-            {
+        if self
+            .origin_filter
+            .as_ref()
+            .is_some_and(|(session, _)| event["sessionId"] == *session)
+            && let Some(method) = event["method"].as_str()
+            && let Some(id) = event["params"]["requestId"].as_str()
+            && let Some(pending) = self.pending_network.get_mut(id)
+        {
+            if pending.observes_completion(method, &event["params"]) {
                 self.pending_network.remove(id);
             }
             return Ok(true);
         }
-        if event["id"]
+        if let Some(command) = event["id"]
             .as_u64()
-            .is_some_and(|id| self.filter_commands.remove(&id))
+            .and_then(|id| self.filter_commands.remove(&id))
         {
-            if event.get("error").is_some() {
-                return Err(failure("network guard command failed"));
+            if let Some(route) = self.route_navigation.as_mut() {
+                route.observe_guard_reply(&command, event);
+            }
+            // These requests can lose their interception before Chrome handles
+            // the reply. A missing aborted job leaves navigation pending.
+            if let Some(error) = event.get("error")
+                && !(matches!(
+                    command.command,
+                    FilterCommand::DenyReadOnlySubresource
+                        | FilterCommand::ResumeAbortedInitialDocument
+                ) && invalid_interception_id(error))
+            {
+                return Err(NetworkGuardCommandError::from_response(
+                    command.command.method(),
+                    error,
+                    command.request,
+                )
+                .into());
             }
             return Ok(true);
         }
@@ -775,13 +1434,22 @@ impl Cdp {
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        self.settle_network_until(Instant::now() + NETWORK_SETTLE_TIMEOUT, guard)
+    }
+
+    fn settle_network_until(
+        &mut self,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         guard()?;
         if self.origin_filter.is_none() {
             return Ok(());
         }
         let limits = ProbeLimits {
-            deadline: self.deadline.min(Instant::now() + Duration::from_secs(3)),
+            deadline: self.deadline.min(deadline),
             guard,
+            require_reply_session: false,
         };
         self.socket.get_ref().set_nonblocking(true)?;
         self.socket.get_mut().deadline = Some(limits.deadline);
@@ -791,12 +1459,43 @@ impl Cdp {
         result
     }
 
+    fn settle_network_for_route(
+        &mut self,
+        expected_route: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let result = self.settle_network_guarded(guard);
+        if let (Err(error), Some(expected)) = (&result, expected_route)
+            && error.is::<NetworkSettlementTimeout>()
+            && Instant::now() < self.deadline
+            && self.has_only_pending_route(expected)
+        {
+            return self.settle_network_guarded(guard);
+        }
+        result
+    }
+
+    fn has_only_pending_route(&self, expected: &str) -> bool {
+        self.filter_commands.is_empty()
+            && self.document_responses.is_empty()
+            && self.pending_network.len() == 1
+            && self.pending_network.values().any(
+                |pending| matches!(pending, PendingNetwork::ReadOnlyDocument(url) if url == expected),
+            )
+    }
+
+    fn can_repeat_initial_navigation(&self) -> bool {
+        self.initial_navigation == Some(InitialNavigation::BeforeDocumentHeaders)
+            && self.filter_commands.is_empty()
+            && self.pending_network.is_empty()
+    }
+
     fn settle_network_with_limits(&mut self, limits: Option<ProbeLimits<'_>>) -> BrowserResult<()> {
         if self.origin_filter.is_none() {
             return Ok(());
         }
         let deadline = limits.map_or_else(
-            || self.deadline.min(Instant::now() + Duration::from_secs(3)),
+            || self.deadline.min(Instant::now() + NETWORK_SETTLE_TIMEOUT),
             |limits| limits.deadline,
         );
         let mut quiet_since = Instant::now();
@@ -805,7 +1504,7 @@ impl Cdp {
                 (limits.guard)()?;
             }
             if Instant::now() >= deadline {
-                return Err(failure("network settlement deadline exceeded"));
+                return Err(NetworkSettlementTimeout.into());
             }
             let message = match self.socket.read() {
                 Ok(message) => message,
@@ -836,7 +1535,7 @@ impl Cdp {
                 let event: Value = serde_json::from_str(&text)?;
                 let completing = event["params"]["requestId"]
                     .as_str()
-                    .is_some_and(|id| self.pending_network.contains(id));
+                    .is_some_and(|id| self.pending_network.contains_key(id));
                 let pausing_effect = event["method"] == "Fetch.requestPaused"
                     && (event["params"]["resourceType"] == "Document"
                         || !matches!(
@@ -884,8 +1583,9 @@ impl Cdp {
         params: Value,
         session: Option<&str>,
         deadline: Instant,
-        limits: Option<ProbeLimits<'_>>,
+        network_limits: Option<ProbeLimits<'_>>,
     ) -> BrowserResult<Value> {
+        let limits = network_limits.map(|limits| ProbeLimits { deadline, ..limits });
         self.next_id += 1;
         let id = self.next_id;
         let mut request = json!({"id": id, "method": method, "params": params});
@@ -935,12 +1635,17 @@ impl Cdp {
                 continue;
             };
             let response: Value = serde_json::from_str(&text)?;
-            if self.process_network_event(&response, limits)? {
+            if self.process_call_event(&response, network_limits)? {
                 continue;
             }
 
             if response.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
+            }
+            if limits.is_some_and(|limits| limits.require_reply_session)
+                && response["sessionId"].as_str() != session
+            {
+                return Err(failure("CDP reply session mismatch"));
             }
             if let Some(error) = response.get("error") {
                 return Err(CdpProtocolError {
@@ -957,6 +1662,21 @@ impl Cdp {
         }
     }
 
+    fn process_call_event(
+        &mut self,
+        event: &Value,
+        limits: Option<ProbeLimits<'_>>,
+    ) -> BrowserResult<bool> {
+        // A received Fetch callback can require a write even after an optional UI poll expires.
+        let previous = std::mem::replace(
+            &mut self.socket.get_mut().deadline,
+            limits.map(|limits| limits.deadline),
+        );
+        let result = self.process_network_event(event, limits);
+        self.socket.get_mut().deadline = previous;
+        result
+    }
+
     /// Send one read-only observation with a caller-owned deadline. A cutoff
     /// after writing is distinguishable from an uncertain partial write.
     fn call_until(
@@ -967,17 +1687,80 @@ impl Cdp {
         deadline: Instant,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
+        self.call_with_deadlines(
+            method,
+            params,
+            session,
+            deadline,
+            ProbeLimits {
+                deadline,
+                guard,
+                require_reply_session: false,
+            },
+        )
+    }
+
+    fn call_route_probe(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: &str,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        self.call_with_deadlines(
+            method,
+            params,
+            Some(session),
+            deadline,
+            ProbeLimits {
+                deadline,
+                guard,
+                require_reply_session: true,
+            },
+        )
+    }
+
+    fn call_ui_probe(
+        &mut self,
+        params: Value,
+        session: &str,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        self.call_with_deadlines(
+            "Runtime.evaluate",
+            params,
+            Some(session),
+            deadline,
+            ProbeLimits {
+                deadline: Instant::now() + NETWORK_SETTLE_TIMEOUT,
+                guard,
+                require_reply_session: false,
+            },
+        )
+    }
+
+    fn call_with_deadlines(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        deadline: Instant,
+        limits: ProbeLimits<'_>,
+    ) -> BrowserResult<Value> {
+        let deadline = deadline.min(self.deadline);
         let limits = ProbeLimits {
-            deadline: deadline.min(self.deadline),
-            guard,
+            deadline: limits.deadline.min(self.deadline),
+            ..limits
         };
-        guard()?;
-        if Instant::now() >= limits.deadline {
+        (limits.guard)()?;
+        if Instant::now() >= deadline {
             return Err(CdpProbeTimeout.into());
         }
         self.socket.get_ref().set_nonblocking(true)?;
-        self.socket.get_mut().deadline = Some(limits.deadline);
-        let result = self.call_with_limits(method, params, session, limits.deadline, Some(limits));
+        self.socket.get_mut().deadline = Some(deadline);
+        let result = self.call_with_limits(method, params, session, deadline, Some(limits));
         self.socket.get_mut().deadline = None;
         self.socket.get_ref().set_nonblocking(false)?;
         result
@@ -1002,6 +1785,100 @@ impl Cdp {
 struct OwnedChrome {
     child: Option<Child>,
     profile: PathBuf,
+}
+
+const OWNED_CHILD_EXIT_GRACE: Duration = Duration::from_secs(2);
+const OWNED_CHILD_TERMINATION_GRACE: Duration = Duration::from_secs(2);
+#[cfg(unix)]
+const OWNED_GROUP_EXIT_GRACE: Duration = Duration::from_secs(4);
+#[cfg(unix)]
+const OWNED_GROUP_POLL: Duration = Duration::from_millis(100);
+const OWNED_PROCESS_POLL: Duration = Duration::from_millis(25);
+
+#[derive(Debug)]
+pub(crate) enum OwnedChromeCleanupError {
+    ChildWaitFailed,
+    ChildExitUnconfirmed,
+    TerminationFailed,
+    #[cfg(unix)]
+    GroupIdentityChanged,
+    #[cfg(unix)]
+    GroupProbeFailed,
+    #[cfg(unix)]
+    GroupInventoryUnverified,
+    #[cfg(unix)]
+    GroupStillPresent,
+    ProfileRemoveFailed,
+}
+
+impl OwnedChromeCleanupError {
+    pub(crate) fn diagnostic(&self) -> BrowserDiagnostic {
+        let (stage, code) = match self {
+            Self::ChildWaitFailed => ("cleanup_child", "wait_failed"),
+            Self::ChildExitUnconfirmed => ("cleanup_child", "exit_unconfirmed"),
+            #[cfg(unix)]
+            Self::TerminationFailed => ("cleanup_group", "termination_failed"),
+            #[cfg(not(unix))]
+            Self::TerminationFailed => ("cleanup_child", "termination_failed"),
+            #[cfg(unix)]
+            Self::GroupIdentityChanged => ("cleanup_group", "identity_changed"),
+            #[cfg(unix)]
+            Self::GroupProbeFailed => ("cleanup_group", "probe_failed"),
+            #[cfg(unix)]
+            Self::GroupInventoryUnverified => ("cleanup_group", "inventory_unverified"),
+            #[cfg(unix)]
+            Self::GroupStillPresent => ("cleanup_group", "still_present"),
+            Self::ProfileRemoveFailed => ("cleanup_profile", "remove_failed"),
+        };
+        BrowserDiagnostic { stage, code }
+    }
+}
+
+impl std::fmt::Display for OwnedChromeCleanupError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let diagnostic = self.diagnostic();
+        write!(formatter, "{}: {}", diagnostic.stage, diagnostic.code)
+    }
+}
+
+impl Error for OwnedChromeCleanupError {}
+
+#[derive(Debug)]
+pub(crate) struct OwnedChromeCleanupFailure {
+    pub(crate) during_run: Option<Box<dyn Error + Send + Sync>>,
+    pub(crate) cleanup: OwnedChromeCleanupError,
+}
+
+impl std::fmt::Display for OwnedChromeCleanupFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(error) = &self.during_run {
+            write!(formatter, "{error}; ")?;
+        }
+        write!(formatter, "browser cleanup failed: {}", self.cleanup)
+    }
+}
+
+impl Error for OwnedChromeCleanupFailure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.during_run
+            .as_deref()
+            .map(|error| error as &(dyn Error + 'static))
+            .or(Some(&self.cleanup))
+    }
+}
+
+pub(crate) fn combine_owned_cleanup<T>(
+    outcome: BrowserResult<T>,
+    cleanup: Result<(), OwnedChromeCleanupError>,
+) -> BrowserResult<T> {
+    match cleanup {
+        Ok(()) => outcome,
+        Err(cleanup) => Err(OwnedChromeCleanupFailure {
+            during_run: outcome.err(),
+            cleanup,
+        }
+        .into()),
+    }
 }
 
 impl OwnedChrome {
@@ -1057,9 +1934,18 @@ impl OwnedChrome {
     }
 
     fn debugging_endpoint(&self, deadline: Instant) -> BrowserResult<String> {
+        self.debugging_endpoint_guarded(deadline, &|| Ok(()))
+    }
+
+    fn debugging_endpoint_guarded(
+        &self,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<String> {
         let deadline = deadline.min(Instant::now() + Duration::from_secs(10));
         let port_file = self.profile.join("DevToolsActivePort");
         loop {
+            guard()?;
             if let Ok(contents) = fs::read_to_string(&port_file) {
                 let mut lines = contents.lines();
                 if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
@@ -1074,81 +1960,142 @@ impl OwnedChrome {
                     "Chrome did not publish its CDP endpoint within 10 seconds",
                 ));
             }
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(OWNED_PROCESS_POLL),
+            );
         }
     }
 
-    fn finish(&mut self) -> BrowserResult<()> {
+    fn finish(&mut self) -> Result<(), OwnedChromeCleanupError> {
         if let Some(child) = self.child.as_mut() {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let mut exited = child.try_wait()?.is_some();
-            while !exited && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(25));
-                exited = child.try_wait()?.is_some();
-            }
             #[cfg(unix)]
-            {
-                let group = i32::try_from(child.id())?;
-                // The live child still owns the process group. Once reaped, only
-                // probe the group so a recycled ID cannot authorize a signal.
-                unsafe extern "C" {
-                    fn kill(pid: i32, signal: i32) -> i32;
-                }
-                if !exited && unsafe { kill(-group, 9) } != 0 {
-                    let error = io::Error::last_os_error();
-                    if error.raw_os_error() != Some(3) {
-                        return Err(failure(format!(
-                            "owned Chrome group termination failed: {error}"
-                        )));
-                    }
-                }
-                child.wait()?;
-                let deadline = Instant::now() + Duration::from_secs(2);
-                loop {
-                    if unsafe { kill(-group, 0) } != 0 {
-                        let error = io::Error::last_os_error();
-                        if error.raw_os_error() == Some(libc::ESRCH) {
-                            break;
-                        }
-                        if error.raw_os_error() == Some(libc::EPERM) {
-                            if !process_group_in_inventory(group, deadline)? {
-                                break;
-                            }
-                        } else {
-                            return Err(failure(format!(
-                                "owned Chrome group liveness unverified: {error}"
-                            )));
-                        }
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(failure("owned Chrome process group is still present"));
-                    }
-                    thread::sleep(Duration::from_millis(25));
+            let group = i32::try_from(child.id())
+                .map_err(|_| OwnedChromeCleanupError::GroupIdentityChanged)?;
+            if !wait_for_owned_child(child, OWNED_CHILD_EXIT_GRACE)? {
+                #[cfg(unix)]
+                terminate_owned_group(child)?;
+                #[cfg(not(unix))]
+                child
+                    .kill()
+                    .map_err(|_| OwnedChromeCleanupError::TerminationFailed)?;
+                if !wait_for_owned_child(child, OWNED_CHILD_TERMINATION_GRACE)? {
+                    return Err(OwnedChromeCleanupError::ChildExitUnconfirmed);
                 }
             }
-            #[cfg(not(unix))]
-            {
-                if !exited {
-                    child.kill()?;
-                }
-                child.wait()?;
-            }
+            // After reaping the leader, never send a terminating signal to the
+            // group. Its number can no longer prove its identity.
+            #[cfg(unix)]
+            wait_for_owned_group(group)?;
             self.child = None;
         }
-        if self.profile.exists() {
-            fs::remove_dir_all(&self.profile).map_err(|error| {
-                failure(format!("owned Chrome profile cleanup failed: {error}"))
-            })?;
+        match fs::remove_dir_all(&self.profile) {
+            Ok(()) => Ok(()),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&self.profile)
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+            {
+                Ok(())
+            }
+            Err(_) => Err(OwnedChromeCleanupError::ProfileRemoveFailed),
         }
-        Ok(())
+    }
+}
+
+fn wait_for_owned_child(
+    child: &mut Child,
+    grace: Duration,
+) -> Result<bool, OwnedChromeCleanupError> {
+    let deadline = Instant::now() + grace;
+    loop {
+        if child
+            .try_wait()
+            .map_err(|_| OwnedChromeCleanupError::ChildWaitFailed)?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+        thread::sleep(remaining.min(OWNED_PROCESS_POLL));
     }
 }
 
 #[cfg(unix)]
-fn inventory_contains_group(bytes: &[u8], group: i32, owner: u32) -> BrowserResult<bool> {
+fn terminate_owned_group(child: &mut Child) -> Result<(), OwnedChromeCleanupError> {
+    let group =
+        i32::try_from(child.id()).map_err(|_| OwnedChromeCleanupError::GroupIdentityChanged)?;
+    if child
+        .try_wait()
+        .map_err(|_| OwnedChromeCleanupError::ChildWaitFailed)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    // The unreaped child keeps its PID from being reused. Also check that it
+    // remains the leader of the group created at launch.
+    let current_group = unsafe { libc::getpgid(group) };
+    if current_group == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return Ok(());
+    }
+    if current_group != group {
+        return Err(OwnedChromeCleanupError::GroupIdentityChanged);
+    }
+    if unsafe { libc::kill(-group, libc::SIGKILL) } != 0
+        && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    {
+        return Err(OwnedChromeCleanupError::TerminationFailed);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn wait_for_owned_group(group: i32) -> Result<(), OwnedChromeCleanupError> {
+    let deadline = Instant::now() + OWNED_GROUP_EXIT_GRACE;
+    let mut unresolved = OwnedChromeCleanupError::GroupInventoryUnverified;
+    loop {
+        if unsafe { libc::kill(-group, 0) } != 0 {
+            match io::Error::last_os_error().raw_os_error() {
+                Some(libc::ESRCH) => return Ok(()),
+                Some(libc::EPERM) => {}
+                _ => return Err(OwnedChromeCleanupError::GroupProbeFailed),
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(unresolved);
+        }
+        // A present group may only contain zombies. If inventory shows no
+        // matching rows, keep waiting for the group probe to report ESRCH.
+        unresolved = match process_group_in_inventory(group, deadline) {
+            Ok(GroupInventory::ZombiesOnly) => return Ok(()),
+            Ok(GroupInventory::Live) => OwnedChromeCleanupError::GroupStillPresent,
+            Err(_) if Instant::now() >= deadline => unresolved,
+            Ok(GroupInventory::Absent) | Err(_) => {
+                OwnedChromeCleanupError::GroupInventoryUnverified
+            }
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(remaining.min(OWNED_GROUP_POLL));
+    }
+}
+
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum GroupInventory {
+    Absent,
+    ZombiesOnly,
+    Live,
+}
+
+#[cfg(unix)]
+fn inventory_group_state(bytes: &[u8], group: i32, owner: u32) -> BrowserResult<GroupInventory> {
     let text = std::str::from_utf8(bytes).map_err(|_| failure("process inventory is not UTF-8"))?;
     let mut rows = 0;
-    let mut present = false;
+    let mut state = GroupInventory::Absent;
     for line in text.lines() {
         let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
         if fields.len() != 3 {
@@ -1169,9 +2116,9 @@ fn inventory_contains_group(bytes: &[u8], group: i32, owner: u32) -> BrowserResu
         let observed_owner = fields[1]
             .parse::<i64>()
             .map_err(|_| failure("process inventory has an invalid owner"))?;
-        let state = fields[2];
+        let process_state = fields[2];
         if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&observed_owner)
-            || !state.bytes().all(|byte| byte.is_ascii_graphic())
+            || !process_state.bytes().all(|byte| byte.is_ascii_graphic())
         {
             return Err(failure("process inventory has invalid process state"));
         }
@@ -1181,16 +2128,20 @@ fn inventory_contains_group(bytes: &[u8], group: i32, owner: u32) -> BrowserResu
         }
         // Zombies have no executable work or open resources. Treat any other
         // state, including an unknown status, as potentially live.
-        present |= !state.starts_with('Z');
+        if !process_state.starts_with('Z') {
+            state = GroupInventory::Live;
+        } else if state == GroupInventory::Absent {
+            state = GroupInventory::ZombiesOnly;
+        }
     }
     if rows == 0 {
         return Err(failure("process inventory is empty"));
     }
-    Ok(present)
+    Ok(state)
 }
 
 #[cfg(unix)]
-fn process_group_in_inventory(group: i32, deadline: Instant) -> BrowserResult<bool> {
+fn process_group_in_inventory(group: i32, deadline: Instant) -> BrowserResult<GroupInventory> {
     use std::os::fd::AsRawFd;
     let mut process = Command::new("/bin/ps")
         .args(["-A", "-o", "pgid=,uid=,stat="])
@@ -1237,7 +2188,7 @@ fn process_group_in_inventory(group: i32, deadline: Instant) -> BrowserResult<bo
                 if !status.success() {
                     return Err(failure("process inventory failed"));
                 }
-                return inventory_contains_group(&bytes, group, unsafe { libc::geteuid() });
+                return inventory_group_state(&bytes, group, unsafe { libc::geteuid() });
             }
             if Instant::now() >= deadline {
                 return Err(failure("process inventory timed out"));
@@ -1437,6 +2388,713 @@ mod cdp_probe_tests {
     use super::*;
 
     #[test]
+    fn network_guard_errors_identify_commands_without_response_details() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (finished, wait_finished) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            let _socket = tungstenite::accept(stream)?;
+            wait_finished.recv_timeout(Duration::from_secs(2))?;
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        for (index, method) in [
+            "Fetch.continueRequest",
+            "Fetch.continueResponse",
+            "Fetch.failRequest",
+            "Fetch.fulfillRequest",
+            "Fetch.getResponseBody",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = index as u64 + 1;
+            let request = NetworkGuardRequest::from_paused(&Value::Null, true);
+            cdp.filter_commands.insert(
+                id,
+                PausedNetworkCommand::new(FilterCommand::Required(method), request, &Value::Null),
+            );
+            if method == "Fetch.getResponseBody" {
+                cdp.document_responses.insert(id, json!({}));
+            }
+            let error = cdp
+                .process_network_event(
+                    &json!({"id":id,"error":{
+                        "code":-32602,"message":"Invalid InterceptionId.",
+                        "data":"https://private.test/?token=private-value"
+                    }}),
+                    None,
+                )
+                .unwrap_err();
+            let diagnostic = error
+                .downcast_ref::<NetworkGuardCommandError>()
+                .expect("network command lost its typed diagnostic");
+            assert_eq!(diagnostic.command, method);
+            assert_eq!(diagnostic.code, "invalid_interception_id");
+            assert_eq!(
+                error.to_string(),
+                if method == "Fetch.getResponseBody" {
+                    "document response inspection failed"
+                } else {
+                    "network guard command failed"
+                }
+            );
+            assert!(!format!("{error:?}").contains("private"));
+            assert!(cdp.filter_commands.is_empty());
+            assert!(cdp.document_responses.is_empty());
+        }
+        cdp.document_responses.insert(999, json!({}));
+        let error = cdp
+            .process_network_event(&json!({"id":999,"result":{}}), None)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "document response command context missing"
+        );
+        assert!(cdp.document_responses.is_empty());
+        assert!(cdp.filter_commands.is_empty());
+        finished.send(())?;
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn network_guard_error_categories_use_fixed_protocol_terms() {
+        for (code, message, expected) in [
+            (-32602, "Invalid InterceptionId.", "invalid_interception_id"),
+            (-32602, "Invalid request ID.", "invalid_params"),
+            (-32601, "unknown private command", "unsupported_command"),
+            (-32000, "private browser state", "cdp_server_error"),
+            (-12345, "unrecognized private failure", "cdp_protocol_error"),
+        ] {
+            let error = NetworkGuardCommandError::from_response(
+                "Fetch.continueRequest",
+                &json!({"code":code,"message":message}),
+                NetworkGuardRequest::from_paused(&Value::Null, true),
+            );
+            assert_eq!(error.code, expected);
+            assert!(!format!("{error:?}").contains("private"));
+        }
+        assert_eq!(
+            NetworkGuardCommandError::from_response(
+                "Fetch.failRequest",
+                &Value::Null,
+                NetworkGuardRequest::from_paused(&Value::Null, false)
+            )
+            .code,
+            "cdp_protocol_error"
+        );
+    }
+
+    #[test]
+    fn network_guard_request_classes_contain_only_fixed_terms() {
+        for (params, expected) in [
+            (json!({}), ("request", "unknown", "unknown", false)),
+            (
+                json!({"resourceType":"Document", "request":{"method":"GET"}}),
+                ("request", "document", "GET", false),
+            ),
+            (
+                json!({"resourceType":"Fetch", "request":{"method":"HEAD"}, "responseStatusCode":200}),
+                ("response_headers", "fetch", "HEAD", false),
+            ),
+            (
+                json!({"resourceType":"XHR", "request":{"method":"OPTIONS"}, "responseHeaders":[]}),
+                ("response_headers", "xhr", "OPTIONS", false),
+            ),
+            (
+                json!({"resourceType":"Image", "request":{"method":"POST"}, "responseErrorReason":"Aborted"}),
+                ("response_aborted", "image", "other", false),
+            ),
+            (
+                json!({"resourceType":"private-resource", "request":{"method":"private-method"},
+                "responseErrorReason":"private-error", "redirectedRequestId":"private-redirect"}),
+                ("response_error", "other", "other", true),
+            ),
+        ] {
+            let mut params = params;
+            params["requestId"] = json!("private-request");
+            params["networkId"] = json!("private-network");
+            params["request"]["url"] = json!("https://private.test/?token=private-query");
+            for allow in [false, true] {
+                let request = NetworkGuardRequest::from_paused(&json!({"params":params}), allow);
+                assert_eq!(
+                    (
+                        request.phase,
+                        request.resource,
+                        request.method,
+                        request.redirected
+                    ),
+                    expected
+                );
+                assert_eq!(request.decision, if allow { "allow" } else { "block" });
+                let error = NetworkGuardCommandError::from_response(
+                    "Fetch.continueRequest",
+                    &json!({"code":-32602,"message":"Invalid InterceptionId.", "data":"private-error"}),
+                    request,
+                );
+                assert!(!format!("{error:?} {}", error.request_evidence()).contains("private"));
+            }
+        }
+    }
+
+    #[test]
+    fn required_network_guard_failure_keeps_the_paused_request_class() -> BrowserResult<()> {
+        let cases = [
+            (
+                "Document",
+                "GET",
+                "https://example.test/private-query",
+                None,
+                "Fetch.continueRequest",
+                "request",
+                "allow",
+            ),
+            (
+                "Image",
+                "GET",
+                "https://example.test/private-query",
+                None,
+                "Fetch.continueRequest",
+                "request",
+                "allow",
+            ),
+            (
+                "XHR",
+                "POST",
+                "https://example.test/private-query",
+                None,
+                "Fetch.continueRequest",
+                "request",
+                "allow",
+            ),
+            (
+                "Document",
+                "GET",
+                "https://example.test/private-query",
+                Some(json!({"responseStatusCode":204})),
+                "Fetch.continueResponse",
+                "response_headers",
+                "allow",
+            ),
+            (
+                "Document",
+                "HEAD",
+                "https://example.test/private-query",
+                Some(json!({"responseErrorReason":"Aborted"})),
+                "Fetch.continueRequest",
+                "response_aborted",
+                "allow",
+            ),
+            (
+                "Fetch",
+                "OPTIONS",
+                "https://example.test/private-query",
+                Some(json!({"responseErrorReason":"private-error"})),
+                "Fetch.continueRequest",
+                "response_error",
+                "allow",
+            ),
+            (
+                "Document",
+                "GET",
+                "https://foreign.test/private-query",
+                None,
+                "Fetch.failRequest",
+                "request",
+                "block",
+            ),
+        ];
+        let methods: Vec<_> = cases.iter().map(|case| case.4).collect();
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for method in methods {
+                let command: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(command["method"], method);
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        for (resource, method, url, response, command, phase, decision) in cases {
+            let mut event = json!({"method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+                "requestId":"private-request", "networkId":"private-network", "resourceType":resource,
+                "request":{"url":url,"method":method}
+            }});
+            if let Some(response) = response {
+                event["params"]
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(response.as_object().unwrap().clone());
+            }
+            cdp.process_network_event(&event, None)?;
+            let error = cdp
+                .process_network_event(
+                    &json!({"id":cdp.next_id, "error":{
+                        "code":-32602,"message":"Invalid InterceptionId.","data":"private-error"
+                    }}),
+                    None,
+                )
+                .unwrap_err();
+            let diagnostic = error.downcast_ref::<NetworkGuardCommandError>().unwrap();
+            assert_eq!(diagnostic.command, command);
+            assert_eq!(diagnostic.code, "invalid_interception_id");
+            assert_eq!(
+                diagnostic.request,
+                NetworkGuardRequest::from_paused(&event, decision == "allow")
+            );
+            assert_eq!(diagnostic.request.phase, phase);
+            assert!(!format!("{error:?} {}", diagnostic.request_evidence()).contains("private"));
+            assert!(cdp.filter_commands.is_empty());
+            assert!(cdp.document_responses.is_empty());
+        }
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn network_guard_cancellation_matches_only_the_live_guarded_network_id() -> BrowserResult<()> {
+        let cases = [
+            (
+                Some("private-network"),
+                "owned",
+                "private-network",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                true,
+            ),
+            (
+                Some("private-network"),
+                "other",
+                "private-network",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "owned",
+                "other-network",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "owned",
+                "private-fetch-id",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                None,
+                "owned",
+                "private-network",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some(""),
+                "owned",
+                "",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "owned",
+                "private-network",
+                "Network.loadingFailed",
+                false,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "owned",
+                "private-network",
+                "Network.loadingFailed",
+                true,
+                "private-error",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "owned",
+                "private-network",
+                "Network.loadingFinished",
+                true,
+                "net::ERR_ABORTED",
+                "owned",
+                false,
+            ),
+            (
+                Some("private-network"),
+                "new-owned",
+                "private-network",
+                "Network.loadingFailed",
+                true,
+                "net::ERR_ABORTED",
+                "new-owned",
+                false,
+            ),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for _ in 0..cases.len() + 1 {
+                let command: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(command["method"], "Fetch.continueRequest");
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        for (network, session, id, method, canceled, text, guarded_session, expected) in cases {
+            cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+            let mut pause = json!({"method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+                "requestId":"private-fetch-id", "resourceType":"Fetch",
+                "request":{"url":"https://example.test/private-url","method":"GET"}
+            }});
+            if let Some(id) = network {
+                pause["params"]["networkId"] = json!(id);
+            }
+            cdp.process_network_event(&pause, None)?;
+            cdp.origin_filter = Some((
+                guarded_session.to_owned(),
+                "https://example.test".to_owned(),
+            ));
+            cdp.process_network_event(
+                &json!({"method":method,"sessionId":session,"params":{
+                    "requestId":id,"canceled":canceled,"errorText":text
+                }}),
+                None,
+            )?;
+            let error = cdp
+                .process_network_event(
+                    &json!({"id":cdp.next_id,"error":{
+                        "code":-32602,"message":"Invalid InterceptionId."
+                    }}),
+                    None,
+                )
+                .unwrap_err();
+            let diagnostic = error.downcast_ref::<NetworkGuardCommandError>().unwrap();
+            assert_eq!(diagnostic.request.network_cancellation_observed, expected);
+            assert!(
+                diagnostic
+                    .request_evidence()
+                    .ends_with(&format!("network_cancellation_observed={expected}"))
+            );
+            assert!(!format!("{error:?} {}", diagnostic.request_evidence()).contains("private"));
+            assert!(cdp.filter_commands.is_empty());
+            assert!(cdp.document_responses.is_empty());
+        }
+        // A terminal event after the command reply has no request history to update.
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        cdp.process_network_event(&json!({"method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+            "requestId":"private-fetch-id", "networkId":"private-network", "resourceType":"Fetch",
+            "request":{"url":"https://example.test/private-url","method":"GET"}
+        }}), None)?;
+        cdp.process_network_event(&json!({"id":cdp.next_id,"result":{}}), None)?;
+        assert!(!cdp.process_network_event(
+            &json!({"method":"Network.loadingFailed", "sessionId":"owned", "params":{
+                "requestId":"private-network","canceled":true,"errorText":"net::ERR_ABORTED"
+            }}),
+            None
+        )?);
+        assert!(cdp.filter_commands.is_empty());
+        assert!(cdp.pending_network.is_empty());
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn network_guard_document_errors_preserve_response_context_through_fulfillment()
+    -> BrowserResult<()> {
+        for fail_after_body in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+            let (commands, wait_command) = std::sync::mpsc::channel();
+            let (finished, wait_finished) = std::sync::mpsc::channel();
+            let peer = thread::spawn(move || -> BrowserResult<()> {
+                let (stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut socket = tungstenite::accept(stream)?;
+                let body: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(body["method"], "Fetch.getResponseBody");
+                commands.send(body["id"].as_u64().unwrap())?;
+                if fail_after_body {
+                    let fulfill: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                    assert_eq!(fulfill["method"], "Fetch.fulfillRequest");
+                    commands.send(fulfill["id"].as_u64().unwrap())?;
+                }
+                wait_finished.recv_timeout(Duration::from_secs(2))?;
+                socket.get_ref().set_nonblocking(true)?;
+                assert!(
+                    matches!(socket.read(), Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock)
+                );
+                Ok(())
+            });
+            let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+            cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+            let event = json!({"method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+                "requestId":"private-request", "networkId":"private-network", "resourceType":"Document",
+                "request":{"url":"https://example.test/private-query","method":"POST"},
+                "responseStatusCode":200,"responseHeaders":[{"name":"private-header","value":"private-value"}],
+                "redirectedRequestId":"private-redirect"
+            }});
+            cdp.process_network_event(&event, None)?;
+            cdp.process_network_event(
+                &json!({"method":"Network.loadingFailed", "sessionId":"owned", "params":{
+                    "requestId":"private-network", "canceled":true, "errorText":"net::ERR_ABORTED"
+                }}),
+                None,
+            )?;
+            let mut command_id = wait_command.recv_timeout(Duration::from_secs(2))?;
+            if fail_after_body {
+                cdp.process_network_event(&json!({"id":command_id,"result":{"body":"private-body","base64Encoded":false}}), None)?;
+                command_id = wait_command.recv_timeout(Duration::from_secs(2))?;
+            }
+            let error = cdp
+                .process_network_event(
+                    &json!({"id":command_id,"error":{
+                        "code":-32602,"message":"Invalid InterceptionId.","data":"private-error"
+                    }}),
+                    None,
+                )
+                .unwrap_err();
+            let diagnostic = error.downcast_ref::<NetworkGuardCommandError>().unwrap();
+            assert_eq!(
+                diagnostic.command,
+                if fail_after_body {
+                    "Fetch.fulfillRequest"
+                } else {
+                    "Fetch.getResponseBody"
+                }
+            );
+            assert_eq!(diagnostic.code, "invalid_interception_id");
+            let mut request = NetworkGuardRequest::from_paused(&event, true);
+            request.network_cancellation_observed = true;
+            assert_eq!(diagnostic.request, request);
+            assert_eq!(
+                diagnostic.request_evidence(),
+                format!(
+                    "browser:network_guard_request command={} code=invalid_interception_id phase=response_headers resource=document method=other decision=allow redirected=true network_cancellation_observed=true",
+                    diagnostic.command
+                )
+            );
+            assert!(!format!("{error:?} {}", diagnostic.request_evidence()).contains("private"));
+            assert!(cdp.filter_commands.is_empty());
+            assert!(cdp.document_responses.is_empty());
+            finished.send(())?;
+            peer.join().expect("test WebSocket peer panicked")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_interception_is_accepted_only_for_read_only_subresource_denials() -> BrowserResult<()>
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let cases = [
+            (
+                "GET",
+                Some("Image"),
+                "foreign",
+                "Invalid InterceptionId.",
+                true,
+            ),
+            (
+                "GET",
+                Some("Document"),
+                "foreign",
+                "Invalid InterceptionId.",
+                false,
+            ),
+            (
+                "POST",
+                Some("Fetch"),
+                "foreign",
+                "Invalid InterceptionId.",
+                false,
+            ),
+            (
+                "GET",
+                Some("Image"),
+                "example",
+                "Invalid InterceptionId.",
+                false,
+            ),
+            (
+                "GET",
+                Some("Image"),
+                "foreign",
+                "Invalid request ID.",
+                false,
+            ),
+            ("GET", None, "foreign", "Invalid InterceptionId.", false),
+        ];
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for (_, _, host, _, _) in cases {
+                let command: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(
+                    command["method"],
+                    if host == "example" {
+                        "Fetch.continueRequest"
+                    } else {
+                        "Fetch.failRequest"
+                    }
+                );
+                if host == "foreign" {
+                    assert_eq!(command["params"]["errorReason"], "BlockedByClient");
+                }
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        for (method, kind, host, error, accepted) in cases {
+            let mut params = json!({
+                "requestId":"paused",
+                "request":{"url":format!("https://{host}.test/resource"),"method":method}
+            });
+            if let Some(kind) = kind {
+                params["resourceType"] = json!(kind);
+            }
+            cdp.handle_paused_request(&json!({"sessionId":"owned","params":params}), None)?;
+            let result = cdp.process_network_event(
+                &json!({"id":cdp.next_id,"error":{"code":-32602,"message":error}}),
+                None,
+            );
+            if accepted {
+                assert!(result?);
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "network guard command failed"
+                );
+            }
+            assert!(cdp.filter_commands.is_empty());
+        }
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn aborted_initial_document_leaves_the_replacement_under_the_guard() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let before_headers = Some(InitialNavigation::BeforeDocumentHeaders);
+        let cases = [
+            (before_headers, "GET", "Aborted", "navigation", true),
+            (None, "GET", "Aborted", "navigation", false),
+            (
+                Some(InitialNavigation::AfterDocumentHeaders),
+                "GET",
+                "Aborted",
+                "navigation",
+                false,
+            ),
+            (before_headers, "POST", "Aborted", "navigation", false),
+            (before_headers, "GET", "Failed", "navigation", false),
+            (before_headers, "GET", "Aborted", "other", false),
+        ];
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for (_, _, _, _, accepted) in cases {
+                let first: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(first["method"], "Fetch.continueRequest");
+                assert_eq!(first["params"]["interceptResponse"], true);
+                let abort: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(abort["method"], "Fetch.continueRequest");
+                assert_eq!(abort["params"], json!({"requestId":"first"}));
+                if accepted {
+                    let replacement: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                    assert_eq!(replacement["method"], "Fetch.continueRequest");
+                    assert_eq!(
+                        replacement["params"],
+                        json!({
+                            "requestId":"replacement", "interceptResponse":true
+                        })
+                    );
+                }
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(4))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        for (phase, method, error, abort_network_id, accepted) in cases {
+            cdp.initial_navigation = phase;
+            let first = json!({
+                "method":"Fetch.requestPaused", "sessionId":"owned",
+                "params":{
+                    "requestId":"first", "networkId":"navigation", "resourceType":"Document",
+                    "request":{"url":"https://example.test/","method":method}
+                }
+            });
+            cdp.process_network_event(&first, None)?;
+            cdp.process_network_event(&json!({"id":cdp.next_id,"result":{}}), None)?;
+            let mut abort = first.clone();
+            abort["params"]["networkId"] = json!(abort_network_id);
+            abort["params"]["responseErrorReason"] = json!(error);
+            cdp.process_network_event(&abort, None)?;
+            let result = cdp.process_network_event(
+                &json!({"id":cdp.next_id,"error":{"code":-32602,"message":"Invalid InterceptionId."}}),
+                None,
+            );
+            if accepted {
+                assert!(result?);
+                assert!(cdp.pending_network.contains_key("navigation"));
+                let mut replacement = first;
+                replacement["params"]["requestId"] = json!("replacement");
+                cdp.process_network_event(&replacement, None)?;
+                assert!(matches!(
+                    cdp.filter_commands.get(&cdp.next_id),
+                    Some(PausedNetworkCommand {
+                        command: FilterCommand::Required(_),
+                        ..
+                    })
+                ));
+                cdp.process_network_event(&json!({"id":cdp.next_id,"result":{}}), None)?;
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "network guard command failed"
+                );
+            }
+            cdp.pending_network.clear();
+            assert!(cdp.filter_commands.is_empty());
+        }
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
     fn extraction_filter_restricts_methods_destinations_and_preserves_site_policy()
     -> BrowserResult<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -1611,6 +3269,287 @@ mod cdp_probe_tests {
     }
 
     #[test]
+    fn route_navigation_binding_requires_the_exact_context_and_one_report() {
+        for (context, binding, payload, accepted) in [
+            (7, "action-binding", "native_default_click", true),
+            (8, "action-binding", "native_default_click", false),
+            (7, "other-binding", "native_default_click", false),
+            (7, "action-binding", "invalid_click", false),
+        ] {
+            let mut route = RouteNavigation {
+                frame: "main".to_owned(),
+                initial_loader: "original".to_owned(),
+                expected: "https://example.test/details".to_owned(),
+                anchor_requested: false,
+                native_default_click: false,
+                context: 7,
+                binding: "action-binding".to_owned(),
+                click_reports: 0,
+                network_id: None,
+                document: None,
+                committed_loader: None,
+                invalidated: false,
+            };
+            let event = json!({"method":"Runtime.bindingCalled","params":{
+                "executionContextId":context,"name":binding,"payload":payload
+            }});
+            route.observe(&event);
+            assert_eq!(route.native_default_click && !route.invalidated, accepted);
+            if accepted {
+                route.observe(&event);
+                assert!(route.invalidated);
+            }
+        }
+    }
+
+    #[test]
+    fn route_navigation_witness_requires_a_single_native_anchor_and_fresh_loader() {
+        let expected = "https://example.test/details";
+        for (reason, disposition, destination, eligible) in [
+            ("anchorClick", "currentTab", expected, true),
+            ("scriptInitiated", "currentTab", expected, false),
+            ("anchorClick", "newTab", expected, false),
+            (
+                "anchorClick",
+                "currentTab",
+                "https://example.test/other",
+                false,
+            ),
+        ] {
+            let mut route = RouteNavigation {
+                frame: "main".to_owned(),
+                initial_loader: "original".to_owned(),
+                expected: expected.to_owned(),
+                anchor_requested: false,
+                native_default_click: false,
+                context: 1,
+                binding: "binding".to_owned(),
+                click_reports: 0,
+                network_id: None,
+                document: None,
+                committed_loader: None,
+                invalidated: false,
+            };
+            let request = json!({"method":"Page.frameRequestedNavigation","params":{
+                "frameId":"main","reason":reason,"disposition":disposition,"url":destination
+            }});
+            route.observe(&request);
+            route.observe(&json!({"method":"Fetch.requestPaused","params":{
+                "frameId":"main","resourceType":"Document","networkId":"route-request",
+                "request":{"url":expected,"method":"GET"}
+            }}));
+            route.observe(&json!({"method":"Page.frameNavigated","params":{"frame":{
+                "id":"main","loaderId":"replacement","url":expected
+            }}}));
+            assert_eq!(
+                !route.invalidated, eligible,
+                "{reason} {disposition} {destination}"
+            );
+            assert_eq!(route.committed_loader.as_deref(), Some("replacement"));
+            route.observe(&request);
+            assert!(
+                route.invalidated,
+                "a second navigation must invalidate the witness"
+            );
+        }
+    }
+
+    #[test]
+    fn route_abort_requires_the_original_guarded_document() {
+        const URL: &str = "https://example.test/products/";
+        let original = json!({"sessionId":"owned","method":"Fetch.requestPaused","params":{
+            "requestId":"original","networkId":"navigation","resourceType":"Document","frameId":"main",
+            "request":{"url":URL,"method":"GET"}
+        }});
+        for disagreement in [
+            None,
+            Some(("original_ack_session", json!("foreign"))),
+            Some(("/params/requestId", json!("different"))),
+            Some(("/params/networkId", json!("unrelated"))),
+            Some(("/params/frameId", json!("child"))),
+            Some((
+                "/params/request/url",
+                json!("https://example.test/elsewhere"),
+            )),
+            Some(("/params/request/method", json!("HEAD"))),
+            Some(("/params/responseErrorReason", json!("Failed"))),
+            Some(("/params/responseHeaders", json!([]))),
+            Some(("/params/redirectedRequestId", json!("redirect"))),
+            Some(("abort_reply_session", json!("foreign"))),
+            Some(("abort_reply_error", json!("other error"))),
+        ] {
+            let mut route = RouteNavigation {
+                frame: "main".to_owned(),
+                initial_loader: "before".to_owned(),
+                expected: URL.to_owned(),
+                anchor_requested: true,
+                native_default_click: true,
+                context: 1,
+                binding: "binding".to_owned(),
+                click_reports: 1,
+                network_id: None,
+                document: None,
+                committed_loader: None,
+                invalidated: false,
+            };
+            route.observe(&original);
+            let mut ack = json!({"sessionId":"owned","result":{}});
+            let mut abort = original.clone();
+            abort["params"]["responseErrorReason"] = json!("Aborted");
+            let mut stale = json!({"sessionId":"owned","error":{"code":-32602,"message":"Invalid InterceptionId."}});
+            if let Some((field, value)) = disagreement.as_ref() {
+                match *field {
+                    "original_ack_session" => ack["sessionId"] = value.clone(),
+                    "abort_reply_session" => stale["sessionId"] = value.clone(),
+                    "abort_reply_error" => stale["error"]["message"] = value.clone(),
+                    "/params/responseHeaders" => abort["params"]["responseHeaders"] = value.clone(),
+                    "/params/redirectedRequestId" => {
+                        abort["params"]["redirectedRequestId"] = value.clone()
+                    }
+                    pointer => *abort.pointer_mut(pointer).unwrap() = value.clone(),
+                }
+            }
+            let command = |event| {
+                PausedNetworkCommand::new(
+                    FilterCommand::Required("Fetch.continueRequest"),
+                    NetworkGuardRequest::from_paused(event, true),
+                    event,
+                )
+            };
+            route.observe_guard_reply(&command(&original), &ack);
+            route.observe(&abort);
+            route.observe_guard_reply(&command(&abort), &stale);
+            assert_eq!(
+                route.expired_aborted_document(),
+                disagreement.is_none(),
+                "{disagreement:?}"
+            );
+            assert!(!route.replacement_committed());
+        }
+    }
+
+    #[test]
+    fn route_settlement_requires_one_exact_direct_read_only_document() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let cases = [
+            ("GET", "Document", "example.test", false, true),
+            ("HEAD", "Document", "example.test", false, true),
+            ("POST", "Document", "example.test", false, false),
+            ("GET", "Document", "example.test", true, false),
+            ("GET", "Document", "foreign.test", false, false),
+            ("GET", "Image", "example.test", false, false),
+        ];
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for _ in cases {
+                socket.read()?;
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        let expected = "https://example.test/products/";
+        for (method, kind, host, redirected, eligible) in cases {
+            let mut params = json!({
+                "requestId":"paused","networkId":"navigation","resourceType":kind,
+                "request":{"url":format!("https://{host}/products/"),"method":method}
+            });
+            if redirected {
+                params["redirectedRequestId"] = json!("redirect");
+            }
+            cdp.handle_paused_request(&json!({"sessionId":"owned","params":params}), None)?;
+            assert!(
+                !cdp.has_only_pending_route(expected),
+                "waiting for the filter reply"
+            );
+            cdp.process_network_event(&json!({"id":cdp.next_id,"result":{}}), None)?;
+            assert_eq!(
+                cdp.has_only_pending_route(expected),
+                eligible,
+                "{method} {kind} {host} redirect={redirected}"
+            );
+            assert!(!cdp.has_only_pending_route("https://example.test/other/"));
+            if eligible {
+                cdp.pending_network
+                    .insert("write".to_owned(), PendingNetwork::Loading);
+                assert!(!cdp.has_only_pending_route(expected));
+                cdp.pending_network.remove("write");
+                cdp.process_network_event(&json!({"sessionId":"owned","method":"Network.requestWillBeSent","params":{
+                    "requestId":"navigation","request":{"url":expected,"method":method},"redirectResponse":{}
+                }}), None)?;
+                assert!(!cdp.has_only_pending_route(expected));
+            }
+            cdp.pending_network.clear();
+        }
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn unread_fetch_requires_a_complete_identity_body() {
+        let url = "https://example.test/event";
+        let headers = |fields| json!({"type":"Fetch","response":{"url":url,"status":200,"protocol":"http/1.1","headers":fields}});
+        let data = |bytes| json!({"dataLength":bytes});
+        let mut pending = PendingNetwork::FetchHeaders(url.to_owned());
+        assert!(!pending.observes_completion(
+            "Network.responseReceived",
+            &headers(json!({"content-length":"11"}))
+        ));
+        assert!(!pending.observes_completion("Network.dataReceived", &data(9)));
+        assert!(pending.observes_completion("Network.dataReceived", &data(2)));
+
+        for protocol in [None, Some("http/1.0"), Some("h2"), Some("h3")] {
+            let mut response = headers(json!({"Content-Length":"11"}));
+            let fields = response["response"].as_object_mut().unwrap();
+            if let Some(protocol) = protocol {
+                fields.insert("protocol".to_owned(), json!(protocol));
+            } else {
+                fields.remove("protocol");
+            }
+            let mut pending = PendingNetwork::FetchHeaders(url.to_owned());
+            assert!(!pending.observes_completion("Network.responseReceived", &response));
+            assert!(!pending.observes_completion("Network.dataReceived", &data(11)));
+            assert!(pending.observes_completion("Network.loadingFinished", &json!({})));
+        }
+
+        for fields in [
+            json!({}),
+            json!({"Content-Length":"0"}),
+            json!({"Content-Length":"-1"}),
+            json!({"content-length":"11,11"}),
+            json!({"content-length":"11","Content-Length":"11"}),
+            json!({"Content-Length":"11","CONTENT-ENCODING":"gzip"}),
+            json!({"Content-Length":"11","Transfer-Encoding":"chunked"}),
+            json!({"Content-Length":"11","Content-Range":"bytes 0-10/200"}),
+        ] {
+            let mut pending = PendingNetwork::FetchHeaders(url.to_owned());
+            assert!(!pending.observes_completion("Network.responseReceived", &headers(fields)));
+            assert!(!pending.observes_completion("Network.dataReceived", &data(11)));
+            assert!(pending.observes_completion("Network.loadingFinished", &json!({})));
+        }
+        let mut pending = PendingNetwork::FetchHeaders(url.to_owned());
+        pending.observes_completion(
+            "Network.responseReceived",
+            &headers(json!({"Content-Length":"11"})),
+        );
+        assert!(!pending.observes_completion("Network.dataReceived", &data(12)));
+        assert!(!pending.observes_completion("Network.dataReceived", &data(11)));
+
+        let mut redirected = PendingNetwork::FetchHeaders(url.to_owned());
+        redirected.observes_completion(
+            "Network.requestWillBeSent",
+            &json!({"redirectResponse":{"status":302}}),
+        );
+        redirected.observes_completion(
+            "Network.responseReceived",
+            &headers(json!({"Content-Length":"11"})),
+        );
+        assert!(!redirected.observes_completion("Network.dataReceived", &data(11)));
+    }
+
+    #[test]
     fn guarded_network_settlement_cancels_with_an_incomplete_effect() -> BrowserResult<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
@@ -1627,7 +3566,19 @@ mod cdp_probe_tests {
         });
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
         cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
-        cdp.pending_network.insert("incomplete-post".to_owned());
+        cdp.pending_network
+            .insert("incomplete-post".to_owned(), PendingNetwork::BodyBytes(2));
+        for (session, request, bytes) in [
+            ("other", "incomplete-post", 2),
+            ("owned", "other-request", 2),
+            ("owned", "incomplete-post", 1),
+        ] {
+            cdp.process_network_event(&json!({"method":"Network.dataReceived","sessionId":session,"params":{"requestId":request,"dataLength":bytes}}), None)?;
+        }
+        assert!(matches!(
+            cdp.pending_network["incomplete-post"],
+            PendingNetwork::BodyBytes(1)
+        ));
         let started = Instant::now();
         let error = cdp
             .settle_network_guarded(&|| {
@@ -1641,7 +3592,130 @@ mod cdp_probe_tests {
         release.send(())?;
         assert_eq!(error.to_string(), "cancelled");
         assert!(started.elapsed() < Duration::from_millis(100));
-        assert!(cdp.pending_network.contains("incomplete-post"));
+        assert!(cdp.pending_network.contains_key("incomplete-post"));
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn document_fulfillment_survives_the_ui_observation_cutoff() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (requested, wait_request) = std::sync::mpsc::channel();
+        let (finished, wait_finished) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            let request: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+            assert_eq!(request["method"], "Fetch.getResponseBody");
+            requested.send(request["id"].as_u64().unwrap())?;
+            let fulfillment: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+            assert_eq!(fulfillment["method"], "Fetch.fulfillRequest");
+            assert_eq!(fulfillment["params"]["requestId"], "document-response");
+            for response in [
+                json!({"id":fulfillment["id"],"result":{}}),
+                json!({"sessionId":"owned","method":"Network.loadingFinished",
+                    "params":{"requestId":"routing-post"}}),
+            ] {
+                socket.send(Message::Text(response.to_string().into()))?;
+            }
+            wait_finished.recv_timeout(Duration::from_secs(2))?;
+            socket.get_ref().set_nonblocking(true)?;
+            let next = socket.read();
+            assert!(
+                matches!(next, Err(tungstenite::Error::Io(ref error))
+                if error.kind() == io::ErrorKind::WouldBlock),
+                "unexpected replay: {next:?}"
+            );
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        cdp.process_network_event(&json!({
+            "method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+                "requestId":"document-response", "networkId":"routing-post", "resourceType":"Document",
+                "request":{"url":"https://example.test/notes","method":"POST"},
+                "responseStatusCode":200,
+                "responseHeaders":[{"name":"Content-Type","value":"text/html"}]
+            }
+        }), None)?;
+        let response_id = wait_request.recv_timeout(Duration::from_secs(2))?;
+        let observation_cutoff = Instant::now();
+        cdp.socket.get_mut().deadline = Some(observation_cutoff);
+        let guard = || Ok(());
+        let limits = ProbeLimits {
+            deadline: Instant::now() + Duration::from_secs(1),
+            guard: &guard,
+            require_reply_session: false,
+        };
+        assert!(cdp.process_call_event(
+            &json!({"id":response_id,"result":{
+                "body":"<form><input name='note'></form>", "base64Encoded":false
+            }}),
+            Some(limits)
+        )?);
+        assert_eq!(cdp.socket.get_ref().deadline, Some(observation_cutoff));
+        cdp.settle_network_guarded(&guard)?;
+        assert!(cdp.document_responses.is_empty());
+        assert!(cdp.filter_commands.is_empty());
+        assert!(cdp.pending_network.is_empty());
+        finished.send(())?;
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn document_fulfillment_preserves_cancellation_and_socket_cutoff() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (finished, wait_finished) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            let mut socket = tungstenite::accept(stream)?;
+            wait_finished.recv_timeout(Duration::from_secs(2))?;
+            socket.get_ref().set_nonblocking(true)?;
+            let next = socket.read();
+            assert!(
+                matches!(next, Err(tungstenite::Error::Io(ref error))
+                if error.kind() == io::ErrorKind::WouldBlock),
+                "cancelled write was queued: {next:?}"
+            );
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        cdp.document_responses.insert(
+            7,
+            json!({
+                "requestId":"document-response", "responseCode":200, "responseHeaders":[]
+            }),
+        );
+        cdp.filter_commands.insert(
+            7,
+            PausedNetworkCommand::new(
+                FilterCommand::Required("Fetch.getResponseBody"),
+                NetworkGuardRequest::from_paused(&Value::Null, true),
+                &Value::Null,
+            ),
+        );
+        let observation_cutoff = Instant::now();
+        cdp.socket.get_mut().deadline = Some(observation_cutoff);
+        let cancelled = || Err(failure("cancelled"));
+        let limits = ProbeLimits {
+            deadline: Instant::now() + Duration::from_secs(1),
+            guard: &cancelled,
+            require_reply_session: false,
+        };
+        let error = cdp
+            .process_call_event(
+                &json!({"id":7,"result":{
+                    "body":"<form></form>", "base64Encoded":false
+                }}),
+                Some(limits),
+            )
+            .unwrap_err();
+        assert_eq!(error.to_string(), "cancelled");
+        assert_eq!(cdp.socket.get_ref().deadline, Some(observation_cutoff));
+        finished.send(())?;
         peer.join().expect("test WebSocket peer panicked")
     }
 
@@ -1864,10 +3938,23 @@ mod cancellation_tests {
     #[cfg(unix)]
     #[test]
     fn process_inventory_requires_complete_unambiguous_liveness() {
-        assert!(inventory_contains_group(b"0 0 Ss\n2 -2 Ss\n123 501 S+\n", 123, 501).unwrap());
-        assert!(inventory_contains_group(b"0 0 Ss\n123 501 ?\n", 123, 501).unwrap());
-        assert!(!inventory_contains_group(b"0 0 Ss\n123 501 Z+\n987 501 R<\n", 123, 501).unwrap());
-        assert!(!inventory_contains_group(b"0 0 Ss\n-1 -2 ?\n987 - R>!\n", 123, 501).unwrap());
+        for (inventory, expected) in [
+            (
+                b"0 0 Ss\n2 -2 Ss\n123 501 S+\n123 501 Z\n".as_slice(),
+                GroupInventory::Live,
+            ),
+            (b"0 0 Ss\n123 501 ?\n", GroupInventory::Live),
+            (
+                b"0 0 Ss\n123 501 Z+\n987 501 R<\n",
+                GroupInventory::ZombiesOnly,
+            ),
+            (b"0 0 Ss\n-1 -2 ?\n987 - R>!\n", GroupInventory::Absent),
+        ] {
+            assert_eq!(
+                inventory_group_state(inventory, 123, 501).unwrap(),
+                expected
+            );
+        }
         for invalid in [
             b"".as_slice(),
             b"123 501\n",
@@ -1878,7 +3965,7 @@ mod cancellation_tests {
             b"123 uid S\n",
             b"123 501 \x01\n",
         ] {
-            assert!(inventory_contains_group(invalid, 123, 501).is_err());
+            assert!(inventory_group_state(invalid, 123, 501).is_err());
         }
     }
 
@@ -1896,16 +3983,16 @@ mod cancellation_tests {
             .spawn()?;
         let group = i32::try_from(child.id())?;
         let result = (|| {
-            assert!(process_group_in_inventory(
-                group,
-                Instant::now() + Duration::from_secs(2)
-            )?);
+            assert_eq!(
+                process_group_in_inventory(group, Instant::now() + Duration::from_secs(2))?,
+                GroupInventory::Live
+            );
             child.kill()?;
             child.wait()?;
-            assert!(!process_group_in_inventory(
-                group,
-                Instant::now() + Duration::from_secs(2)
-            )?);
+            assert_eq!(
+                process_group_in_inventory(group, Instant::now() + Duration::from_secs(2))?,
+                GroupInventory::Absent
+            );
             Ok(())
         })();
         if child.try_wait()?.is_none() {
@@ -1913,6 +4000,86 @@ mod cancellation_tests {
             let _ = child.wait();
         }
         result
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires permission to inspect native process inventory"]
+    fn cleanup_preserves_a_slow_same_group_member_until_its_natural_exit() -> BrowserResult<()> {
+        use std::os::unix::process::CommandExt;
+        let mut chrome = OwnedChrome {
+            child: None,
+            profile: unique_profile()?,
+        };
+        let mut leader = Command::new("/bin/sh")
+            .args(["-c", "(/bin/sleep 3 && printf exited) &"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut output = leader
+            .stdout
+            .take()
+            .ok_or_else(|| failure("slow group member output missing"))?;
+        let group = i32::try_from(leader.id())?;
+        chrome.child = Some(leader);
+        let leader = chrome.child.as_mut().unwrap();
+        assert!(wait_for_owned_child(leader, Duration::from_secs(1))?);
+        assert_eq!(
+            process_group_in_inventory(group, Instant::now() + Duration::from_secs(1))?,
+            GroupInventory::Live
+        );
+        chrome.finish()?;
+        let mut message = String::new();
+        output.read_to_string(&mut message)?;
+        assert_eq!(message, "exited");
+        assert!(!chrome.profile.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn termination_requires_the_owned_child_to_be_group_leader() -> BrowserResult<()> {
+        let mut child = Command::new("/bin/sleep")
+            .arg("20")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let result = terminate_owned_group(&mut child);
+        let stayed_live = child.try_wait()?.is_none();
+        if stayed_live {
+            child.kill()?;
+            child.wait()?;
+        }
+        assert!(matches!(
+            result,
+            Err(OwnedChromeCleanupError::GroupIdentityChanged)
+        ));
+        assert!(stayed_live);
+        Ok(())
+    }
+
+    #[test]
+    fn waiting_for_devtools_checks_cancellation_before_the_endpoint_exists() -> BrowserResult<()> {
+        let chrome = OwnedChrome {
+            child: None,
+            profile: unique_profile()?,
+        };
+        let polls = Cell::new(0);
+        let result =
+            chrome.debugging_endpoint_guarded(Instant::now() + Duration::from_secs(2), &|| {
+                polls.set(polls.get() + 1);
+                if polls.get() == 2 {
+                    Err(failure("cancelled"))
+                } else {
+                    Ok(())
+                }
+            });
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        assert_eq!(polls.get(), 2);
+        Ok(())
     }
 
     #[test]

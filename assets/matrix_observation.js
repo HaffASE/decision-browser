@@ -192,8 +192,11 @@
   };
   const targets = new Map();
   const descriptorByElement = new WeakMap();
+  const nativeFormOwner = element => element.matches('button,input,textarea,select')
+    && element.form instanceof HTMLFormElement ? element.form : null;
   const validTarget = descriptor => descriptor?.document === document
     && descriptor.element.isConnected && publicElement(descriptor.element)
+    && descriptor.formOwner === nativeFormOwner(descriptor.element)
     && sameLineage(descriptor.chain, lineage(descriptor.element));
   const target = id => {
     const descriptor = targets.get(id);
@@ -249,13 +252,31 @@
     return {x, y, label: label(element), value: editable(element) ? current(element) : element.value, current: current(element),
       tag: element.tagName, type: element.type || '', effect: effect(element), editable: editable(element), role: role(element)};
   };
+  const optionLabel = option => {
+    const label = option.getAttribute('label');
+    if (!label) return readableText(option, MAX_NAME + 1, false, false);
+    if (!publicElement(option)) return '';
+    if (label.length > MAX_NAME) {
+      if (snapshotActive) oversized = true;
+      return label.slice(0, MAX_NAME + 1);
+    }
+    return clean(label);
+  };
+  const selectOptions = element => element instanceof HTMLSelectElement && element.options.length <= 255
+    ? Array.from(element.options, option => ({value: option.value,
+      label: optionLabel(option), disabled: option.matches(':disabled')}))
+    : null;
   globalThis.__matrixControlGeometry = geometry;
+  globalThis.__matrixSelectOptions = selectOptions;
   globalThis.__matrixTarget = target;
   globalThis.__matrixHasFocus = hasFocus;
   delete globalThis.__matrixNodes;
   globalThis.__matrixIds ??= new WeakMap();
   globalThis.__matrixNextId ??= 0;
+  globalThis.__matrixFormIds ??= new WeakMap();
+  globalThis.__matrixNextFormId ??= 0;
   const choices = [];
+  const formOwners = new Map();
   let snapshotSize = 0;
   try {
     for (const element of descendants(document.documentElement)) {
@@ -270,7 +291,8 @@
       if (!id) { id = `e${++globalThis.__matrixNextId}`; globalThis.__matrixIds.set(element, id); }
       const chain = lineage(element);
       if (!chain) continue;
-      const descriptor = {element, document, chain};
+      const owner = nativeFormOwner(element);
+      const descriptor = {element, document, chain, formOwner: owner};
       targets.set(id, descriptor);
       descriptorByElement.set(element, descriptor);
       const nativeEditable = ((element.tagName === 'INPUT' && !['button', 'submit', 'checkbox', 'radio', 'range', 'file'].includes(element.type))
@@ -281,13 +303,28 @@
         aliases: Array.from(new Set([referencedName(element), element.getAttribute('aria-label'), associatedLabel(element),
           element.getAttribute('placeholder'), element.getAttribute('name'), element.id].map(clean).filter(value => value && value.length <= 128))),
         editable: isEditable, role: state.role};
+      if (owner) {
+        if (!formOwners.has(owner)) formOwners.set(owner, formOwners.size + 1);
+        choice.formOwner = formOwners.get(owner);
+        let formId = globalThis.__matrixFormIds.get(owner);
+        if (!formId) { formId = ++globalThis.__matrixNextFormId; globalThis.__matrixFormIds.set(owner, formId); }
+        choice.nativeFormId = formId;
+        if (operation === 'click' && ['BUTTON', 'INPUT'].includes(element.tagName)
+          && ['submit', 'image'].includes(element.type) && !owner.hasAttribute('novalidate')
+          && !element.formNoValidate) choice.validatingSubmit = true;
+        if ((operation === 'fill' || operation === 'select') && element.willValidate
+          && !element.validity.valid) choice.nativeInvalid = true;
+        if (operation === 'fill' && element.willValidate && element.validity.valueMissing)
+          choice.missingRequiredValue = true;
+      }
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) || isEditable) {
         choice.current = state.current;
         if (choice.current.length > MAX_NAME) { oversized = true; break; }
       }
       if (element.tagName === 'SELECT') {
         if (element.options.length > 255) { oversized = true; break; }
-        choice.options = Array.from(element.options, option => ({value: option.value, label: readableText(option, MAX_NAME + 1, false, false), disabled: option.disabled}));
+        if (element.multiple) choice.multiple = true;
+        choice.options = selectOptions(element);
       }
       if (element.tagName === 'A') choice.href = element.href;
       choice.effect = state.effect;
@@ -349,5 +386,5 @@
   snapshotActive = false;
   return {url: location.href, text: textParts.map(clean).filter(Boolean).join('\n').slice(0, MAX_TEXT),
     textTruncated, depthTruncated, choices, oversized,
-    scroll: {up: scrollY > 0, down: scrollY + innerHeight < document.documentElement.scrollHeight}};
+    scroll: {x: scrollX, y: scrollY, up: scrollY > 0, down: scrollY + innerHeight < document.documentElement.scrollHeight}};
 })()

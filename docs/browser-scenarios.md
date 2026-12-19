@@ -54,6 +54,12 @@ change, and each stays within the task deadline. When a window expires, the
 runner resumes ordinary observation and checks actionability again before
 another input.
 
+If Chrome delivers a paused network request or document response during a
+UI poll, the runner services that event under its three-second network
+budget, bounded by the task deadline and cancellation. A short UI timeout
+can therefore end the poll while the submitted form's response is still
+being handled. The runner sends the browser input only once.
+
 The explicit `wait` action retains its separate bounded 300 ms wait and
 cancellation and deadline checks. It does not use the 50 ms or 200 ms semantic
 window.
