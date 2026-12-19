@@ -481,18 +481,42 @@ mod tests {
 
     #[test]
     fn approval_expiry_settles_the_original_call_without_stdin_activity() {
+        struct Output {
+            bytes: Vec<u8>,
+            flushed: mpsc::Sender<()>,
+        }
+
+        impl Write for Output {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.bytes.write(buf)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushed.send(()).map_err(io::Error::other)
+            }
+        }
+
         let (sender, events) = mpsc::channel();
         let mut server = Server::new(Provider::Fixture, sender.clone());
         server.pending = Some(pending(2, Instant::now() + Duration::from_millis(10)));
+        let (flushed, response_ready) = mpsc::channel();
+        let mut output = Output {
+            bytes: Vec::new(),
+            flushed,
+        };
         let closer = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(80));
-            sender.send(Event::Closed).unwrap();
+            // Keep stdin idle until the reply is flushed. On timeout, close
+            // the channel to unblock serve and report the missing reply.
+            let result = response_ready.recv_timeout(Duration::from_secs(5));
+            let _ = sender.send(Event::Closed);
+            result
         });
-        let mut output = Vec::new();
         serve(server, events, &mut output).unwrap();
-        closer.join().unwrap();
-        let lines = String::from_utf8(output).unwrap();
-        let response: Value = serde_json::from_str(lines.trim()).unwrap();
+        closer
+            .join()
+            .unwrap()
+            .expect("approval should expire and flush a response without stdin activity");
+        let response: Value = serde_json::from_slice(&output.bytes).unwrap();
         assert_eq!(response["id"], 2);
         assert_eq!(response["result"]["structuredContent"]["status"], "blocked");
     }
