@@ -35,7 +35,7 @@ test.after(() => {
 // Every run below executes this independent process. It emits protocol records
 // and real process exit codes without executing the product or using a network.
 const MOCK = String.raw`#!/usr/bin/env node
-import { appendFileSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 const self = fileURLToPath(import.meta.url);
@@ -212,6 +212,27 @@ if(config.effectDuringRun&&route==='jev') {
   await new Promise(done=>setTimeout(done,20));
  }
  process.exit(3);
+}
+if(config.stopTransport&&route==='jev') {
+ const lifecycle=output+'.lifecycle.jsonl';
+ const event=name=>appendFileSync(lifecycle,JSON.stringify({event:name,pid:process.pid,time:Date.now()})+'\n');
+ process.on('SIGTERM',()=>{
+  event('terminated');
+  if(config.repeatSignal) process.kill(process.ppid,config.stopSignal);
+  process.exit(0);
+ });
+ process.on('exit',()=>event('exit'));
+ if(config.stopTransport==='missing_parent') {
+  const parent=process.env.DECISION_BROWSER_MATRIX_STOP_FILE.replace(/\/[^/]+$/, '');
+  renameSync(parent,parent+'.moved');
+ }
+ writeFileSync(output,lines.slice(0,2).join('\n')+'\n');
+ if(config.stopTransport==='existing') writeFileSync(process.env.DECISION_BROWSER_MATRIX_STOP_FILE,JSON.stringify({version:1,reason:'original_stop'}));
+ event('ready');
+ if(config.stopSignal) process.kill(process.ppid,config.stopSignal);
+ else appendFileSync(output,JSON.stringify({type:'safety_stop',reason:'owned_probe'})+'\n');
+ await new Promise(done=>setTimeout(done,2000));
+ event('deadline');process.exit(1);
 }
 if(config.mode==='secret'&&route==='jev') console.error(process.env.TYPESAFE_API_KEY);
 writeFileSync(output,lines.join('\n')+'\n');
@@ -686,5 +707,56 @@ test('native counter and route witnesses cannot conceal extra effects', async t 
     { case: 'article', observed: [], counter: 1 },
   ]) await t.test(JSON.stringify(observation), async t => {
     await checkObservation(t, observation, true);
+  });
+});
+
+
+test('stop transport failure keeps route supervision and partial first outcomes', async t => {
+  for (const variant of [
+    { stopTransport: 'missing_parent' },
+    { stopTransport: 'missing_parent', stopSignal: 'SIGTERM' },
+    { stopTransport: 'missing_parent', stopSignal: 'SIGINT' },
+    { stopTransport: 'missing_parent', stopSignal: 'SIGTERM', repeatSignal: true },
+    { stopTransport: 'writable' },
+    { stopTransport: 'existing' },
+  ]) await t.test(JSON.stringify(variant), async t => {
+    const data = await setup(t, variant);
+    const manifest = await data.makeManifest('linux');
+    const directory = join(data.temporary, 'linux');
+    const driver = join(data.temporary, 'driver.mjs');
+    await writeFile(driver, `import {runQualification} from ${JSON.stringify(WRAPPER)};\nawait runQualification(${JSON.stringify(manifest.path)},${JSON.stringify(directory)},{host:${JSON.stringify(HOSTS.linux)}});\n`);
+    const child = spawn(process.execPath, [driver], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.stdout.resume();
+    const exit = await new Promise((resolveExit, reject) => {
+      child.once('error', reject);
+      child.once('close', (code, signal) => resolveExit({ code, signal }));
+    });
+    // The finite runner exits on its own even if the old parent loses supervision.
+    if (exit.code !== 0) await new Promise(done => setTimeout(done, 2100));
+    assert.deepEqual(exit, { code: 0, signal: null }, stderr);
+    const receipt = await json(join(directory, 'receipt.json'));
+    const command = await json(join(directory, 't15-jev.command.json'));
+    assert.equal(receipt.completeness, 'INCOMPLETE');
+    assert.equal(receipt.qualification, 'INCOMPLETE');
+    assert.equal(receipt.stop_reason, variant.stopSignal ? 'qualification_cancelled' : 'matrix_safety_stop');
+    assert.equal(command.safety_stop, receipt.stop_reason);
+    assert.equal(command.stop_transport_error, variant.stopTransport === 'missing_parent' ? 'ENOENT' : null);
+    assert.deepEqual(receipt.attempted_routes, ['jev']);
+    assert.deepEqual(receipt.completed_routes, []);
+    assert.equal(receipt.outcomes.length, 1);
+    assert.equal(receipt.outcomes[0].key, 'linux/jev/click');
+    assert.equal(receipt.counters.missing_keys.length, 125);
+    assert.equal((await readFile(data.invocations, 'utf8')).trim(), 'linux/jev');
+    const events = (await readFile(join(directory, 't15-jev.jsonl.lifecycle.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.equal(events.at(-1).event, 'exit');
+    if (variant.stopTransport === 'existing') assert.equal((await json(join(directory, 'control/stop.json'))).reason, 'original_stop');
+    if (variant.stopTransport === 'missing_parent') {
+      assert.deepEqual(events.map(e => e.event), ['ready', 'terminated', 'exit']);
+      assert.ok(events.at(-1).time <= Date.parse(command.ended_at));
+      assert.throws(() => process.kill(events[0].pid, 0), { code: 'ESRCH' });
+    }
+    assert.doesNotMatch(stderr, /unhandled|UnhandledPromiseRejection|ENOENT/);
   });
 });

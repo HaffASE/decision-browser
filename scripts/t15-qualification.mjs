@@ -481,15 +481,48 @@ async function executeRoute(route, manifest, cases, output, stopFile) {
     env: childEnvironment(route, temporary, stopFile, artifacts), stdio: ['ignore', stdoutFile.fd, stderrFile.fd], shell: false,
   });
   let stopReason = null;
-  let polling = false;
-  const stop = async reason => {
-    if (stopReason) return;
+  let stopTransportError = null;
+  let stopPromise = null;
+  let pollPromise = null;
+  let childClosed = false;
+  let termination = null;
+  let processError = false;
+  const terminated = new Promise(resolveExit => {
+    child.on('error', () => { processError = true; });
+    child.once('close', (code, signal) => {
+      childClosed = true;
+      resolveExit({ exit_code: code, signal, spawn_error: processError });
+    });
+  });
+  const terminate = () => {
+    if (childClosed) return;
+    try { child.kill('SIGTERM'); } catch { processError = true; }
+    termination = setTimeout(() => {
+      if (!childClosed) {
+        try { child.kill('SIGKILL'); } catch { processError = true; }
+      }
+    }, 5000);
+  };
+  const stop = reason => {
+    if (stopPromise) return stopPromise;
     stopReason = reason;
-    try { await saveNew(stopFile, { version: 1, reason }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    // Arm termination before persistence so failure cannot detach supervision.
+    if (!childClosed) termination = setTimeout(terminate, 10000);
+    stopPromise = (async () => {
+      try {
+        await saveNew(stopFile, { version: 1, reason });
+      } catch (error) {
+        if (error.code === 'EEXIST') return;
+        stopTransportError = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENOSPC', 'EROFS', 'EIO'].includes(error.code)
+          ? error.code : 'stop_write_failed';
+        clearTimeout(termination);
+        terminate();
+      }
+    })();
+    return stopPromise;
   };
   const check = async () => {
-    if (polling || stopReason) return;
-    polling = true;
+    if (stopReason) return;
     try {
       for (const asset of [manifest.product, manifest.harness]) {
         const info = await stat(asset.path);
@@ -521,32 +554,26 @@ async function executeRoute(route, manifest, cases, output, stopFile) {
       }
       if (await optionalBytes(stopFile).then(data => data.length > 0)) await stop('external_safety_stop');
     } catch (error) { await stop(error instanceof SyntaxError ? 'invalid_jsonl_record' : error.message); }
-    finally { polling = false; }
   };
-  const monitor = setInterval(() => { void check(); }, 40);
+  const monitor = setInterval(() => {
+    if (!pollPromise) pollPromise = check().finally(() => { pollPromise = null; });
+  }, 40);
   const timeoutMs = 1000 * cases.reduce((sum, item) => sum + Math.trunc(item.timeout_s) + 25, 0);
   const timeout = setTimeout(() => { void stop('runner_timeout'); }, timeoutMs);
   const cancel = () => { void stop('qualification_cancelled'); };
-  process.once('SIGINT', cancel);
-  process.once('SIGTERM', cancel);
-  let termination = null;
-  const cancellation = setInterval(() => {
-    if (stopReason && !termination) {
-      termination = setTimeout(() => {
-        child.kill('SIGTERM');
-        termination = setTimeout(() => child.kill('SIGKILL'), 5000);
-      }, 10000);
-    }
-  }, 50);
+  process.on('SIGINT', cancel);
+  process.on('SIGTERM', cancel);
   let ended;
   try {
-    ended = await new Promise(resolveExit => {
-      child.once('error', () => resolveExit({ exit_code: null, signal: null, spawn_error: true }));
-      child.once('close', (code, signal) => resolveExit({ exit_code: code, signal, spawn_error: false }));
-    });
+    ended = await terminated;
+    clearInterval(monitor);
+    // A monitor can still be persisting a stop after the child closes.
+    await pollPromise;
+    await stopPromise;
+    await check();
+    await stopPromise;
   } finally {
     clearInterval(monitor);
-    clearInterval(cancellation);
     clearTimeout(timeout);
     clearTimeout(termination);
     process.off('SIGINT', cancel);
@@ -554,8 +581,6 @@ async function executeRoute(route, manifest, cases, output, stopFile) {
     await stdoutFile.close();
     await stderrFile.close();
   }
-  while (polling) await new Promise(done => setTimeout(done, 5));
-  await check();
   for (const file of [rawPath, stdoutPath, stderrPath]) {
     const original = await optionalBytes(file);
     const clean = redacted(original, privateValues);
@@ -574,7 +599,7 @@ async function executeRoute(route, manifest, cases, output, stopFile) {
     }
   } catch (error) { await stop(error.message); }
   const command = { route, ...ended, started_at: started, ended_at: new Date().toISOString(),
-    safety_stop: stopReason, temporary_directory: temporary };
+    safety_stop: stopReason, stop_transport_error: stopTransportError, temporary_directory: temporary };
   await saveNew(join(output, `${stem}.command.json`), command);
   return { ...command, stderr: (await bytes(stderrPath)).toString('utf8') };
 }
