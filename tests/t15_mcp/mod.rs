@@ -2388,3 +2388,79 @@ fn browser_run_scripted_action_handoff_resumes_the_same_run() {
         "browser_run replied twice"
     );
 }
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn confirmed_task_scope_reuses_one_scope_across_native_page_transitions() {
+    let pages = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&pages);
+    let fixture = Loopback::serve(move |path, _| {
+        let body = match path {
+            "/start" => "<a href='/middle'>Continue</a>",
+            "/middle" => "<a href='/finish'>Continue</a>",
+            "/finish" => "<p id='status'>Complete</p>",
+            _ => "",
+        };
+        if !body.is_empty() {
+            observed.lock().unwrap().push(path.to_owned());
+        }
+        ("text/html".into(), format!("<!doctype html>{body}"))
+    });
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.contains("Continue") && !label.starts_with("DONE"))
+            .unwrap_or_else(|| panic!("missing native link: {options:?}"))
+    });
+    let mut client = adapter.client();
+    let response = client.tool(
+        "start_task",
+        json!({"request":{
+            "goal":"Follow Continue twice until Complete appears",
+            "start_url":format!("{}/start", fixture.url),
+            "values":{}, "privacy":{}, "require_confirmation":true,
+            "limits":{"max_seconds":25,"max_steps":2,"max_provider_calls":2},
+            "checks":[{"kind":"text","target":"#status","expected":"Complete"}]
+        }}),
+    );
+    let mut snapshot = response["result"]["structuredContent"].clone();
+    let run_id = snapshot["result"]["run_id"].clone();
+    assert!(run_id.is_string(), "{response}");
+    let mut forms = 0;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert_eq!(snapshot["result"]["run_id"], run_id);
+        if snapshot["pending_proposal"].is_object() {
+            let scope = &snapshot["pending_proposal"];
+            forms += 1;
+            assert_eq!(forms, 1, "unexpected repeated scope: {scope}");
+            assert_eq!(scope["kind"], "alpha");
+            assert!(
+                pages.lock().unwrap().is_empty(),
+                "navigation before consent"
+            );
+            assert!(adapter.decisions.lock().unwrap().is_empty());
+            super::present(&mut client, scope);
+            let form = client.receive();
+            assert_eq!(form["method"], "elicitation/create");
+            client.send(json!({"jsonrpc":"2.0","id":form["id"],
+                "result":{"action":"accept","content":{"reviewed":true}}}));
+            assert_eq!(client.receive()["id"], 3);
+        } else if snapshot["result"]["timings"]["total"].is_number() {
+            assert_eq!(snapshot["result"]["terminal"], "verified", "{snapshot}");
+            assert_eq!(snapshot["result"]["usage"]["steps"], 2);
+            assert_eq!(
+                snapshot["result"]["verification"]["page_checks"],
+                "verified"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "{snapshot}");
+        thread::sleep(Duration::from_millis(10));
+        snapshot = client.tool("get_task", json!({"run_id":run_id}))["result"]["structuredContent"]
+            .clone();
+    }
+    assert_eq!(forms, 1);
+    assert_eq!(*pages.lock().unwrap(), ["/start", "/middle", "/finish"]);
+    assert_eq!(adapter.decisions.lock().unwrap().len(), 2);
+}

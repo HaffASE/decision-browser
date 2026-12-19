@@ -182,7 +182,7 @@ struct Run {
     result: Value,
     pending: Option<Pending>,
     simple_call: Option<(Value, Instant)>,
-    require_confirmation: bool,
+    initial_confirmation_pending: bool,
     gate: Arc<Gate>,
     worker: Option<JoinHandle<()>>,
     completed: Option<Instant>,
@@ -479,10 +479,10 @@ impl Server {
         if self.run.as_ref().is_some_and(|run| run.completed.is_none()) {
             return domain("busy");
         }
-        if request["require_confirmation"] == true && !self.form {
+        let initial_confirmation_pending = request["require_confirmation"] == true;
+        if initial_confirmation_pending && !self.form {
             return domain("no_supported_human_grant_channel");
         }
-        let require_confirmation = request["require_confirmation"] == true;
         let extraction = request.get("extract").is_some();
         let execution = match (extraction, self.provider) {
             (true, _) => TaskExecution::Extract,
@@ -572,7 +572,7 @@ impl Server {
             result,
             pending: None,
             simple_call: None,
-            require_confirmation,
+            initial_confirmation_pending,
             gate,
             worker: Some(worker),
             completed: None,
@@ -656,7 +656,7 @@ impl Server {
                 }
             }
             if proposal["classification"] != "unresolved"
-                && !(navigation && run.require_confirmation)
+                && !(navigation && run.initial_confirmation_pending)
             {
                 if run.result["admission_class"] != "ordinary_beta_admitted" {
                     run.result["admission_class"] = json!("ordinary_task_scoped");
@@ -757,9 +757,12 @@ impl Server {
         let description = if action_confirmation {
             "This confirmation allows one browser input operation on the displayed target. The page-defined handler can cause external effects whose outcome remains unknown until independently verified. The document and target are checked again before input."
         } else if pending.scope["kind"] == "alpha"
-            && (pending.scope["mode"] == "isolated" || self.mode == "task_scope")
+            && pending.scope["mode"] == "existing_chrome"
+            && self.mode == "task_scope"
         {
-            "This scope covers ordinary browser actions at this exact origin within the displayed limits. Page handlers may cause effects such as autosave. Actions with unresolved effects require separate review."
+            "This scope covers ordinary browser actions at this exact origin within the displayed limits using the existing Chrome profile and its account access. Actions with unresolved effects are blocked in this run."
+        } else if pending.scope["kind"] == "alpha" && pending.scope["mode"] == "isolated" {
+            "This scope covers ordinary browser actions at this exact origin within the displayed limits. Page handlers may cause effects such as autosave. Eligible actions with unresolved effects require a separate confirmation."
         } else {
             "Review the browser action scope below."
         };
@@ -802,6 +805,9 @@ impl Server {
             *run.gate.action_expires.lock().expect("action expiry mutex") = Some(pending.expires);
         }
         if accepted && pending.scope["kind"] == "alpha" {
+            if self.mode == "task_scope" {
+                run.initial_confirmation_pending = false;
+            }
             run.admitted_origin = None;
             run.admitted_operations.clear();
             if pending.scope["mode"] == "isolated" || self.mode == "task_scope" {
@@ -1154,7 +1160,7 @@ mod tests {
             result: json!({"run_id":"run-test","terminal":"queued","usage":{"stored_bytes":0},"admission_class":"unresolved"}),
             pending: None,
             simple_call: None,
-            require_confirmation: false,
+            initial_confirmation_pending: false,
             gate: Arc::new(Gate {
                 cancelled: AtomicBool::new(false),
                 answer: Mutex::new(None),
@@ -3029,7 +3035,7 @@ mod tests {
             server.form = true;
             retained(&mut server);
             let run = server.run.as_mut().unwrap();
-            run.require_confirmation = true;
+            run.initial_confirmation_pending = true;
             run.isolated = mode == "isolated";
             server.proposal(json!({"kind":"alpha","mode":mode,"origin":"https://example.org","operations":["click"]}));
             assert!(
@@ -3050,10 +3056,27 @@ mod tests {
                     .unwrap()
                     .contains("ordinary browser actions at this exact origin")
             );
+            let message = form["params"]["message"].as_str().unwrap();
+            if mode == "existing_chrome" {
+                assert!(
+                    message.contains("using the existing Chrome profile and its account access")
+                );
+                assert!(
+                    message.contains("Actions with unresolved effects are blocked in this run.")
+                );
+                assert!(!message.contains("separate confirmation"));
+                assert!(!message.contains("separate review"));
+            } else {
+                assert!(message.contains(
+                    "Eligible actions with unresolved effects require a separate confirmation."
+                ));
+                assert!(!message.contains("existing Chrome profile"));
+            }
             server.form_response(
                 &json!({"id":form["id"],"result":{"action":"accept","content":{"reviewed":true}}}),
             );
             let run = server.run.as_ref().unwrap();
+            assert!(!run.initial_confirmation_pending);
             assert_eq!(run.admitted_origin.as_deref(), Some("https://example.org"));
             assert_eq!(run.gate.answer.lock().unwrap().take(), Some(Ok(())));
             server.proposal(ordinary_action("click"));
@@ -3092,12 +3115,65 @@ mod tests {
     }
 
     #[test]
+    fn initial_confirmation_is_consumed_without_widening_navigation_policy() {
+        for admission in ["task_scope", "standard_form"] {
+            for browser_mode in ["isolated", "existing_chrome"] {
+                let mut server = server();
+                server.mode = admission.to_owned();
+                server.form = true;
+                retained(&mut server);
+                let run = server.run.as_mut().unwrap();
+                run.initial_confirmation_pending = true;
+                run.isolated = browser_mode == "isolated";
+                let scope = json!({"kind":"alpha","mode":browser_mode,"origin":"https://example.org","operations":["navigate","click"]});
+                server.proposal(scope.clone());
+                let form = pending_form(&mut server, 10);
+                if admission == "standard_form" && browser_mode == "existing_chrome" {
+                    let message = form["params"]["message"].as_str().unwrap();
+                    assert!(message.contains("Review the browser action scope below."));
+                    assert!(!message.contains("ordinary browser actions at this exact origin"));
+                }
+                server.form_response(&json!({"id":form["id"],"result":{"action":"accept","content":{"reviewed":true}}}));
+                let run = server.run.as_ref().unwrap();
+                assert_eq!(run.gate.answer.lock().unwrap().take(), Some(Ok(())));
+                for _ in 0..2 {
+                    server.proposal(scope.clone());
+                    if admission == "task_scope" {
+                        let run = server.run.as_ref().unwrap();
+                        assert!(!run.initial_confirmation_pending);
+                        assert!(run.pending.is_none());
+                        assert_eq!(run.gate.answer.lock().unwrap().take(), Some(Ok(())));
+                    } else {
+                        assert!(server.run.as_ref().unwrap().pending.is_some());
+                        let form = pending_form(&mut server, 11);
+                        server.form_response(&json!({"id":form["id"],"result":{"action":"accept","content":{"reviewed":true}}}));
+                        let run = server.run.as_ref().unwrap();
+                        assert_eq!(run.gate.answer.lock().unwrap().take(), Some(Ok(())));
+                    }
+                }
+                if admission == "task_scope" {
+                    let mut foreign = scope;
+                    foreign["origin"] = json!("https://other.example.org");
+                    server.proposal(foreign);
+                    let run = server.run.as_ref().unwrap();
+                    assert!(run.pending.is_none());
+                    assert_eq!(run.admitted_origin.as_deref(), Some("https://example.org"));
+                    assert_eq!(
+                        run.gate.answer.lock().unwrap().take(),
+                        Some(Err("task_scope_expansion_required"))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn declined_requested_confirmation_does_not_leak_into_the_next_task() {
         let mut server = server();
         server.mode = "task_scope".to_owned();
         server.form = true;
         retained(&mut server);
-        server.run.as_mut().unwrap().require_confirmation = true;
+        server.run.as_mut().unwrap().initial_confirmation_pending = true;
         server.proposal(
             json!({"kind":"alpha","mode":"existing_chrome","origin":"https://example.org"}),
         );
@@ -3119,7 +3195,7 @@ mod tests {
         );
         assert!(server.run.as_ref().unwrap().admitted_origin.is_none());
         start_task_scope(&mut server);
-        assert!(!server.run.as_ref().unwrap().require_confirmation);
+        assert!(!server.run.as_ref().unwrap().initial_confirmation_pending);
         assert!(server.run.as_ref().unwrap().pending.is_none());
     }
 }
@@ -3137,7 +3213,7 @@ mod admission_finalization_tests {
             result: json!({"usage":{"steps":0},"reason":"admission_declined"}),
             pending: None,
             simple_call: None,
-            require_confirmation: false,
+            initial_confirmation_pending: false,
             gate: Arc::new(Gate {
                 cancelled: AtomicBool::new(false),
                 answer: Mutex::new(None),

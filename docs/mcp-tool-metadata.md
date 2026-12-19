@@ -67,9 +67,10 @@ omit the field keep their configured behavior.
 
 Both paths use the same executor, page checks, budgets, retention and cleanup.
 `browser_run` follows `standard_form` if configured and can return an eligible
-single-action proposal under `task_scope`. No checks means completion remains
-unverified. `verification.page_checks` reports page evidence while
-`verification.external_effect` remains `unknown`.
+single-action proposal in isolated Chrome under `task_scope`. Unresolved actions
+in existing Chrome under that policy stop without individual review. No checks
+means completion remains unverified. `verification.page_checks` reports page
+evidence while `verification.external_effect` remains `unknown`.
 
 Check live discovery before use. Older servers can omit `workflows` and
 `browser_run`. Use their existing `start_task` and polling contract. To require

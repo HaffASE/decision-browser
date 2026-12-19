@@ -13,6 +13,10 @@ pub fn tools() -> Vec<Value> {
     definitions().to_vec()
 }
 
+fn tool_definition<'a>(definitions: &'a [Value], name: &str) -> Option<&'a Value> {
+    definitions.iter().find(|tool| tool["name"] == name)
+}
+
 fn browser_run_defaults() -> [(&'static str, Value); 4] {
     [
         ("values", json!({})),
@@ -27,7 +31,8 @@ fn definitions() -> &'static [Value] {
     DEFINITIONS_CACHE.get_or_init(|| {
         let mut definitions: Vec<Value> = serde_json::from_str(DEFINITIONS)
             .expect("checked-in MCP tool definitions must be valid JSON");
-        let task = &definitions[0];
+        let task = tool_definition(&definitions, "start_task")
+            .expect("checked-in MCP definitions must include start_task");
         let mut input = task["inputSchema"]["$defs"]["TaskRequest"].clone();
         input["properties"]
             .as_object_mut()
@@ -55,10 +60,7 @@ fn definitions() -> &'static [Value] {
 
 pub fn validate(name: &str, arguments: &Value) -> Result<(), &'static str> {
     let definitions = definitions();
-    let definition = definitions
-        .iter()
-        .find(|tool| tool["name"] == name)
-        .ok_or("unknown_tool")?;
+    let definition = tool_definition(definitions, name).ok_or("unknown_tool")?;
     // The original request model trims goal before applying its length bounds.
     let mut normalized = arguments.clone();
     let goal_path = if name == "browser_run" {
@@ -134,7 +136,8 @@ pub(crate) fn task_digest(request: &Value) -> String {
         }
     }
     let definitions = definitions();
-    let schema = &definitions[0]["inputSchema"];
+    let schema = &tool_definition(definitions, "start_task")
+        .expect("checked-in MCP definitions must include start_task")["inputSchema"];
     let mut request = request.clone();
     defaults(&mut request, &schema["$defs"]["TaskRequest"], schema);
     if let Some(goal) = request["goal"].as_str() {
@@ -496,14 +499,13 @@ mod tests {
         assert_eq!(expanded, request()["request"]);
         assert_eq!(validate("start_task", &json!({"request":expanded})), Ok(()));
         assert_eq!(task_digest(&expanded), task_digest(&request()["request"]));
-        let tools = tools();
-        let simple = tools
-            .iter()
-            .find(|tool| tool["name"] == "browser_run")
-            .unwrap();
-        assert_eq!(simple["outputSchema"], tools[0]["outputSchema"]);
-        assert_eq!(simple["annotations"], tools[0]["annotations"]);
-        for (field, schema) in tools[0]["inputSchema"]["$defs"]["TaskRequest"]["properties"]
+        let mut tools = tools();
+        tools.reverse();
+        let simple = tool_definition(&tools, "browser_run").unwrap();
+        let task = tool_definition(&tools, "start_task").unwrap();
+        assert_eq!(simple["outputSchema"], task["outputSchema"]);
+        assert_eq!(simple["annotations"], task["annotations"]);
+        for (field, schema) in task["inputSchema"]["$defs"]["TaskRequest"]["properties"]
             .as_object()
             .unwrap()
         {

@@ -42,8 +42,9 @@ The optional flag accepts only `true`. Omit it to use the configured policy.
 Both entry points follow the operator's admission policy. `browser_run` still
 requests the initial scope under `standard_form`. Under `task_scope`, ordinary
 actions run within the exact initial origin and limits. An eligible unresolved
-action in isolated Chrome can pause for its own confirmation. Explicit initial
-confirmation retains those rules. With `standard_form`, ordinary isolated
+action in isolated Chrome can pause for its own confirmation. Unresolved actions
+in existing Chrome under `task_scope` stop without individual review. Explicit
+initial confirmation retains those rules. With `standard_form`, ordinary isolated
 actions use the accepted scope, while unresolved actions and existing Chrome
 inputs receive individual review.
 

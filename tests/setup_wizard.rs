@@ -147,6 +147,8 @@ mod unix {
             loop {
                 self.read_ready(Duration::from_millis(50));
                 if let Some(status) = self.child.try_wait().unwrap() {
+                    // The child can write and exit after the preceding read timed out.
+                    self.read_ready(Duration::ZERO);
                     return status;
                 }
                 assert!(
@@ -282,9 +284,6 @@ mod unix {
                 assert_eq!(skill, include_str!("../skills/decision-browser/SKILL.md"));
                 assert_pending_proposal_instructions(&skill);
             }
-            assert_pending_proposal_instructions(include_str!(
-                "../skills/decision-browser/SKILL.md"
-            ));
 
             for change in ["entry_deleted", "replaced", "file_deleted"] {
                 if change == "file_deleted" {
@@ -359,6 +358,8 @@ mod unix {
     fn assert_pending_proposal_instructions(skill: &str) {
         let instructions = skill.split_whitespace().collect::<Vec<_>>().join(" ");
         for required in [
+            "`browser_run`",
+            "`request.require_confirmation: true`",
             "Both entry points follow the operator's admission policy.",
             "When an actual `pending_proposal` is present, call `present_admission`",
             "its exact run ID, proposal ID and digest",

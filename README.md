@@ -240,7 +240,8 @@ the displayed origin, operations and limits. Unresolved effects and existing
 Chrome actions receive individual review under that policy. Under `task_scope`,
 an explicit initial confirmation retains the ordinary same-origin action rules
 for both browser modes. Eligible unresolved isolated actions require their own
-confirmation. Read a terminal result's reason and recovery fields.
+confirmation. Unresolved actions in existing Chrome under `task_scope` stop
+without individual review. Read a terminal result's reason and recovery fields.
 An `outcome_unknown` result requires inspecting the outcome before deciding
 whether another run is safe.
 

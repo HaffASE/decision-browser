@@ -37,7 +37,8 @@ development build. Published 0.4.0 uses `start_task` and polling.
 Under `task_scope`, explicit confirmation adds an initial form for that run.
 Accepting it preserves the exact origin for isolated and existing Chrome tasks.
 Ordinary same-origin actions then use the task policy. Eligible unresolved
-actions still need their own confirmation, and other unsupported actions stop.
+actions in isolated Chrome still need their own confirmation. Unresolved actions
+in existing Chrome under `task_scope` stop without individual review.
 Under `standard_form`, the existing initial form satisfies the request, with
 individual action review in existing Chrome. Approval keeps the original task
 limits and deadline. Later tasks that omit the flag use the configured policy.
@@ -65,9 +66,10 @@ independently verified. The worker checks the original document and DOM target
 again after the response. A replaced document or element invalidates the step.
 The run keeps its original limits and deadline during the pause.
 
-Each later unresolved action needs its own confirmation. A client without a
-form channel stops with `no_supported_human_grant_channel`. Unresolved controls
-outside this bound isolated path stop with `task_scope_expansion_required`.
+Each later eligible unresolved isolated action needs its own confirmation.
+A client without a form channel stops with `no_supported_human_grant_channel`.
+Unresolved controls outside this bound isolated path stop with
+`task_scope_expansion_required`.
 `capabilities.action_confirmation` reports the supported scope and the current
 client's form capability.
 
