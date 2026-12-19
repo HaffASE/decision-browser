@@ -21,13 +21,15 @@ Read `capabilities` for the connected server's active policy. Use
    callers during recovery. If another caller started a task in between, an
    ID-less result may describe that task and cannot identify the original goal.
    A missing run does not establish what happened.
-2. Poll `get_task` with the run ID. Under `standard_form`, when it returns a
-   pending proposal, call `present_admission` with the exact run ID, proposal ID,
-   and digest. The host
-   asks the user to review the scope. In an isolated browser, that confirmation
-   covers ordinary actions within the accepted scope. Under `standard_form`,
-   unresolved effects and actions in existing Chrome receive individual review.
-   The agent must never submit the host's answer or synthesize its `reviewed` value.
+2. Poll `get_task` with the retained run ID. Under `task_scope` or `standard_form`,
+   when it returns an actual pending proposal, call `present_admission` with
+   that proposal's exact run ID, proposal ID and digest. The host asks the user
+   to review the proposed scope or specific action. Only the human may answer.
+   Never submit the host's answer or synthesize its `reviewed` value. Continue
+   polling the same run after the host resolves the proposal. Under `task_scope`,
+   a confirmation covers only the proposed action within the original limits.
+   In `standard_form`, scope approval covers ordinary actions in the isolated
+   browser. Unresolved actions and existing Chrome inputs need individual review.
 3. Read evidence by artifact ID using `read_artifact`. Report the functional
    result separately from any visual diagnostics. A result of `outcome_unknown`
    requires inspecting the browser before deciding whether another run is safe.

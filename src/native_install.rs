@@ -1393,7 +1393,11 @@ fn installed_version(
     let mut result = json!({
         "runtime_version": null,
         "version_status": "unavailable",
-        "executable_path": record["config"]["command"],
+        "executable_path": if registration_matches {
+            record["config"]["command"].clone()
+        } else {
+            Value::Null
+        },
     });
     let checked_version = (|| -> std::result::Result<&str, &'static str> {
         let binary = record["config"]["command"]
@@ -1483,9 +1487,11 @@ fn diagnostic_summary(report: &Value) -> String {
                 text(&record["runtime_version"]),
                 text(&record["version_status"])
             );
-            if let Some(path) = record["executable_path"].as_str() {
-                let _ = writeln!(summary, "  Executable      {path}");
-            }
+            let _ = writeln!(
+                summary,
+                "  Executable      {}",
+                text(&record["executable_path"])
+            );
             let _ = writeln!(
                 summary,
                 "  Registration    {}",
@@ -1663,9 +1669,11 @@ fn inspect_at(location: &Location) -> Result<Value> {
         } else {
             false
         };
-        let executable = record["config"]["command"]
-            .as_str()
-            .is_some_and(|p| Path::new(p).is_file());
+        let executable = registration.then(|| {
+            record["config"]["command"]
+                .as_str()
+                .is_some_and(|p| Path::new(p).is_file())
+        });
         clients[client] =
             json!({"registration_matches":registration,"executable_present":executable});
         clients[client].as_object_mut().unwrap().extend(
@@ -1836,10 +1844,10 @@ mod tests {
         let report = installed_version(&project.0, &record, true, None);
         assert_eq!(report["runtime_version"], "0.3.0");
         assert_eq!(report["version_status"], "verified");
-        assert_eq!(
-            installed_version(&project.0, &record, false, None)["version_status"],
-            "registration_mismatch"
-        );
+        let mismatched = installed_version(&project.0, &record, false, None);
+        assert_eq!(mismatched["version_status"], "registration_mismatch");
+        assert!(mismatched["runtime_version"].is_null());
+        assert!(mismatched["executable_path"].is_null());
         record.as_object_mut().unwrap().remove("runtime_version");
         record.as_object_mut().unwrap().remove("runtime_sha256");
         assert_eq!(
