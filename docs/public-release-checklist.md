@@ -6,7 +6,7 @@ publication. Keep evidence beside each completed item.
 - [ ] The tracked tree passes `scripts/check-python-free.sh`.
 - [ ] Cargo.toml, Cargo.lock, the executable version and dated changelog agree.
 - [ ] Rustfmt, Clippy and all native tests pass, including Chrome tests.
-- [ ] The native archive passes checksum, six-tool discovery, install, upgrade,
+- [ ] The native archive passes checksum, seven-tool discovery, install, upgrade,
   recovery preview/apply and uninstall acceptance.
 - [ ] Installation succeeds with Python, uv and Node.js unavailable.
 - [ ] Ordinary authorized sites and exact-origin policy have native coverage.

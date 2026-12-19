@@ -58,10 +58,10 @@ printf '%s\n' \
     DECISION_BROWSER_PROVIDER=local DECISION_BROWSER_CONFIG_FILE="$work/absent-profile.json" \
         PATH="$work/empty-path" "$binary" serve > "$work/discovery.jsonl"
 grep -Fq '"admission_mode":"task_scope"' "$work/discovery.jsonl"
-for name in capabilities start_task get_task cancel_task read_artifact present_admission; do
+for name in browser_run capabilities start_task get_task cancel_task read_artifact present_admission; do
     grep -q "\"name\":\"$name\"" "$work/discovery.jsonl"
 done
-printf '%s\n' 'Native archive installation, upgrade, recovery preview, uninstall and six-tool discovery passed with an empty executable search path.'
+printf '%s\n' 'Native archive installation, upgrade, recovery preview, uninstall and seven-tool discovery passed with an empty executable search path.'
 if [ -n "${DECISION_BROWSER_CHROME:-}" ]; then
     "$binary" probe-browser > "$work/probe.json"
     grep -q '"status":"verified"' "$work/probe.json"

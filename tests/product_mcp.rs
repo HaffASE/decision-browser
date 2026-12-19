@@ -88,7 +88,7 @@ impl Drop for Client {
     }
 }
 #[test]
-fn native_discovery_has_all_six_documented_tools() {
+fn native_discovery_has_both_workflows_and_all_seven_tools() {
     let mut client = Client::start();
     client.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
     let answer = client.receive();
@@ -101,6 +101,7 @@ fn native_discovery_has_all_six_documented_tools() {
     assert_eq!(
         names,
         [
+            "browser_run",
             "cancel_task",
             "capabilities",
             "get_task",
@@ -1241,4 +1242,197 @@ fn extraction_sequential_runs_keep_prior_artifacts_and_isolate_cancellation() {
         first_bytes
     );
     assert!(fixture.requests().iter().all(|(method, _)| method == "GET"));
+}
+
+#[test]
+fn browser_workflows_are_advertised_and_reject_invalid_starts() {
+    let mut client = extract_client("task_scope", None, None);
+    let capabilities = client.tool("capabilities", json!({}));
+    assert_eq!(
+        capabilities["result"]["structuredContent"]["workflows"],
+        json!({
+            "simple":{"tool":"browser_run","wait_seconds":60},
+            "confirmed":{"tool":"start_task","require_confirmation":true}
+        })
+    );
+    let unavailable = client.tool(
+        "browser_run",
+        json!({"goal":"Read heading","start_url":"https://example.org/"}),
+    );
+    assert_eq!(
+        unavailable["result"]["structuredContent"]["error"],
+        "provider_unavailable"
+    );
+    for invalid in [
+        json!({"goal":" ","start_url":"https://example.org/"}),
+        json!({"goal":"Read","start_url":"https://example.org/","require_confirmation":false}),
+        json!({"goal":"Read","start_url":"https://example.org/","checks":null}),
+        json!({"goal":"Read","start_url":"https://example.org/","values":{"x":1}}),
+        json!({"goal":"Read","start_url":"https://example.org/","limits":{"max_steps":0}}),
+    ] {
+        let rejected = client.tool("browser_run", invalid);
+        assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
+    }
+    assert_eq!(
+        client.tool("get_task", json!({}))["result"]["structuredContent"]["error"],
+        "unknown"
+    );
+}
+
+#[test]
+fn confirmed_workflow_requires_form_support_before_starting_a_run() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_decision-browser"));
+    command
+        .args(["serve", "--admission", "task_scope"])
+        .env_clear();
+    let mut client = Client::spawn(command, json!({}));
+    let mut request = extract_request("https://example.org/", "main");
+    request["require_confirmation"] = json!(true);
+    let response = client.tool("start_task", json!({"request":request}));
+    assert_eq!(
+        response["result"]["structuredContent"]["error"], "no_supported_human_grant_channel",
+        "{response}"
+    );
+    assert_eq!(
+        client.tool("get_task", json!({}))["result"]["structuredContent"]["error"],
+        "unknown"
+    );
+}
+
+#[test]
+fn browser_run_hands_back_standard_form_without_lowering_server_policy() {
+    let mut client = extract_client("standard_form", None, None);
+    let response = client.tool(
+        "browser_run",
+        json!({
+            "goal":"Read heading","start_url":"https://example.org/","extract":{"mode":"main"}
+        }),
+    );
+    let snapshot = &response["result"]["structuredContent"];
+    assert_eq!(
+        snapshot["result"]["terminal"], "awaiting_human_admission",
+        "{response}"
+    );
+    let scope = snapshot["pending_proposal"].clone();
+    assert_eq!(scope["kind"], "alpha");
+    let run = snapshot["result"]["run_id"].clone();
+    client
+        .send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}));
+    assert_eq!(
+        client.tool("get_task", json!({"run_id":run}))["result"]["structuredContent"]["pending_proposal"],
+        scope
+    );
+    present(&mut client, &scope);
+    let form = client.receive();
+    client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":"decline"}}));
+    assert_eq!(client.receive()["id"], 3);
+    stable_terminal(&mut client, "blocked", "admission_declined");
+    client.send(json!({"jsonrpc":"2.0","id":77,"method":"ping"}));
+    assert_eq!(client.receive()["id"], 77);
+    assert!(
+        client.messages.try_recv().is_err(),
+        "duplicate deferred response"
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn browser_run_returns_final_checked_unchecked_and_failed_page_evidence() {
+    let fixture = ExtractFixture::start(None);
+    let mut client = extract_client("task_scope", None, None);
+    for (checks, terminal, page_checks) in [
+        (json!([]), "completed_unverified", "not_established"),
+        (
+            json!([{"kind":"text","target":"title","expected":"Example Domain"}]),
+            "verified",
+            "verified",
+        ),
+        (
+            json!([{"kind":"text","target":"title","expected":"Wrong"}]),
+            "verification_failed",
+            "not_established",
+        ),
+    ] {
+        client.send(json!({"jsonrpc":"2.0","id":80,"method":"tools/call","params":{"name":"browser_run","arguments":{
+            "goal":"Read page heading","start_url":fixture.url("/example"),"checks":checks,"extract":{"mode":"main"},"limits":{"max_seconds":15}
+        }}}));
+        let response = client
+            .messages
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap();
+        assert_eq!(response["id"], 80);
+        let snapshot = &response["result"]["structuredContent"];
+        assert!(snapshot["pending_proposal"].is_null());
+        let result = &snapshot["result"];
+        assert_eq!(result["terminal"], terminal, "{response}");
+        assert_eq!(result["verification"]["page_checks"], page_checks);
+        assert_eq!(result["verification"]["external_effect"], "unknown");
+        let recovered = client.tool("get_task", json!({"run_id":result["run_id"]}));
+        assert_eq!(recovered["result"]["structuredContent"], *snapshot);
+        if terminal != "verification_failed" {
+            let bytes = artifact_bytes(&mut client, result, "structured", 128);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap()["title"],
+                "Example Domain"
+            );
+        }
+        client.send(json!({"jsonrpc":"2.0","id":81,"method":"ping"}));
+        assert_eq!(client.receive()["id"], 81);
+        assert!(client.messages.try_recv().is_err(), "duplicate completion");
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn confirmed_workflow_pauses_before_navigation_and_does_not_change_later_runs() {
+    let fixture = ExtractFixture::start(None);
+    let mut client = extract_client("task_scope", None, None);
+    for accept in [false, true] {
+        let before = fixture.requests().len();
+        let mut request = extract_request(&fixture.url("/example"), "main");
+        request["require_confirmation"] = json!(true);
+        let started = client.tool("start_task", json!({"request":request}));
+        let run = started["result"]["structuredContent"]["result"]["run_id"].clone();
+        let mut snapshot = started;
+        let until = Instant::now() + Duration::from_secs(3);
+        while snapshot["result"]["structuredContent"]["pending_proposal"].is_null() {
+            assert!(Instant::now() < until, "{snapshot}");
+            thread::sleep(Duration::from_millis(5));
+            snapshot = client.tool("get_task", json!({"run_id":run}));
+        }
+        let scope = snapshot["result"]["structuredContent"]["pending_proposal"].clone();
+        assert_eq!(scope["kind"], "alpha");
+        assert_eq!(
+            fixture.requests().len(),
+            before,
+            "navigation before confirmation"
+        );
+        present(&mut client, &scope);
+        let form = client.receive();
+        client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":if accept {
+            json!({"action":"accept","content":{"reviewed":true}})
+        } else {json!({"action":"decline"})}}));
+        let admitted = client.receive();
+        let result = wait_without_model_calls(&mut client, admitted);
+        assert_eq!(result["run_id"], run);
+        assert_eq!(
+            result["terminal"],
+            if accept {
+                "completed_unverified"
+            } else {
+                "blocked"
+            },
+            "{result}"
+        );
+        if !accept {
+            assert_eq!(result["reason"], "admission_declined");
+            assert_eq!(fixture.requests().len(), before);
+        }
+    }
+    let ordinary = start_extract(
+        &mut client,
+        extract_request(&fixture.url("/example"), "main"),
+    );
+    assert_eq!(ordinary["terminal"], "completed_unverified");
+    assert_eq!(ordinary["admission_class"], "ordinary_task_scoped");
 }

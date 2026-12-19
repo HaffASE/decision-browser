@@ -5,6 +5,15 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+- Run an ordinary goal with `browser_run`. It returns a task snapshot on
+  completion, a human handoff or 60 seconds of waiting. Continuing tasks keep
+  their original run ID and limits.
+- Require a scope confirmation for one task with
+  `start_task.request.require_confirmation: true`, including browser tests
+  with independent page checks. Retain the configured admission policy and
+  the existing action confirmation flow.
+- Advertise both workflows in `capabilities.workflows` and live tool discovery.
+
 - Start the next browser task as soon as the previous task finishes cleanup.
   Earlier results and artifacts remain available by run ID for 120 seconds.
 - Identify the responding build in `capabilities`. Show the selected

@@ -2214,3 +2214,253 @@ document.querySelector('#status').textContent='Complete';};
         );
     }
 }
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn browser_run_model_driven_native_action_has_independent_fixture_proof() {
+    let fixture = matrix_fixtures::start_product("click").unwrap();
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| {
+                label.contains("Activate")
+                    && (label.starts_with("Click ") || label.starts_with("Submit "))
+            })
+            .unwrap_or_else(|| panic!("activation choice missing: {options:?}"))
+    });
+    let mut client = adapter.client();
+    client.send(
+        json!({"jsonrpc":"2.0","id":80,"method":"tools/call","params":{
+            "name":"browser_run","arguments":request(&fixture)
+        }}),
+    );
+    let response = client
+        .messages
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(response["id"], 80);
+    let snapshot = &response["result"]["structuredContent"];
+    assert!(snapshot["pending_proposal"].is_null(), "{response}");
+    assert_eq!(snapshot["result"]["terminal"], "verified", "{response}");
+    assert_eq!(
+        snapshot["result"]["verification"]["page_checks"],
+        "verified"
+    );
+    assert_eq!(
+        snapshot["result"]["verification"]["external_effect"],
+        "unknown"
+    );
+    assert!(fixture.verify().unwrap(), "{}", fixture.oracle().unwrap());
+    assert_eq!(adapter.decisions.lock().unwrap().len(), 1);
+    assert_eq!(snapshot["result"]["usage"]["steps"], 1);
+    let read = client.tool("get_task", json!({"run_id":snapshot["result"]["run_id"]}));
+    assert_eq!(read["result"]["structuredContent"], *snapshot);
+    let bytes = super::artifact_bytes(&mut client, &snapshot["result"], "structured", 128);
+    assert!(!bytes.is_empty());
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn browser_run_processes_ping_busy_recovery_and_owning_request_cancellation() {
+    let fixture = matrix_fixtures::start_product("click").unwrap();
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let adapter = Adapter::new(move |options| {
+        entered.send(()).unwrap();
+        let _ = released.recv_timeout(Duration::from_secs(10));
+        options
+            .iter()
+            .position(|(_, label)| {
+                label.contains("Activate")
+                    && (label.starts_with("Click ") || label.starts_with("Submit "))
+            })
+            .unwrap_or_else(|| panic!("activation choice missing: {options:?}"))
+    });
+    let mut client = adapter.client();
+    client.send(
+        json!({"jsonrpc":"2.0","id":80,"method":"tools/call","params":{
+            "name":"browser_run","arguments":request(&fixture)
+        }}),
+    );
+    waiting.recv_timeout(Duration::from_secs(15)).unwrap();
+    client.send(json!({"jsonrpc":"2.0","id":81,"method":"ping"}));
+    assert_eq!(client.receive()["id"], 81);
+    let busy = client.tool("start_task", json!({"request":request(&fixture)}));
+    assert_eq!(busy["result"]["structuredContent"]["error"], "busy");
+    let recovered = client.tool("get_task", json!({}));
+    let run = recovered["result"]["structuredContent"]["result"]["run_id"].clone();
+    assert!(run.is_string());
+    client.send(
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":999}}),
+    );
+    let live = client.tool("get_task", json!({"run_id":run}));
+    assert_eq!(
+        live["result"]["structuredContent"]["result"]["terminal"],
+        "running"
+    );
+    client.send(
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":80}}),
+    );
+    client.send(json!({"jsonrpc":"2.0","id":82,"method":"ping"}));
+    assert_eq!(client.receive()["id"], 82);
+    release.send(()).unwrap();
+    let final_response = client
+        .messages
+        .recv_timeout(Duration::from_secs(8))
+        .unwrap();
+    assert_eq!(final_response["id"], 80);
+    let result = &final_response["result"]["structuredContent"]["result"];
+    assert_eq!(result["run_id"], run);
+    assert_eq!(result["terminal"], "cancelled", "{final_response}");
+    assert_eq!(result["usage"]["steps"], 0);
+    assert!(!fixture.verify().unwrap());
+    assert!(
+        client.messages.try_recv().is_err(),
+        "duplicate deferred response"
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn browser_run_scripted_action_handoff_resumes_the_same_run() {
+    let fixture = matrix_fixtures::start("hotel").unwrap();
+    let adapter = Adapter::priorities(vec![
+        "Click \"Find stays\"",
+        "Fill \"Destination\"",
+        "Select \"Design\"",
+        "Check \"Free cancellation\"",
+        "Click \"Casa Flora\"",
+    ]);
+    let mut client = adapter.client();
+    client.send(
+        json!({"jsonrpc":"2.0","id":80,"method":"tools/call","params":{
+            "name":"browser_run","arguments":request(&fixture)
+        }}),
+    );
+    let response = client
+        .messages
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(response["id"], 80);
+    let snapshot = &response["result"]["structuredContent"];
+    let scope = &snapshot["pending_proposal"];
+    assert_eq!(scope["kind"], "beta", "{response}");
+    assert_eq!(scope["classification"], "unresolved");
+    assert_eq!(scope["description"], "Click \"Find stays\"");
+    let run = snapshot["result"]["run_id"].clone();
+    assert_eq!(scope["run_id"], run);
+    assert!(
+        fixture.oracle().unwrap()["observed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|event| event["name"] != "search" && event["name"] != "property"),
+        "search dispatched before review"
+    );
+    super::present(&mut client, scope);
+    let form = client.receive();
+    assert_eq!(form["method"], "elicitation/create");
+    client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":"accept","content":{"reviewed":true}}}));
+    assert_eq!(client.receive()["id"], 3);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let state = client.tool("get_task", json!({"run_id":run}));
+        let state = &state["result"]["structuredContent"];
+        assert_eq!(state["result"]["run_id"], run);
+        assert!(state["pending_proposal"].is_null(), "{state}");
+        if !matches!(
+            state["result"]["terminal"].as_str(),
+            Some("queued" | "running")
+        ) {
+            assert_eq!(state["result"]["terminal"], "verified", "{state}");
+            assert_eq!(
+                state["result"]["verification"]["external_effect"],
+                "unknown"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(fixture.verify().unwrap(), "{}", fixture.oracle().unwrap());
+    assert!(
+        client.messages.try_recv().is_err(),
+        "browser_run replied twice"
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn confirmed_task_scope_reuses_one_scope_across_native_page_transitions() {
+    let pages = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&pages);
+    let fixture = Loopback::serve(move |path, _| {
+        let body = match path {
+            "/start" => "<a href='/middle'>Continue</a>",
+            "/middle" => "<a href='/finish'>Continue</a>",
+            "/finish" => "<p id='status'>Complete</p>",
+            _ => "",
+        };
+        if !body.is_empty() {
+            observed.lock().unwrap().push(path.to_owned());
+        }
+        ("text/html".into(), format!("<!doctype html>{body}"))
+    });
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.contains("Continue") && !label.starts_with("DONE"))
+            .unwrap_or_else(|| panic!("missing native link: {options:?}"))
+    });
+    let mut client = adapter.client();
+    let response = client.tool(
+        "start_task",
+        json!({"request":{
+            "goal":"Follow Continue twice until Complete appears",
+            "start_url":format!("{}/start", fixture.url),
+            "values":{}, "privacy":{}, "require_confirmation":true,
+            "limits":{"max_seconds":25,"max_steps":2,"max_provider_calls":2},
+            "checks":[{"kind":"text","target":"#status","expected":"Complete"}]
+        }}),
+    );
+    let mut snapshot = response["result"]["structuredContent"].clone();
+    let run_id = snapshot["result"]["run_id"].clone();
+    assert!(run_id.is_string(), "{response}");
+    let mut forms = 0;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert_eq!(snapshot["result"]["run_id"], run_id);
+        if snapshot["pending_proposal"].is_object() {
+            let scope = &snapshot["pending_proposal"];
+            forms += 1;
+            assert_eq!(forms, 1, "unexpected repeated scope: {scope}");
+            assert_eq!(scope["kind"], "alpha");
+            assert!(
+                pages.lock().unwrap().is_empty(),
+                "navigation before consent"
+            );
+            assert!(adapter.decisions.lock().unwrap().is_empty());
+            super::present(&mut client, scope);
+            let form = client.receive();
+            assert_eq!(form["method"], "elicitation/create");
+            client.send(json!({"jsonrpc":"2.0","id":form["id"],
+                "result":{"action":"accept","content":{"reviewed":true}}}));
+            assert_eq!(client.receive()["id"], 3);
+        } else if snapshot["result"]["timings"]["total"].is_number() {
+            assert_eq!(snapshot["result"]["terminal"], "verified", "{snapshot}");
+            assert_eq!(snapshot["result"]["usage"]["steps"], 2);
+            assert_eq!(
+                snapshot["result"]["verification"]["page_checks"],
+                "verified"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "{snapshot}");
+        thread::sleep(Duration::from_millis(10));
+        snapshot = client.tool("get_task", json!({"run_id":run_id}))["result"]["structuredContent"]
+            .clone();
+    }
+    assert_eq!(forms, 1);
+    assert_eq!(*pages.lock().unwrap(), ["/start", "/middle", "/finish"]);
+    assert_eq!(adapter.decisions.lock().unwrap().len(), 2);
+}

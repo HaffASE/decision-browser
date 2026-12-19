@@ -1,12 +1,16 @@
 # MCP compatibility
 
-The retention changes and the `server_version` and `published_form_evidence`
-fields below are in the development build. Published 0.4.0 retains one run
-and its artifacts until expiry.
+The workflow additions, retention changes and the `server_version` and
+`published_form_evidence` fields below are in the development build. Published
+0.4.0 retains one run and its artifacts until expiry.
 
 Decision Browser implements JSON-RPC stdio MCP in Rust. The server advertises
-protocol version `2025-11-25` and six tools. Its checked-in discovery schemas
-preserve the public input and output fields.
+protocol version `2025-11-25` and seven tools. The six existing tools preserve
+their public fields with an optional positive confirmation request on
+`start_task`. Discovery derives the added `browser_run` tool from that task
+contract. Read [the two workflows](mcp-tool-metadata.md#two-workflows) for the
+flat call, 60-second handback and per-task scope confirmation. Older servers
+may omit both `browser_run` and `capabilities.workflows`.
 
 `capabilities.server_version` identifies the responding process build and
 matches `initialize.serverInfo.version`. It can differ from the newly installed

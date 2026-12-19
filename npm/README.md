@@ -45,6 +45,13 @@ selected mode across later installations and upgrades. Version 0.3.0 defaulted
 to `standard_form`; older managed registrations with no recorded choice adopt
 `task_scope` on upgrade to 0.4.0.
 
+Development builds add `browser_run` for a goal call that returns on completion,
+human handoff or 60 seconds of waiting. They also accept
+`start_task.request.require_confirmation: true` to require a scope form for one
+task. Read live discovery and `capabilities.workflows` before using either.
+See [the workflow contract](https://github.com/HaffASE/decision-browser/blob/main/docs/mcp-tool-metadata.md#two-workflows)
+for arguments, checks and recovery.
+
 Use the same scope for `setup`, `install`, `upgrade`, `uninstall`, `doctor`,
 `install-status` and `recover-install`. Choose either `--global` for user-level
 MCP settings and personal skills or `--project PATH` for one project. See

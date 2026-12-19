@@ -2,26 +2,74 @@
 //!
 //! The discovery document was captured from the PR #10 stdio server. Runtime
 //! validation also applies model validators that JSON Schema cannot express.
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::sync::OnceLock;
 
 const DEFINITIONS: &str = include_str!("../contracts/generated-tools.json");
 pub(crate) const EXTRACT_DEFAULT_MAX_BYTES: u64 = 64_000;
 pub(crate) const EXTRACT_MAX_BYTES: u64 = 1_000_000;
 
 pub fn tools() -> Vec<Value> {
-    serde_json::from_str(DEFINITIONS).expect("checked-in MCP tool definitions must be valid JSON")
+    definitions().to_vec()
+}
+
+fn tool_definition<'a>(definitions: &'a [Value], name: &str) -> Option<&'a Value> {
+    definitions.iter().find(|tool| tool["name"] == name)
+}
+
+fn browser_run_defaults() -> [(&'static str, Value); 4] {
+    [
+        ("values", json!({})),
+        ("checks", json!([])),
+        ("limits", json!({})),
+        ("privacy", json!({})),
+    ]
+}
+
+fn definitions() -> &'static [Value] {
+    static DEFINITIONS_CACHE: OnceLock<Vec<Value>> = OnceLock::new();
+    DEFINITIONS_CACHE.get_or_init(|| {
+        let mut definitions: Vec<Value> = serde_json::from_str(DEFINITIONS)
+            .expect("checked-in MCP tool definitions must be valid JSON");
+        let task = tool_definition(&definitions, "start_task")
+            .expect("checked-in MCP definitions must include start_task");
+        let mut input = task["inputSchema"]["$defs"]["TaskRequest"].clone();
+        input["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("require_confirmation");
+        input["required"] = json!(["goal", "start_url"]);
+        input["title"] = json!("BrowserRunArguments");
+        input["$defs"] = task["inputSchema"]["$defs"].clone();
+        input["$defs"].as_object_mut().unwrap().remove("TaskRequest");
+        input["properties"]["limits"]["description"] = json!("Execution and byte budgets; omitted or empty uses bounded defaults.");
+        input["properties"]["privacy"]["description"] = json!("Local privacy controls; omitted or empty uses defaults with image sending disabled.");
+        for (name, default) in browser_run_defaults() {
+            input["properties"][name]["default"] = default;
+        }
+        definitions.push(json!({
+            "name":"browser_run",
+            "description":"Run one bounded browser goal with optional values, independent checks, limits and privacy controls. Returns the same task snapshot as start_task after cleanup, when human admission is needed, or after 60 seconds of waiting. A running snapshot keeps its original deadline and run_id; continue with get_task. A pending proposal uses present_admission and the same run. Server admission policy, origin restrictions and target revalidation apply. No checks means completed_unverified, never verified. If the response is lost, coordinate callers and recover with get_task without run_id. Never retry automatically, as another browser action may already have occurred. Use start_task with request.require_confirmation=true for an explicit scope form.",
+            "annotations":task["annotations"],
+            "inputSchema":input,
+            "outputSchema":task["outputSchema"]
+        }));
+        definitions
+    })
 }
 
 pub fn validate(name: &str, arguments: &Value) -> Result<(), &'static str> {
-    let definitions = tools();
-    let definition = definitions
-        .iter()
-        .find(|tool| tool["name"] == name)
-        .ok_or("unknown_tool")?;
+    let definitions = definitions();
+    let definition = tool_definition(definitions, name).ok_or("unknown_tool")?;
     // The original request model trims goal before applying its length bounds.
     let mut normalized = arguments.clone();
-    if name == "start_task"
-        && let Some(goal) = normalized.pointer_mut("/request/goal")
+    let goal_path = if name == "browser_run" {
+        "/goal"
+    } else {
+        "/request/goal"
+    };
+    if matches!(name, "start_task" | "browser_run")
+        && let Some(goal) = normalized.pointer_mut(goal_path)
         && let Some(text) = goal.as_str()
     {
         *goal = Value::String(text.trim().to_owned());
@@ -37,7 +85,25 @@ pub fn validate(name: &str, arguments: &Value) -> Result<(), &'static str> {
     {
         return Err("invalid_arguments");
     }
+    if name == "browser_run" && !valid_task(&browser_run_request(&normalized)) {
+        return Err("invalid_arguments");
+    }
     Ok(())
+}
+
+/// Expand optional convenience arguments only after their strict validation.
+pub(crate) fn browser_run_request(arguments: &Value) -> Value {
+    let mut request = arguments.clone();
+    let fields = request
+        .as_object_mut()
+        .expect("validated browser_run arguments");
+    for (name, default) in browser_run_defaults() {
+        fields.entry(name).or_insert(default);
+    }
+    if let Some(goal) = request["goal"].as_str() {
+        request["goal"] = json!(goal.trim());
+    }
+    request
 }
 
 pub(crate) fn task_digest(request: &Value) -> String {
@@ -69,8 +135,9 @@ pub(crate) fn task_digest(request: &Value) -> String {
             }
         }
     }
-    let definitions = tools();
-    let schema = &definitions[0]["inputSchema"];
+    let definitions = definitions();
+    let schema = &tool_definition(definitions, "start_task")
+        .expect("checked-in MCP definitions must include start_task")["inputSchema"];
     let mut request = request.clone();
     defaults(&mut request, &schema["$defs"]["TaskRequest"], schema);
     if let Some(goal) = request["goal"].as_str() {
@@ -381,9 +448,9 @@ mod tests {
     }
 
     #[test]
-    fn advertises_exactly_the_published_six_tools() {
+    fn advertises_the_legacy_tools_and_simple_browser_run() {
         let definitions = tools();
-        assert_eq!(definitions.len(), 6);
+        assert_eq!(definitions.len(), 7);
         for name in [
             "start_task",
             "get_task",
@@ -391,6 +458,7 @@ mod tests {
             "read_artifact",
             "capabilities",
             "present_admission",
+            "browser_run",
         ] {
             let tool = definitions
                 .iter()
@@ -421,6 +489,160 @@ mod tests {
         );
         assert_eq!(validate("capabilities", &json!({})), Ok(()));
         assert_eq!(validate("unsupported", &json!({})), Err("unknown_tool"));
+    }
+
+    #[test]
+    fn simple_arguments_expand_to_the_same_validated_task() {
+        let minimal = json!({"goal":"  Read the page  ","start_url":"https://example.test/"});
+        assert_eq!(validate("browser_run", &minimal), Ok(()));
+        let expanded = browser_run_request(&minimal);
+        assert_eq!(expanded, request()["request"]);
+        assert_eq!(validate("start_task", &json!({"request":expanded})), Ok(()));
+        assert_eq!(task_digest(&expanded), task_digest(&request()["request"]));
+        let mut tools = tools();
+        tools.reverse();
+        let simple = tool_definition(&tools, "browser_run").unwrap();
+        let task = tool_definition(&tools, "start_task").unwrap();
+        assert_eq!(simple["outputSchema"], task["outputSchema"]);
+        assert_eq!(simple["annotations"], task["annotations"]);
+        for (field, schema) in task["inputSchema"]["$defs"]["TaskRequest"]["properties"]
+            .as_object()
+            .unwrap()
+        {
+            if field == "require_confirmation" {
+                continue;
+            }
+            let mut actual = simple["inputSchema"]["properties"][field].clone();
+            if matches!(field.as_str(), "values" | "checks" | "limits" | "privacy") {
+                actual.as_object_mut().unwrap().remove("default");
+            }
+            let mut expected = schema.clone();
+            if matches!(field.as_str(), "limits" | "privacy") {
+                assert!(!actual["description"].as_str().unwrap().contains("Required"));
+                actual.as_object_mut().unwrap().remove("description");
+                expected.as_object_mut().unwrap().remove("description");
+            }
+            assert_eq!(actual, expected, "{field}");
+        }
+    }
+
+    #[test]
+    fn simple_and_nested_tasks_share_semantic_and_schema_rejections() {
+        let original = request()["request"].clone();
+        for (field, invalid) in [
+            ("goal", json!("   ")),
+            ("goal", json!("x".repeat(4001))),
+            ("start_url", json!("https://user:password@example.test/")),
+            ("start_url", json!("https://example.test/with space")),
+            ("values", json!({"key":1})),
+            ("values", json!({"x".repeat(129):"value"})),
+            ("values", json!({"key":"x".repeat(4001)})),
+            (
+                "checks",
+                json!([{"kind":"fixture_state","expected":"true"}]),
+            ),
+            (
+                "checks",
+                json!([{"kind":"visible","target":"#result","expected":"true"}]),
+            ),
+            (
+                "checks",
+                json!([{"kind":"text","target":"xpath=//h1","expected":"hello"}]),
+            ),
+            ("checks", json!([{"kind":"route","expected":false}])),
+            ("limits", json!({"max_seconds":601})),
+            ("limits", json!({"max_seconds":0})),
+            ("limits", json!({"max_steps":1.5})),
+            ("limits", json!({"max_provider_calls":1001})),
+            ("privacy", json!({"blocked_literals":[""]})),
+            ("mode", json!("unknown")),
+            ("visual", json!("true")),
+            ("extract", json!({"mode":"text","max_bytes":1})),
+        ] {
+            let mut invalid_task = original.clone();
+            invalid_task[field] = invalid;
+            assert_eq!(
+                validate("browser_run", &invalid_task),
+                Err("invalid_arguments"),
+                "{invalid_task}"
+            );
+            assert_eq!(
+                validate("start_task", &json!({"request":invalid_task})),
+                Err("invalid_arguments")
+            );
+        }
+        for field in ["values", "checks", "limits", "privacy"] {
+            let mut invalid = original.clone();
+            invalid[field] = Value::Null;
+            assert_eq!(validate("browser_run", &invalid), Err("invalid_arguments"));
+        }
+        for invalid in [
+            Value::Null,
+            json!([]),
+            json!("{}"),
+            json!({}),
+            json!({"goal":"Read"}),
+        ] {
+            assert_eq!(validate("browser_run", &invalid), Err("invalid_arguments"));
+        }
+        let mut valid = original.clone();
+        valid["limits"] = json!({"max_seconds":600});
+        assert_eq!(validate("browser_run", &valid), Ok(()));
+        valid["extract"] = json!({"mode":"text"});
+        assert_eq!(validate("browser_run", &valid), Ok(()));
+        valid["values"] = json!({"text":"value"});
+        assert_eq!(validate("browser_run", &valid), Err("invalid_arguments"));
+    }
+
+    #[test]
+    fn confirmation_is_a_positive_nested_request_and_changes_idempotency() {
+        let mut confirmed = request();
+        let original_digest = task_digest(&confirmed["request"]);
+        confirmed["request"]["require_confirmation"] = json!(true);
+        assert_eq!(validate("start_task", &confirmed), Ok(()));
+        assert_ne!(original_digest, task_digest(&confirmed["request"]));
+        for value in [json!(false), Value::Null, json!("true"), json!(1)] {
+            confirmed["request"]["require_confirmation"] = value;
+            assert_eq!(validate("start_task", &confirmed), Err("invalid_arguments"));
+        }
+        for field in [
+            "require_confirmation",
+            "idempotency_key",
+            "server_instance_id",
+            "grant",
+            "approval",
+            "reviewed",
+            "request",
+        ] {
+            let mut invalid = request()["request"].clone();
+            invalid[field] = json!(true);
+            assert_eq!(
+                validate("browser_run", &invalid),
+                Err("invalid_arguments"),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn workflows_capability_describes_only_supported_entry_points() {
+        let definitions = tools();
+        let root = &definitions
+            .iter()
+            .find(|tool| tool["name"] == "capabilities")
+            .unwrap()["outputSchema"];
+        let schema = &root["properties"]["workflows"];
+        let workflows = json!({"simple":{"tool":"browser_run","wait_seconds":60},"confirmed":{"tool":"start_task","require_confirmation":true}});
+        assert!(matches_schema(&workflows, schema, root));
+        for (path, value) in [
+            ("/simple/wait_seconds", json!(600)),
+            ("/confirmed/require_confirmation", json!(false)),
+            ("/simple/tool", json!("start_task")),
+        ] {
+            let mut invalid = workflows.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+            assert!(!matches_schema(&invalid, schema, root));
+        }
     }
 
     #[test]

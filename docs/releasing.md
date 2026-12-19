@@ -13,7 +13,7 @@ available and published releases retain their original artifacts.
 
 Run the complete [verification procedure](verification.md) on the exact reviewed
 commit. Require the tracked tree to pass the Python-free gate, the native
-installer lifecycle, all six MCP tools, the full browser suite and the authorized
+installer lifecycle, all seven MCP tools, the full browser suite and the authorized
 live provider runs. Retain failed attempts alongside reruns.
 
 ```sh

@@ -945,6 +945,7 @@ fn run_case(
         names.sort_unstable();
         if names
             != [
+                "browser_run",
                 "cancel_task",
                 "capabilities",
                 "get_task",
@@ -1453,7 +1454,7 @@ while IFS= read -r message; do
   id=${id%%,*}
   case "$message" in
     *'"method":"initialize"'*) result='{"serverInfo":{"name":"fault-server","version":"1"}}';;
-    *'"method":"tools/list"'*) result='{"tools":[{"name":"cancel_task"},{"name":"capabilities"},{"name":"get_task"},{"name":"present_admission"},{"name":"read_artifact"},{"name":"start_task"}]}';;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"browser_run"},{"name":"cancel_task"},{"name":"capabilities"},{"name":"get_task"},{"name":"present_admission"},{"name":"read_artifact"},{"name":"start_task"}]}';;
     *'"name":"capabilities"'*) result='{"isError":false,"structuredContent":{"provider":"wrong-provider","admission_mode":"task_scope","provider_ready":true}}';;
     *'"name":"start_task"'*) : > "${0%/*}/started"; exit 4;;
     *) exit 5;;
@@ -1569,7 +1570,7 @@ while IFS= read -r message; do
   id=${id%%,*}
   case "$message" in
     *'"method":"initialize"'*) result='{"serverInfo":{"name":"fault-server","version":"1"}}';;
-    *'"method":"tools/list"'*) result='{"tools":[{"name":"cancel_task"},{"name":"capabilities"},{"name":"get_task"},{"name":"present_admission"},{"name":"read_artifact"},{"name":"start_task"}]}';;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"browser_run"},{"name":"cancel_task"},{"name":"capabilities"},{"name":"get_task"},{"name":"present_admission"},{"name":"read_artifact"},{"name":"start_task"}]}';;
     *'"name":"capabilities"'*) result='{"isError":false,"structuredContent":{"provider":"typesafe","admission_mode":"task_scope","provider_ready":true}}';;
     *)
       case "$message" in
@@ -1880,7 +1881,7 @@ while IFS= read -r message; do
   id=${id%%,*}
   case "$message" in
     *'"method":"initialize"'*) result='{"serverInfo":{"name":"fault-server","version":"1"}}';;
-    *'"method":"tools/list"'*) result='{"tools":[{"name":"cancel_task"},{"name":"capabilities"},{"name":"get_task"},{"name":"present_admission"},{"name":"read_artifact"},{"name":"start_task"}]}';;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"browser_run"},{"name":"cancel_task"},{"name":"capabilities"},{"name":"get_task"},{"name":"present_admission"},{"name":"read_artifact"},{"name":"start_task"}]}';;
     *'"name":"capabilities"'*) result='{"isError":false,"structuredContent":{"provider":"typesafe","admission_mode":"task_scope","provider_ready":true}}';;
     *) result='{"isError":false,"structuredContent":{"pending_proposal":null,"result":{"run_id":"run-skipped-beta","terminal":"verified","functional":"verified","reason":null,"last_url":null,"artifact_ids":[],"timings":{"total":0.01},"usage":{"calls":1,"steps":1,"input_bytes":0,"output_bytes":0,"stored_bytes":0}}}}';;
   esac

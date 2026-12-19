@@ -13,8 +13,8 @@ The cold-start fix and its hosted verification are recorded in [PR #34](https://
 
 ## Client requirements
 
-Glama's public Inspector proxy can discover the six tools, but cannot relay the
-`elicitation/create` form used by `standard_form`. A browser task through that
+Glama's public Inspector proxy can discover the advertised tools, but cannot
+relay the `elicitation/create` form used by `standard_form`. A browser task through that
 proxy can therefore wait for admission and expire. A hosted connection needs
 form support in both the client and the transport back to the server.
 
@@ -43,7 +43,7 @@ start timings and must be checked on the deployed image.
 Run this in a fresh Glama instance with the reviewed image, before starting its
 normal MCP process. Use the full source commit used to build the image and a
 new absolute evidence directory. The command runs the same cold-start warm-up
-and native click probe as production, checks the six tool definitions and
+and native click probe as production, checks the seven tool definitions and
 `standard_form`, then extracts an owned HTTP fixture through a temporary
 `task_scope` process. The fixture is large enough to require multiple artifact
 chunks.

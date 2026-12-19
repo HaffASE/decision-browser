@@ -8,7 +8,9 @@ cargo build --locked --example codex_acceptance
 target/debug/examples/codex_acceptance target/release/decision-browser /tmp/native-counter-default luna --product-default
 ```
 
-Use an empty evidence directory for each invocation. The counter requires exactly three increments in its own local server. Use the six tools advertised by `capabilities` and discovery. An unknown action outcome requires checking the page before considering a repeat.
+Use an empty evidence directory for each invocation. The counter requires exactly three increments in its own local server. Use the tools advertised by live discovery and check `capabilities.workflows`
+for the simple and confirmed entry points. The existing host scenarios below
+exercise `start_task` with their selected server policy. An unknown action outcome requires checking the page before considering a repeat.
 
 The default scenario uses the fixture's `?control=native` HTML form and verifies its final counter through both the task check and fixture events. Its evidence includes `forms.json` containing an empty array and a summary with `forms: 0`. The provider named in the command may incur API charges.
 

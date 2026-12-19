@@ -1,4 +1,4 @@
-//! Retained six-tool MCP lifecycle with request-bound form admission.
+//! Retained MCP lifecycle with bounded goal calls and request-bound form admission.
 use crate::{
     browser::{ExistingTabPresentation, explicit_existing_chrome_available},
     provider::Provider,
@@ -15,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const SIMPLE_WAIT: Duration = Duration::from_secs(60);
 const FORM_TTL: Duration = Duration::from_secs(120);
 const RETENTION: Duration = Duration::from_secs(120);
 const MAX_RETAINED_RUNS: usize = 32;
@@ -180,6 +181,8 @@ struct Run {
     id: String,
     result: Value,
     pending: Option<Pending>,
+    simple_call: Option<(Value, Instant)>,
+    initial_confirmation_pending: bool,
     gate: Arc<Gate>,
     worker: Option<JoinHandle<()>>,
     completed: Option<Instant>,
@@ -280,6 +283,12 @@ impl Server {
                     .and_then(|run| run.pending.as_ref())
                     .and_then(|p| p.presentation.as_ref())
                     .is_some_and(|(call, _)| args.get("requestId") == Some(call));
+                let cancel = cancel
+                    || self.run.as_ref().is_some_and(|run| {
+                        run.simple_call
+                            .as_ref()
+                            .is_some_and(|(call, _)| args.get("requestId") == Some(call))
+                    });
                 if cancel {
                     self.cancel("cancelled");
                 }
@@ -331,6 +340,16 @@ impl Server {
         if name == "start_task" {
             return Some(reply(id, self.start(params)));
         }
+        if name == "browser_run" {
+            let request = tool_contracts::browser_run_request(params);
+            let started = self.start(&json!({"request":request}));
+            if started["isError"] == true {
+                return Some(reply(id, started));
+            }
+            self.run.as_mut().expect("started run").simple_call =
+                Some((id.clone(), Instant::now() + SIMPLE_WAIT));
+            return None;
+        }
         self.prune_completed();
         let Some(run) = self.requested_run(params) else {
             return Some(reply(id, domain("unknown")));
@@ -357,6 +376,10 @@ impl Server {
             &["isolated", "existing_chrome"][..]
         };
         let mut facts = json!({"modes":modes,"ops":["scroll","wait","navigate","click","fill","select","enter","submit"],"classes":["fixture_mapped","observe_driver","ordinary_admitted","ordinary_task_scoped","ordinary_beta_admitted","consequential","unresolved","owned_loopback_document"],"artifact_read":{"format":"decision-browser-artifact-range-v1","max_chunk_bytes":RANGE,"default_channel":"legacy","channels":["legacy","structured","resource"]},"deferred_consequences":true,"native_human":"NOT_RUN","live_ac10":"NOT_RUN","both_modes":"NOT_RUN","production_ready":false,"admission_mode":self.mode,"human_grant_channel":if self.mode=="standard_form"{json!("standard_mcp_form")}else{Value::Null},"form_candidate_unverified":self.mode=="standard_form"});
+        facts["workflows"] = json!({
+            "simple":{"tool":"browser_run","wait_seconds":SIMPLE_WAIT.as_secs()},
+            "confirmed":{"tool":"start_task","require_confirmation":true}
+        });
         facts["server_version"] = json!(env!("CARGO_PKG_VERSION"));
         facts["server_instance_id"] = json!(self.instance_id);
         facts["idempotency"] = json!({
@@ -456,6 +479,10 @@ impl Server {
         if self.run.as_ref().is_some_and(|run| run.completed.is_none()) {
             return domain("busy");
         }
+        let initial_confirmation_pending = request["require_confirmation"] == true;
+        if initial_confirmation_pending && !self.form {
+            return domain("no_supported_human_grant_channel");
+        }
         let extraction = request.get("extract").is_some();
         let execution = match (extraction, self.provider) {
             (true, _) => TaskExecution::Extract,
@@ -544,6 +571,8 @@ impl Server {
             id,
             result,
             pending: None,
+            simple_call: None,
+            initial_confirmation_pending,
             gate,
             worker: Some(worker),
             completed: None,
@@ -626,7 +655,9 @@ impl Server {
                     return;
                 }
             }
-            if proposal["classification"] != "unresolved" {
+            if proposal["classification"] != "unresolved"
+                && !(navigation && run.initial_confirmation_pending)
+            {
                 if run.result["admission_class"] != "ordinary_beta_admitted" {
                     run.result["admission_class"] = json!("ordinary_task_scoped");
                 }
@@ -725,8 +756,13 @@ impl Server {
         let action_confirmation = self.mode == "task_scope" && pending.scope["kind"] == "beta";
         let description = if action_confirmation {
             "This confirmation allows one browser input operation on the displayed target. The page-defined handler can cause external effects whose outcome remains unknown until independently verified. The document and target are checked again before input."
+        } else if pending.scope["kind"] == "alpha"
+            && pending.scope["mode"] == "existing_chrome"
+            && self.mode == "task_scope"
+        {
+            "This scope covers ordinary browser actions at this exact origin within the displayed limits using the existing Chrome profile and its account access. Actions with unresolved effects are blocked in this run."
         } else if pending.scope["kind"] == "alpha" && pending.scope["mode"] == "isolated" {
-            "This scope covers ordinary browser actions at this exact origin within the displayed limits. Page handlers may cause effects such as autosave. Actions with unresolved effects require separate review."
+            "This scope covers ordinary browser actions at this exact origin within the displayed limits. Page handlers may cause effects such as autosave. Eligible actions with unresolved effects require a separate confirmation."
         } else {
             "Review the browser action scope below."
         };
@@ -769,9 +805,12 @@ impl Server {
             *run.gate.action_expires.lock().expect("action expiry mutex") = Some(pending.expires);
         }
         if accepted && pending.scope["kind"] == "alpha" {
+            if self.mode == "task_scope" {
+                run.initial_confirmation_pending = false;
+            }
             run.admitted_origin = None;
             run.admitted_operations.clear();
-            if pending.scope["mode"] == "isolated" {
+            if pending.scope["mode"] == "isolated" || self.mode == "task_scope" {
                 run.admitted_origin = pending.scope["origin"].as_str().map(str::to_owned);
                 run.admitted_operations = pending.scope["operations"]
                     .as_array()
@@ -953,6 +992,15 @@ impl Server {
         };
         run.result["verification"] = json!({"page_checks":page_checks,"external_effect":"unknown"});
     }
+    fn simple_response(&mut self) -> Option<Value> {
+        let run = self.run.as_mut()?;
+        let (_, deadline) = run.simple_call.as_ref()?;
+        if run.completed.is_none() && run.pending.is_none() && Instant::now() < *deadline {
+            return None;
+        }
+        let (id, _) = run.simple_call.take().expect("outstanding goal call");
+        Some(reply(&id, run.snapshot()))
+    }
     fn expire(&mut self) -> Option<Value> {
         self.prune_completed();
         let run = self.run.as_mut()?;
@@ -1045,6 +1093,13 @@ pub fn serve(admission_mode: &str) -> io::Result<()> {
             connected = false;
             server.cancel("cancelled");
         }
+        if connected
+            && let Some(response) = server.simple_response()
+            && write(&mut output, &response).is_err()
+        {
+            connected = false;
+            server.cancel("cancelled");
+        }
         if !connected && server.run.as_ref().is_none_or(|run| run.worker.is_none()) {
             break;
         }
@@ -1104,6 +1159,8 @@ mod tests {
             id: "run-test".to_owned(),
             result: json!({"run_id":"run-test","terminal":"queued","usage":{"stored_bytes":0},"admission_class":"unresolved"}),
             pending: None,
+            simple_call: None,
+            initial_confirmation_pending: false,
             gate: Arc::new(Gate {
                 cancelled: AtomicBool::new(false),
                 answer: Mutex::new(None),
@@ -2808,6 +2865,339 @@ mod tests {
         );
         completed(&mut server, "blocked");
     }
+    #[test]
+    fn browser_run_defers_the_reply_and_keeps_the_transport_available() {
+        let (tx, rx) = mpsc::channel();
+        let mut server = Server::new("standard_form", tx);
+        server.initialized = true;
+        server.form = true;
+        let request = json!({"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"browser_run","arguments":{"goal":"Read this page","start_url":"https://example.test/","extract":{"mode":"main"}}}});
+        assert!(server.message(&request).is_none());
+        let run_id = server.run.as_ref().unwrap().id.clone();
+        let busy = server
+            .message(
+                &json!({"jsonrpc":"2.0","id":101,"method":"tools/call","params":request["params"]}),
+            )
+            .unwrap();
+        assert_eq!(busy["result"]["structuredContent"]["error"], "busy");
+        let event = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        match event {
+            Event::Proposal(scope) => server.proposal(scope),
+            _ => panic!("initial scope required before browser work"),
+        }
+        let handoff = server.simple_response().unwrap();
+        assert_eq!(handoff["id"], 100);
+        assert_eq!(
+            handoff["result"]["structuredContent"]["result"]["run_id"],
+            run_id
+        );
+        assert_eq!(
+            handoff["result"]["structuredContent"]["result"]["terminal"],
+            "awaiting_human_admission"
+        );
+        server.cancel("cancelled");
+        match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Event::Finished(outcome) => server.finished(*outcome),
+            _ => panic!("cancelled worker must finalize"),
+        }
+        assert!(server.simple_response().is_none());
+        assert!(server.run.as_ref().unwrap().completed.is_some());
+    }
+
+    #[test]
+    fn simple_wait_returns_once_without_shortening_or_cancelling_the_task() {
+        let mut server = server();
+        retained(&mut server);
+        let run = server.run.as_mut().unwrap();
+        Arc::get_mut(&mut run.gate).unwrap().deadline = Instant::now() + Duration::from_secs(600);
+        let deadline = run.gate.deadline;
+        run.simple_call = Some((json!(71), Instant::now() + SIMPLE_WAIT));
+        assert!(server.simple_response().is_none());
+        let ping = server
+            .message(&json!({"jsonrpc":"2.0","id":72,"method":"ping"}))
+            .unwrap();
+        assert_eq!(ping["id"], 72);
+        server.message(
+            &json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":72}}),
+        );
+        assert!(!server.run.as_ref().unwrap().gate.cancelled());
+        server.run.as_mut().unwrap().simple_call.as_mut().unwrap().1 = Instant::now();
+        let response = server.simple_response().unwrap();
+        assert_eq!(response["id"], 71);
+        assert_eq!(
+            response["result"]["structuredContent"]["result"]["run_id"],
+            "run-test"
+        );
+        assert!(server.simple_response().is_none());
+        server.message(
+            &json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":71}}),
+        );
+        let run = server.run.as_ref().unwrap();
+        assert!(!run.gate.cancelled());
+        assert_eq!(run.gate.deadline, deadline);
+        server.initialized = true;
+        server.message(&json!({"jsonrpc":"2.0","id":73,"method":"tools/call","params":{"name":"cancel_task","arguments":{"run_id":"run-test"}}}));
+        assert!(server.run.as_ref().unwrap().gate.cancelled());
+    }
+
+    #[test]
+    fn simple_call_cancellation_matches_only_the_outstanding_request() {
+        let mut server = server();
+        retained(&mut server);
+        server.run.as_mut().unwrap().simple_call =
+            Some((json!("goal-call"), Instant::now() + SIMPLE_WAIT));
+        for id in [json!("other"), json!(2), Value::Null] {
+            server.message(&json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}}));
+            assert!(!server.run.as_ref().unwrap().gate.cancelled());
+        }
+        server.message(&json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"goal-call"}}));
+        assert!(server.run.as_ref().unwrap().gate.cancelled());
+        completed(&mut server, "cancelled");
+        let answer = server.simple_response().unwrap();
+        assert_eq!(answer["id"], "goal-call");
+        assert_eq!(
+            answer["result"]["structuredContent"]["result"]["terminal"],
+            "cancelled"
+        );
+        assert!(server.simple_response().is_none());
+    }
+
+    #[test]
+    fn simple_handoff_uses_the_actual_proposal_then_keeps_the_same_run() {
+        let mut server = server();
+        retained(&mut server);
+        server.form = true;
+        server.run.as_mut().unwrap().simple_call = Some((json!(81), Instant::now() + SIMPLE_WAIT));
+        server.proposal(json!({"kind":"alpha","mode":"isolated","origin":"https://example.org","operations":["click"]}));
+        let response = server.simple_response().unwrap();
+        assert_eq!(response["id"], 81);
+        let scope = response["result"]["structuredContent"]["pending_proposal"].clone();
+        assert_eq!(scope["run_id"], "run-test");
+        assert!(scope["digest"].is_string());
+        assert_eq!(
+            response["result"]["structuredContent"]["result"]["terminal"],
+            "awaiting_human_admission"
+        );
+        let form = pending_form(&mut server, 82);
+        server.form_response(
+            &json!({"id":form["id"],"result":{"action":"accept","content":{"reviewed":true}}}),
+        );
+        assert!(server.simple_response().is_none());
+        assert_eq!(server.run.as_ref().unwrap().id, "run-test");
+        assert_eq!(
+            server
+                .run
+                .as_ref()
+                .unwrap()
+                .gate
+                .answer
+                .lock()
+                .unwrap()
+                .take(),
+            Some(Ok(()))
+        );
+    }
+
+    #[test]
+    fn simple_final_response_uses_published_verification() {
+        let mut server = server();
+        retained(&mut server);
+        server.run.as_mut().unwrap().simple_call = Some((json!(91), Instant::now() + SIMPLE_WAIT));
+        completed(&mut server, "completed_unverified");
+        let response = server.simple_response().unwrap();
+        let result = &response["result"]["structuredContent"]["result"];
+        assert_eq!(result["terminal"], "completed_unverified");
+        assert_eq!(result["functional"], "unverified");
+        assert_eq!(result["verification"]["page_checks"], "not_established");
+        assert_eq!(result["verification"]["external_effect"], "unknown");
+        assert!(server.simple_response().is_none());
+    }
+
+    #[test]
+    fn explicit_scope_confirmation_requires_a_form_before_worker_start() {
+        let mut server = server();
+        server.mode = "task_scope".to_owned();
+        let mut args = keyed_request(&server, "confirmed");
+        args["request"]["require_confirmation"] = json!(true);
+        assert_eq!(
+            server.start(&args)["structuredContent"]["error"],
+            "no_supported_human_grant_channel"
+        );
+        assert!(server.run.is_none());
+        assert!(server.idempotency.is_empty());
+    }
+
+    #[test]
+    fn task_scope_requested_confirmation_keeps_origin_and_action_policy() {
+        for mode in ["isolated", "existing_chrome"] {
+            let mut server = server();
+            server.mode = "task_scope".to_owned();
+            server.form = true;
+            retained(&mut server);
+            let run = server.run.as_mut().unwrap();
+            run.initial_confirmation_pending = true;
+            run.isolated = mode == "isolated";
+            server.proposal(json!({"kind":"alpha","mode":mode,"origin":"https://example.org","operations":["click"]}));
+            assert!(
+                server
+                    .run
+                    .as_ref()
+                    .unwrap()
+                    .gate
+                    .answer
+                    .lock()
+                    .unwrap()
+                    .is_none()
+            );
+            let form = pending_form(&mut server, 10);
+            assert!(
+                form["params"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("ordinary browser actions at this exact origin")
+            );
+            let message = form["params"]["message"].as_str().unwrap();
+            if mode == "existing_chrome" {
+                assert!(
+                    message.contains("using the existing Chrome profile and its account access")
+                );
+                assert!(
+                    message.contains("Actions with unresolved effects are blocked in this run.")
+                );
+                assert!(!message.contains("separate confirmation"));
+                assert!(!message.contains("separate review"));
+            } else {
+                assert!(message.contains(
+                    "Eligible actions with unresolved effects require a separate confirmation."
+                ));
+                assert!(!message.contains("existing Chrome profile"));
+            }
+            server.form_response(
+                &json!({"id":form["id"],"result":{"action":"accept","content":{"reviewed":true}}}),
+            );
+            let run = server.run.as_ref().unwrap();
+            assert!(!run.initial_confirmation_pending);
+            assert_eq!(run.admitted_origin.as_deref(), Some("https://example.org"));
+            assert_eq!(run.gate.answer.lock().unwrap().take(), Some(Ok(())));
+            server.proposal(ordinary_action("click"));
+            assert!(server.run.as_ref().unwrap().pending.is_none());
+            assert_eq!(
+                server
+                    .run
+                    .as_ref()
+                    .unwrap()
+                    .gate
+                    .answer
+                    .lock()
+                    .unwrap()
+                    .take(),
+                Some(Ok(()))
+            );
+            server.proposal(confirmable_action());
+            if mode == "isolated" {
+                assert!(server.run.as_ref().unwrap().pending.is_some());
+            } else {
+                assert!(server.run.as_ref().unwrap().pending.is_none());
+                assert_eq!(
+                    server
+                        .run
+                        .as_ref()
+                        .unwrap()
+                        .gate
+                        .answer
+                        .lock()
+                        .unwrap()
+                        .take(),
+                    Some(Err("task_scope_expansion_required"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn initial_confirmation_is_consumed_without_widening_navigation_policy() {
+        for admission in ["task_scope", "standard_form"] {
+            for browser_mode in ["isolated", "existing_chrome"] {
+                let mut server = server();
+                server.mode = admission.to_owned();
+                server.form = true;
+                retained(&mut server);
+                let run = server.run.as_mut().unwrap();
+                run.initial_confirmation_pending = true;
+                run.isolated = browser_mode == "isolated";
+                let scope = json!({"kind":"alpha","mode":browser_mode,"origin":"https://example.org","operations":["navigate","click"]});
+                server.proposal(scope.clone());
+                let form = pending_form(&mut server, 10);
+                if admission == "standard_form" && browser_mode == "existing_chrome" {
+                    let message = form["params"]["message"].as_str().unwrap();
+                    assert!(message.contains("Review the browser action scope below."));
+                    assert!(!message.contains("ordinary browser actions at this exact origin"));
+                }
+                server.form_response(&json!({"id":form["id"],"result":{"action":"accept","content":{"reviewed":true}}}));
+                let run = server.run.as_ref().unwrap();
+                assert_eq!(run.gate.answer.lock().unwrap().take(), Some(Ok(())));
+                for _ in 0..2 {
+                    server.proposal(scope.clone());
+                    if admission == "task_scope" {
+                        let run = server.run.as_ref().unwrap();
+                        assert!(!run.initial_confirmation_pending);
+                        assert!(run.pending.is_none());
+                        assert_eq!(run.gate.answer.lock().unwrap().take(), Some(Ok(())));
+                    } else {
+                        assert!(server.run.as_ref().unwrap().pending.is_some());
+                        let form = pending_form(&mut server, 11);
+                        server.form_response(&json!({"id":form["id"],"result":{"action":"accept","content":{"reviewed":true}}}));
+                        let run = server.run.as_ref().unwrap();
+                        assert_eq!(run.gate.answer.lock().unwrap().take(), Some(Ok(())));
+                    }
+                }
+                if admission == "task_scope" {
+                    let mut foreign = scope;
+                    foreign["origin"] = json!("https://other.example.org");
+                    server.proposal(foreign);
+                    let run = server.run.as_ref().unwrap();
+                    assert!(run.pending.is_none());
+                    assert_eq!(run.admitted_origin.as_deref(), Some("https://example.org"));
+                    assert_eq!(
+                        run.gate.answer.lock().unwrap().take(),
+                        Some(Err("task_scope_expansion_required"))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn declined_requested_confirmation_does_not_leak_into_the_next_task() {
+        let mut server = server();
+        server.mode = "task_scope".to_owned();
+        server.form = true;
+        retained(&mut server);
+        server.run.as_mut().unwrap().initial_confirmation_pending = true;
+        server.proposal(
+            json!({"kind":"alpha","mode":"existing_chrome","origin":"https://example.org"}),
+        );
+        let form = pending_form(&mut server, 10);
+        server.form_response(
+            &json!({"id":form["id"],"result":{"action":"accept","content":{"reviewed":false}}}),
+        );
+        assert_eq!(
+            server
+                .run
+                .as_ref()
+                .unwrap()
+                .gate
+                .answer
+                .lock()
+                .unwrap()
+                .take(),
+            Some(Err("admission_declined"))
+        );
+        assert!(server.run.as_ref().unwrap().admitted_origin.is_none());
+        start_task_scope(&mut server);
+        assert!(!server.run.as_ref().unwrap().initial_confirmation_pending);
+        assert!(server.run.as_ref().unwrap().pending.is_none());
+    }
 }
 
 #[cfg(test)]
@@ -2822,6 +3212,8 @@ mod admission_finalization_tests {
             id: "run-cleanup".to_owned(),
             result: json!({"usage":{"steps":0},"reason":"admission_declined"}),
             pending: None,
+            simple_call: None,
+            initial_confirmation_pending: false,
             gate: Arc::new(Gate {
                 cancelled: AtomicBool::new(false),
                 answer: Mutex::new(None),

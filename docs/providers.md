@@ -2,7 +2,7 @@
 
 Choose the route with `decision-browser configure PROVIDER`, or set its explicit
 environment configuration in the MCP registration. Provider settings are
-operator configuration. The six MCP tools accept browser task arguments.
+operator configuration. The MCP tools accept browser task arguments.
 
 | Provider | Preset endpoint | Preset model | Key variable |
 | --- | --- | --- | --- |
