@@ -1599,22 +1599,13 @@ mod tests {
     #[ignore = "requires an installed sandboxed Chrome"]
     fn accepted_action_expires_during_guarded_revalidation_without_fixture_events()
     -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        struct DelayedGrant {
+        struct ExpiringGrant {
             gate: Arc<Gate>,
             expires: Mutex<Option<Instant>>,
-            guards_after_approval: AtomicU64,
+            clock_reads: Mutex<Vec<(bool, Instant)>>,
         }
-        impl RunControl for DelayedGrant {
+        impl RunControl for ExpiringGrant {
             fn cancelled(&self) -> bool {
-                if self.guards_after_approval.load(Ordering::SeqCst) > 0
-                    && self.guards_after_approval.fetch_add(1, Ordering::SeqCst) == 2
-                    && let Some(expires) = *self.expires.lock().unwrap()
-                {
-                    thread::sleep(
-                        expires.saturating_duration_since(Instant::now())
-                            + Duration::from_millis(20),
-                    );
-                }
                 self.gate.cancelled()
             }
             fn approve(&self, proposal: Value) -> Result<(), &'static str> {
@@ -1623,10 +1614,22 @@ mod tests {
             fn approve_step(&self, proposal: Value) -> Result<Option<Instant>, &'static str> {
                 let expires = self.gate.approve_step(proposal)?;
                 *self.expires.lock().unwrap() = expires;
-                if expires.is_some() {
-                    self.guards_after_approval.store(1, Ordering::SeqCst);
-                }
                 Ok(expires)
+            }
+            fn action_permit_now(&self, revalidating: bool) -> Instant {
+                let Some(expires) = *self.expires.lock().unwrap() else {
+                    return Instant::now();
+                };
+                // Keep the exact form deadline. Advance to its inclusive expiry
+                // boundary only inside revalidation, regardless of guard count.
+                let mut reads = self.clock_reads.lock().unwrap();
+                let now = if revalidating || reads.iter().any(|(phase, _)| *phase) {
+                    expires
+                } else {
+                    expires - Duration::from_nanos(1)
+                };
+                reads.push((revalidating, now));
+                now
             }
         }
         let fixture = crate::matrix_fixtures::start("click")?;
@@ -1650,42 +1653,82 @@ mod tests {
             "limits":{"max_steps":2,"max_provider_calls":2,"max_seconds":20.0}
         });
         let worker = thread::spawn(move || {
-            let control = DelayedGrant {
+            let control = ExpiringGrant {
                 gate,
                 expires: Mutex::new(None),
-                guards_after_approval: AtomicU64::new(0),
+                clock_reads: Mutex::new(Vec::new()),
             };
             let result = task_runner::execute(&request, Provider::Fixture, &control);
-            assert!(control.guards_after_approval.load(Ordering::SeqCst) >= 3);
-            events.send(Event::Finished(Box::new(result))).unwrap();
+            // Deliver the outcome even when approval/revalidation failed earlier.
+            let _ = events.send(Event::Finished(Box::new(result)));
+            (
+                *control.expires.lock().unwrap(),
+                control.clock_reads.lock().unwrap().clone(),
+            )
         });
         let mut forms = 0;
-        loop {
-            match receiver.recv_timeout(Duration::from_secs(30))? {
-                Event::Proposal(proposal) => {
-                    server.proposal(proposal);
-                    if let Some(pending) = server.run.as_mut().unwrap().pending.as_mut() {
-                        pending.expires = Instant::now() + Duration::from_millis(160);
-                        let form = pending_form(&mut server, 10);
-                        thread::sleep(Duration::from_millis(100));
-                        server.form_response(&json!({"id":form["id"],"result":{"action":"accept","content":{"reviewed":true}}})).unwrap();
-                        forms += 1;
+        let mut form_expiry = None;
+        let received = (|| -> Result<TaskOutcome, String> {
+            loop {
+                match receiver
+                    .recv_timeout(Duration::from_secs(30))
+                    .map_err(|e| e.to_string())?
+                {
+                    Event::Proposal(proposal) => {
+                        server.proposal(proposal);
+                        if let Some(pending) = server.run.as_ref().unwrap().pending.as_ref() {
+                            form_expiry = Some(pending.expires);
+                            let form = pending_form(&mut server, 10);
+                            server.form_response(&json!({"id":form["id"],"result":{"action":"accept","content":{"reviewed":true}}}))
+                                .ok_or("form response was not matched")?;
+                            forms += 1;
+                        }
                     }
+                    Event::Finished(outcome) => return Ok(*outcome),
+                    _ => return Err("unexpected controlled admission event".to_owned()),
                 }
-                Event::Finished(outcome) => {
-                    assert_eq!(outcome.terminal, "blocked", "{:?}", outcome.reason);
-                    assert_eq!(outcome.reason.as_deref(), Some("admission_expired"));
-                    assert_eq!(outcome.usage["steps"], 0);
-                    assert!(outcome.artifacts.is_empty());
-                    server.finished(*outcome);
-                    break;
-                }
-                _ => panic!("unexpected controlled admission event"),
             }
+        })();
+        if received.is_err() {
+            server.run.as_ref().unwrap().gate.cancel();
         }
-        worker.join().unwrap();
+        let diagnostics = worker.join();
+        let oracle = fixture.oracle();
+        eprintln!(
+            "expiry revalidation: forms={forms} form_expiry={form_expiry:?} worker={diagnostics:?} oracle={oracle:?}"
+        );
+        match &received {
+            Ok(outcome) => eprintln!(
+                "expiry outcome: terminal={} reason={:?} usage={} artifacts={} evidence={:?}",
+                outcome.terminal,
+                outcome.reason,
+                outcome.usage,
+                outcome.artifacts.len(),
+                outcome.evidence
+            ),
+            Err(error) => eprintln!("expiry event failure: {error}"),
+        }
+        let outcome = received.map_err(io::Error::other)?;
+        let (accepted_expiry, clock_reads) = diagnostics.expect("expiry worker panicked");
         assert_eq!(forms, 1);
-        assert_eq!(fixture.oracle()?["observed"], json!([]));
+        assert!(form_expiry.is_some());
+        assert_eq!(accepted_expiry, form_expiry);
+        let expires = form_expiry.unwrap();
+        assert!(clock_reads.contains(&(false, expires - Duration::from_nanos(1))));
+        assert!(clock_reads.contains(&(true, expires)));
+        assert!(
+            outcome.evidence.iter().any(|entry| {
+                entry == "browser:stage=action_approval code=approval_target_changed"
+            }),
+            "{:?}",
+            outcome.evidence
+        );
+        assert_eq!(outcome.terminal, "blocked", "{:?}", outcome.reason);
+        assert_eq!(outcome.reason.as_deref(), Some("admission_expired"));
+        assert_eq!(outcome.usage["steps"], 0);
+        assert!(outcome.artifacts.is_empty());
+        assert_eq!(oracle?["observed"], json!([]));
+        server.finished(outcome);
         assert_eq!(
             server.run.as_ref().unwrap().result["reason"],
             "admission_expired"

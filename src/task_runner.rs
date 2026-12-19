@@ -24,6 +24,10 @@ pub trait RunControl {
     fn proposal_correlation(&self) -> Option<String> {
         None
     }
+    #[cfg(test)]
+    fn action_permit_now(&self, _revalidating: bool) -> Instant {
+        Instant::now()
+    }
 }
 
 #[derive(Clone)]
@@ -1456,10 +1460,10 @@ pub(crate) fn execute_with_existing_tab(
         } else {
             Some(provider.session()?)
         };
-        let can_verify_large_destination = !requested.is_empty()
-            && requested.iter().all(|check| check["kind"] == "route")
-            && request["visual"] != true
-            && blocked.is_empty();
+        let route_only =
+            !requested.is_empty() && requested.iter().all(|check| check["kind"] == "route");
+        let can_verify_large_destination =
+            route_only && request["visual"] != true && blocked.is_empty();
         alive(budget.deadline)?;
         let deadline = budget.deadline;
         let run = {
@@ -1476,6 +1480,7 @@ pub(crate) fn execute_with_existing_tab(
                 let mut ordered_unable_pending = None;
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
+                let mut awaiting_route = false;
                 let mut control_offset = 0usize;
                 let mut control_state = String::new();
                 let mut reobserve_available = true;
@@ -1485,7 +1490,10 @@ pub(crate) fn execute_with_existing_tab(
                 let mut preparation = preparation::Preparation::new(goal, values);
                 loop {
                     alive(budget.deadline)?;
-                    let snapshot = page.snapshot()?;
+                    if awaiting_route {
+                        page.wait_for_route_change(&|| alive(budget.deadline))?;
+                    }
+                    let mut snapshot = page.snapshot()?;
                     snapshot_sequence += 1;
                     let oversized = snapshot["oversized"] == true;
                     if oversized && !(can_verify_large_destination && unobserved_input) {
@@ -1547,6 +1555,12 @@ pub(crate) fn execute_with_existing_tab(
                     if oversized && !verified {
                         outcome.note_browser_diagnostic("action_observation", "observation_limit");
                         return reject("observation_limit");
+                    }
+                    // The destination may have changed again since the frame probe.
+                    // Never offer a second click on an unconfirmed exact route.
+                    if awaiting_route && !verified {
+                        outcome.note_browser_diagnostic("action_observation", "route_unconfirmed");
+                        return reject("action_outcome_unknown");
                     }
                     unobserved_input = false;
                     progress.observe(&snapshot, page.observation_context())?;
@@ -1763,13 +1777,31 @@ pub(crate) fn execute_with_existing_tab(
                     if selected.operation == "done"
                         && session.is_some()
                         && !requested.is_empty()
-                        && let Some(completion) =
-                            preparation.continue_after_done(&snapshot, &offered)
+                        && preparation.can_continue_after_done(&snapshot, &offered)
                     {
-                        outcome
-                            .evidence
-                            .push("model:done_with_ready_requested_form".to_owned());
-                        selected = completion;
+                        // The provider may have responded after completion or after
+                        // the bound form changed. Reobserve before consuming the
+                        // single submission opportunity.
+                        let fresh = page.snapshot()?;
+                        snapshot_sequence += 1;
+                        private_text(&fresh, &blocked)?;
+                        let verified = checks(page, requested)?;
+                        alive(budget.deadline)?;
+                        if verified {
+                            // Verify once through the normal URL/check path. A
+                            // transient positive result cannot trigger another call.
+                            done_recovery = DoneRecovery::VerifyFinal;
+                            continue;
+                        }
+                        preparation.observe(&fresh, page.observation_context());
+                        if let Some(completion) = preparation.continue_after_done(&fresh, &offered)
+                        {
+                            outcome
+                                .evidence
+                                .push("model:done_with_ready_requested_form".to_owned());
+                            snapshot = fresh;
+                            selected = completion;
+                        }
                     }
                     if selected.operation == "more_controls" {
                         control_offset += offered
@@ -1890,9 +1922,17 @@ pub(crate) fn execute_with_existing_tab(
                     let mut scope = proposal(&snapshot, &selected)?;
                     scope["action_ordinal"] = json!(action_ordinal);
                     private_text(&scope, &blocked)?;
+                    #[cfg(test)]
+                    let revalidating = Cell::new(false);
                     let check_action_permit = |expires: Option<Instant>| -> BrowserResult<()> {
                         alive(budget.deadline)?;
-                        if expires.is_some_and(|expires| Instant::now() >= expires) {
+                        if expires.is_some_and(|expires| {
+                            #[cfg(test)]
+                            let now = control.action_permit_now(revalidating.get());
+                            #[cfg(not(test))]
+                            let now = Instant::now();
+                            now >= expires
+                        }) {
                             return reject("admission_expired");
                         }
                         Ok(())
@@ -1937,7 +1977,11 @@ pub(crate) fn execute_with_existing_tab(
                             if let Some(trace) = &action_trace {
                                 trace.record(&mut outcome.evidence, "revalidation", "started");
                             }
+                            #[cfg(test)]
+                            revalidating.set(true);
                             let revalidated = page.revalidate_action_approval(approval, &guard);
+                            #[cfg(test)]
+                            revalidating.set(false);
                             if let Some(trace) = &action_trace {
                                 trace.record(
                                     &mut outcome.evidence,
@@ -1998,6 +2042,7 @@ pub(crate) fn execute_with_existing_tab(
                     let action_guard = || check_action_permit(action_expires);
                     action_guard()?;
                     let mut settlement_route = None;
+                    let mut exact_route_click = false;
                     if !matches!(selected.operation.as_str(), "wait" | "scroll") {
                         let choice = snapshot["choices"]
                             .as_array()
@@ -2018,8 +2063,7 @@ pub(crate) fn execute_with_existing_tab(
                             query_allowed,
                         );
                         let destination = approved_destination.0.as_str();
-                        if mode == "isolated"
-                            && can_verify_large_destination
+                        exact_route_click = route_only
                             && selected.operation == "click"
                             && scope["classification"] == "ordinary"
                             && approved_destination.0 != previous_url
@@ -2028,8 +2072,8 @@ pub(crate) fn execute_with_existing_tab(
                             })
                             && requested
                                 .iter()
-                                .all(|check| check["expected"] == destination)
-                        {
+                                .all(|check| check["expected"] == destination);
+                        if mode == "isolated" && can_verify_large_destination && exact_route_click {
                             settlement_route = Some(destination);
                         }
                     }
@@ -2155,6 +2199,7 @@ pub(crate) fn execute_with_existing_tab(
                                         .evidence
                                         .push("recovery:confirmed_exact_route".to_owned());
                                     history.push(selected.description.clone());
+                                    awaiting_route = true;
                                     continue;
                                 }
                                 Ok(RouteReconciliation::Unconfirmed(prerequisite)) => {
@@ -2168,6 +2213,7 @@ pub(crate) fn execute_with_existing_tab(
                         return reject("action_outcome_unknown");
                     }
                     last_dispatch.set(RecoveryDispatch::Completed);
+                    awaiting_route = exact_route_click;
                     proof.driver = page.recovery_evidence();
                     active_recovery_proof.set(Some(proof));
                     if let Some(trace) = action_trace {
@@ -4127,24 +4173,21 @@ mod tests {
         let activations = Arc::clone(&spa_activations);
         let server = thread::spawn(move || {
             let page = format!("<p id=status>Opened</p>{}", "<p></p>".repeat(10_001));
-            while matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
-                let mut stream = match listener.accept() {
-                    Ok((stream, _)) => stream,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-                    Err(error) => panic!("test HTTP accept failed: {error}"),
-                };
+            let serve = |mut stream: std::net::TcpStream| {
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
-                let mut request_line = String::new();
-                if BufReader::new(&stream)
-                    .read_line(&mut request_line)
-                    .is_err()
+                let mut lines = BufReader::new(&stream).lines();
+                let Some(Ok(request_line)) = lines.next() else {
+                    return;
+                };
+                if !lines
+                    .map_while(Result::ok)
+                    .take(128)
+                    .any(|line| line.is_empty())
                 {
-                    continue;
+                    return;
                 }
                 let (status, headers, body) = match request_line.split_whitespace().nth(1) {
                     Some("/") => ("200 OK", "", "<a href=/products/>Products</a>"),
@@ -4157,6 +4200,16 @@ mod tests {
                         "200 OK",
                         "",
                         r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'}).then(response => {if (response.ok) history.pushState({},'','/products/');})">Products</a>"#,
+                    ),
+                    Some("/spa-delayed") => (
+                        "200 OK",
+                        "",
+                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'}).then(response => {if (response.ok) setTimeout(() => history.pushState({},'','/products/'),1000);})">Products</a>"#,
+                    ),
+                    Some("/spa-unchanged") => (
+                        "200 OK",
+                        "",
+                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'})">Products</a>"#,
                     ),
                     Some("/spa-other") => (
                         "200 OK",
@@ -4190,7 +4243,22 @@ mod tests {
                     "HTTP/1.1 {status}\r\n{headers}Content-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-            }
+            };
+            // An idle speculative connection must not stall the POST or a new
+            // browser's initial navigation. Join every handler on shutdown.
+            thread::scope(|scope| {
+                while matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            scope.spawn(move || serve(stream));
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("test HTTP accept failed: {error}"),
+                    }
+                }
+            });
         });
 
         let destination = format!("{origin}/products/");
@@ -4201,6 +4269,13 @@ mod tests {
         for (start_path, checks, privacy, expected) in [
             ("/", json!([exact_route]), json!({}), "verified"),
             ("/spa-exact", json!([exact_route]), json!({}), "verified"),
+            ("/spa-delayed", json!([exact_route]), json!({}), "verified"),
+            (
+                "/spa-unchanged",
+                json!([exact_route]),
+                json!({}),
+                "outcome_unknown",
+            ),
             (
                 "/spa-other",
                 json!([exact_route]),
@@ -4265,14 +4340,16 @@ mod tests {
             );
             let observed_requests = destination_requests.load(Ordering::SeqCst);
             let observed_redirects = redirect_requests.load(Ordering::SeqCst);
+            let proposals = control.proposals.load(Ordering::SeqCst);
+            let activations = spa_activations.load(Ordering::SeqCst) - activations_before;
             let diagnostic = format!(
-                "start_path={start_path} checks={checks} reason={:?} evidence={:?}",
-                result.reason, result.evidence
+                "start_path={start_path} checks={checks} steps={} proposals={proposals} spa_activations={activations} reason={:?} evidence={:?}",
+                result.usage["steps"], result.reason, result.evidence
             );
             assert_eq!(result.terminal, expected, "{diagnostic}");
             assert_eq!(result.usage["steps"], 1, "{diagnostic}");
-            assert_eq!(control.proposals.load(Ordering::SeqCst), 2, "{diagnostic}");
-            let spa = matches!(start_path, "/spa-exact" | "/spa-other");
+            assert_eq!(proposals, 2, "{diagnostic}");
+            let spa = start_path.starts_with("/spa-");
             assert_eq!(
                 observed_redirects,
                 redirects_before + usize::from(start_path == "/redirect"),
@@ -4288,11 +4365,13 @@ mod tests {
                     "{diagnostic}"
                 );
             }
-            assert_eq!(
-                spa_activations.load(Ordering::SeqCst),
-                activations_before + usize::from(spa),
-                "{diagnostic}"
-            );
+            assert_eq!(activations, usize::from(spa), "{diagnostic}");
+            if start_path == "/spa-unchanged" {
+                assert_eq!(result.reason.as_deref(), Some("action_outcome_unknown"));
+                let recovery = result.recovery.as_ref().expect("pending route proof");
+                assert_eq!(recovery.dispatch, RecoveryDispatch::Completed);
+                assert!(!recovery.continuation_available);
+            }
             assert_eq!(result.artifacts.len(), usize::from(expected == "verified"));
             if expected == "verified" {
                 let expected_url = if start_path == "/slow" {

@@ -121,7 +121,7 @@ struct ExactChoice {
 #[derive(Clone)]
 struct ReservedChoice {
     expected: ExactChoice,
-    identity: Value,
+    control: Value,
 }
 
 #[derive(Clone)]
@@ -167,7 +167,9 @@ impl ChoiceReservation {
                     && choices
                         .iter()
                         .find(|choice| choice["id"] == current.target)
-                        .is_some_and(|choice| choice_identity(choice) == previous.identity)
+                        .is_some_and(|choice| {
+                            choice_identity(choice) == choice_identity(&previous.control)
+                        })
             })
     }
 }
@@ -377,7 +379,20 @@ impl Preparation {
             .time
             .as_ref()
             .and_then(|intent| bind_time(intent, choices));
-        if self.time_active && (candidate.is_none() || self.time_document != document) {
+        // formOwner is only a snapshot-local index. Native identities survive
+        // reordering, while a replacement pair must end this preparation.
+        if self.time_active
+            && (self.time_document != document
+                || self
+                    .time_condition
+                    .as_ref()
+                    .zip(candidate.as_ref())
+                    .is_none_or(|(previous, current)| {
+                        previous.native_form_id != current.native_form_id
+                            || previous.select_target != current.select_target
+                            || previous.checkbox_target != current.checkbox_target
+                    }))
+        {
             self.time_active = false;
             self.time_consumed = true;
         }
@@ -610,6 +625,12 @@ impl Preparation {
         ])))
     }
 
+    pub(super) fn can_continue_after_done(&self, snapshot: &Value, offered: &[Action]) -> bool {
+        self.form_completion
+            .as_ref()
+            .is_some_and(|form| form.can_continue_after_done(snapshot, offered))
+    }
+
     pub(super) fn continue_after_done(
         &mut self,
         snapshot: &Value,
@@ -644,7 +665,33 @@ impl Preparation {
         {
             return Some(ActionPrecondition::Controls(selected.controls.clone()));
         }
+        if let Some(reservation) = &self.choice_reservation
+            && reservation.phase == self.phase
+            && Some(&reservation.document) == self.document.as_ref()
+            && reservation.matches_action(action)
+        {
+            return Some(ActionPrecondition::Controls(
+                reservation
+                    .choices
+                    .iter()
+                    .map(|choice| choice.control.clone())
+                    .collect(),
+            ));
+        }
         let condition = self.time_condition.as_ref()?;
+        if action.operation == "click" && action.target == condition.checkbox_target {
+            let choices = public_choices(snapshot);
+            let select = choices
+                .iter()
+                .find(|c| c["id"] == condition.select_target)?;
+            let checkbox = choices
+                .iter()
+                .find(|c| c["id"] == condition.checkbox_target)?;
+            return Some(ActionPrecondition::Controls(vec![
+                select.clone(),
+                checkbox.clone(),
+            ]));
+        }
         if action.operation == "select" && action.target == condition.select_target
             || self.is_same_form_submit(snapshot, action, condition)
         {
@@ -1433,6 +1480,9 @@ fn parse_exact(text: &str) -> Option<Vec<String>> {
 }
 
 fn parse_time_intent(body: &str) -> Option<TimeIntent> {
+    if !positive(body) {
+        return None;
+    }
     let mut found = None;
     let sentences: Vec<_> = body.split('.').collect();
     for (offset, sentence) in sentences.iter().enumerate() {
@@ -1452,6 +1502,18 @@ fn parse_time_intent(body: &str) -> Option<TimeIntent> {
         if checkbox.is_empty() || checkbox.contains(" and ") {
             return None;
         }
+        // Other time constraints are not represented by this rule. Keep the
+        // original model menu unless the remaining sentence is the supported,
+        // independent itinerary naming/saving step.
+        let mut remaining = sentences[offset + 1..]
+            .iter()
+            .map(|sentence| sentence.trim())
+            .filter(|sentence| !sentence.is_empty());
+        if let Some(next) = remaining.next()
+            && (!independent_itinerary_completion(next) || remaining.next().is_some())
+        {
+            return None;
+        }
         found = Some(TimeIntent {
             after,
             checkbox: checkbox.to_owned(),
@@ -1465,6 +1527,30 @@ fn parse_time_intent(body: &str) -> Option<TimeIntent> {
         });
     }
     found
+}
+
+fn independent_itinerary_completion(sentence: &str) -> bool {
+    let Some(rest) = strip_verb(sentence, "name the route ") else {
+        return false;
+    };
+    let Some((name, rest)) = rest.split_once(", use the ") else {
+        return false;
+    };
+    let Some((template, rest)) = rest.split_once(" template, set owner ") else {
+        return false;
+    };
+    let Some(owner) = rest.strip_suffix(" and save the plan") else {
+        return false;
+    };
+    [name, template, owner].iter().all(|value| {
+        !value.is_empty()
+            && value.trim() == *value
+            && !value.to_ascii_lowercase().contains(" and ")
+            && !value.to_ascii_lowercase().contains(" then ")
+            && value
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-'))
+    })
 }
 
 fn predecessor_label(previous: &str) -> Option<String> {
@@ -1582,7 +1668,7 @@ fn reserve_choices(
                 .find(|choice| choice["id"] == expected.target)?;
             Some(ReservedChoice {
                 expected: expected.clone(),
-                identity: choice_identity(choice),
+                control: choice.clone(),
             })
         })
         .collect();
@@ -1723,6 +1809,7 @@ fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<FormActionPrecond
                     .as_str()
                     .is_some_and(|label| label.eq_ignore_ascii_case(&intent.checkbox))
                 && choice["formOwner"].is_u64()
+                && choice["nativeFormId"].is_u64()
         })
         .collect();
     if checkboxes.len() != 1 {
@@ -1736,6 +1823,7 @@ fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<FormActionPrecond
                 && choice["operation"] == "select"
                 && choice["multiple"] != true
                 && choice["formOwner"] == checkbox["formOwner"]
+                && choice["nativeFormId"] == checkbox["nativeFormId"]
         })
         .collect();
     let mut candidates = Vec::new();
@@ -1778,6 +1866,7 @@ fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<FormActionPrecond
     }
     let (select, value) = candidates[0];
     Some(FormActionPrecondition {
+        native_form_id: select["nativeFormId"].as_u64()?,
         select_target: select["id"].as_str()?.to_owned(),
         options: select["options"].clone(),
         expected_value: value.to_owned(),
@@ -1831,13 +1920,13 @@ mod tests {
 
     fn select(id: &str, label: &str, current: &str, labels: &[&str]) -> Value {
         json!({"id":id,"label":label,"tag":"SELECT","operation":"select",
-            "current":current,"formOwner":1,"effect":{"destination":[]},
+            "current":current,"formOwner":1,"nativeFormId":1,"effect":{"destination":[]},
             "options":labels.iter().map(|label|json!({"label":label,"value":label,"disabled":false})).collect::<Vec<_>>()})
     }
 
     fn checkbox(id: &str, label: &str, checked: bool) -> Value {
         json!({"id":id,"label":label,"tag":"INPUT","inputType":"checkbox",
-            "operation":"click","current":checked.to_string(),"formOwner":1,
+            "operation":"click","current":checked.to_string(),"formOwner":1,"nativeFormId":1,
             "effect":{"destination":[]}})
     }
 
@@ -2212,6 +2301,167 @@ mod tests {
     }
 
     const TIME_GOAL: &str = "Choose the earliest slot after noon with Step-free access.";
+
+    #[test]
+    fn time_constraints_outside_the_supported_clause_preserve_the_model_menu() {
+        let values = json!({});
+        let snapshot = time_page(&["12:00", "12:30", "13:00"]);
+        let menu_keys = |menu: &[Action]| {
+            menu.iter()
+                .map(|action| {
+                    (
+                        action.operation.clone(),
+                        action.target.clone(),
+                        action.value.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let original = menu_keys(&actions(&snapshot, &values, true).unwrap());
+        for extra in [
+            "Do not choose 12:30.",
+            "Never select 12:30.",
+            "Exclude 12:30.",
+            "Only use slots after 13:00.",
+            "Choose 13:00 instead.",
+            "Use the afternoon session.",
+        ] {
+            let goal = format!("{TIME_GOAL} {extra}");
+            assert!(parse_time_intent(&goal).is_none(), "{goal}");
+            let mut prep = new(&goal, &values);
+            let (selected, menu) = choose(&mut prep, &snapshot, &values);
+            assert!(selected.is_none(), "{goal}");
+            assert!(!prep.governed, "{goal}");
+            assert_eq!(menu_keys(&menu), original, "{goal}");
+        }
+    }
+
+    #[test]
+    fn time_rule_preserves_the_supported_multistep_itinerary() {
+        let values = json!({});
+        let goal = "Plan a Bristol museum visit in Spring. Start with Tidal Maps, turn on English captions and Audio guide, then follow its linked wing to the Fresco Study. Choose the earliest slot after noon with Step-free access. Name the route Harbour Walk, use the Two stops template, set owner Mira Lane and save the plan.";
+        let mut prep = new(goal, &values);
+        assert!(matches!(prep.time.as_ref().unwrap().activation,
+            TimeActivation::AfterLink { ref label } if label == "Fresco Study"));
+        let mut prior = page(json!([{
+            "id":"wing","label":"Fresco Study","tag":"A","operation":"click",
+            "effect":{"href":"https://example.test/task","destination":null}
+        }]));
+        prior["url"] = json!("https://example.test/map");
+        let (_, menu) = choose(&mut prep, &prior, &values);
+        prep.dispatched(&prior, &menu[0], true);
+        let snapshot = time_page(&["12:30", "13:00"]);
+        let selected = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(prep.rule, "earliest_time");
+        assert_eq!(selected.value.as_deref(), Some("12:30"));
+        for extra in ["Do not choose 12:30.", "Exclude 12:30."] {
+            assert!(parse_time_intent(&format!("{goal} {extra}")).is_none());
+        }
+        assert!(
+            parse_time_intent(&goal.replace(
+                "Mira Lane and save the plan",
+                "Mira Lane and choose the afternoon session and save the plan"
+            ))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn time_rule_stops_after_replacing_either_control_or_its_native_form() {
+        let values = json!({});
+        let initial = time_page(&["12:30", "13:00"]);
+        for replacement in 0..5 {
+            let mut prep = new(TIME_GOAL, &values);
+            let first = choose(&mut prep, &initial, &values).0.unwrap();
+            prep.dispatched(&initial, &first, true);
+            let mut changed = time_page(&["13:15", "14:00"]);
+            match replacement {
+                0 => changed["choices"][0]["id"] = json!("new-time"),
+                1 => changed["choices"][1]["id"] = json!("new-access"),
+                2 => {
+                    for choice in changed["choices"].as_array_mut().unwrap() {
+                        choice["nativeFormId"] = json!(2);
+                    }
+                }
+                3 => changed["choices"][0]["nativeFormId"] = json!(2),
+                _ => changed["choices"][1]["nativeFormId"] = Value::Null,
+            }
+            let original_menu = actions(&changed, &values, true).unwrap().len();
+            let (selected, menu) = choose(&mut prep, &changed, &values);
+            assert!(selected.is_none(), "replacement {replacement}");
+            assert_eq!(menu.len(), original_menu);
+            assert!(prep.time_consumed);
+            assert!(!prep.time_active);
+            assert!(prep.time_condition.is_none());
+            assert!(choose(&mut prep, &initial, &values).0.is_none());
+        }
+    }
+
+    #[test]
+    fn time_rule_allows_state_and_options_updates_on_the_original_native_pair() {
+        let values = json!({});
+        let mut prep = new(TIME_GOAL, &values);
+        let initial = time_page(&["12:30", "13:00"]);
+        let first = choose(&mut prep, &initial, &values).0.unwrap();
+        prep.dispatched(&initial, &first, true);
+        let mut changed = time_page(&["13:15", "14:00"]);
+        for choice in changed["choices"].as_array_mut().unwrap() {
+            choice["formOwner"] = json!(9);
+        }
+        let selected = choose(&mut prep, &changed, &values).0.unwrap();
+        assert_eq!(selected.value.as_deref(), Some("13:15"));
+        prep.dispatched(&changed, &selected, true);
+        changed["choices"][0]["current"] = json!("13:15");
+        let checkbox = choose(&mut prep, &changed, &values).0.unwrap();
+        assert_eq!(checkbox.target, "access");
+        assert!(matches!(prep.precondition(&changed, &checkbox),
+            Some(ActionPrecondition::Controls(controls))
+            if controls == changed["choices"].as_array().unwrap()[..2]));
+        prep.dispatched(&changed, &checkbox, true);
+        changed["choices"][1]["current"] = json!("true");
+        assert!(choose(&mut prep, &changed, &values).0.is_none());
+        assert!(prep.time_active);
+        assert!(!prep.time_consumed);
+    }
+
+    #[test]
+    fn exact_choice_dispatch_retains_reserved_option_labels_and_all_controls() {
+        let values = json!({});
+        let mut snapshot = page(json!([
+            select("delivery", "Delivery", "Economy", &["Economy", "Express"]),
+            checkbox("access", "Step-free access", false)
+        ]));
+        snapshot["choices"][0]["options"][1]["value"] = json!("fast");
+        let mut prep = new("Choose Express and Step-free access.", &values);
+        let selected = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(selected.value.as_deref(), Some("fast"));
+        assert_eq!(prep.rule, "exact_choice");
+        assert_eq!(
+            proposal(&snapshot, &selected).unwrap()["classification"],
+            "ordinary"
+        );
+        let ActionPrecondition::Controls(controls) =
+            prep.precondition(&snapshot, &selected).unwrap()
+        else {
+            panic!("exact choice must carry a live Controls precondition");
+        };
+        assert_eq!(controls, snapshot["choices"].as_array().unwrap().clone());
+        let mut renamed = snapshot.clone();
+        renamed["choices"][0]["options"][1]["label"] = json!("Overnight");
+        assert!(!controls_match(&controls, public_choices(&renamed)));
+        let ActionPrecondition::Controls(still_reserved) =
+            prep.precondition(&renamed, &selected).unwrap()
+        else {
+            panic!("must preserve the reservation rather than rebind changed labels");
+        };
+        assert_eq!(still_reserved, controls);
+        prep.dispatched(&snapshot, &selected, true);
+        snapshot["choices"][0]["current"] = json!("fast");
+        let checkbox = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(checkbox.target, "access");
+        assert!(matches!(prep.precondition(&snapshot, &checkbox),
+            Some(ActionPrecondition::Controls(controls)) if controls.len() == 2));
+    }
 
     #[test]
     fn t15_u10_strict_noon() {

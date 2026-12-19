@@ -240,6 +240,77 @@ fn t15_profile_completes_ready_requested_form_after_premature_done() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn t15_profile_does_not_submit_when_completed_during_provider_call() {
+    profile_completed_during_provider_call(true);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_profile_ordinary_done_still_verifies_without_form_continuation() {
+    profile_completed_during_provider_call(false);
+}
+
+fn profile_completed_during_provider_call(automatic_completion: bool) {
+    let fixture = matrix_fixtures::start("profile_form").unwrap();
+    let temporary = std::env::temp_dir().join(format!(
+        "t15-profile-completed-{}-{automatic_completion}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&temporary).unwrap();
+    let profile = temporary.clone();
+    let url = fixture.url.clone();
+    let expected = fixture
+        .checks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["target"] == "#status")
+        .unwrap()["value"]
+        .clone();
+    let mut call = 0;
+    let adapter = Adapter::new(move |options| {
+        let prefix = match call {
+            0 => "Fill \"Full name\"",
+            1 => "Fill \"Email\"",
+            2 => "Select \"Express\"",
+            _ => "DONE",
+        };
+        if call == 3 {
+            evaluate_owned_chrome(
+                &profile,
+                &url,
+                &format!(
+                    "(() => {{ document.querySelector('#status').textContent={expected}; return true; }})()"
+                ),
+            );
+        }
+        call += 1;
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with(prefix))
+            .unwrap()
+    });
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let mut request = request(&fixture);
+    request["limits"]["max_seconds"] = json!(fixture.timeout_seconds);
+    if !automatic_completion {
+        request["goal"] = json!(
+            "Fill the supplied profile fields, select Express delivery, then stop when the profile is confirmed."
+        );
+    }
+    let result = run(&mut client, request, &[]);
+    assert_verified(&mut client, &result);
+    assert_eq!(result.result["usage"]["steps"], 3);
+    assert_eq!(result.result["usage"]["calls"], 4);
+    assert_eq!(fixture.oracle().unwrap()["observed"], json!([]));
+    assert!(decisions_for_rule(&result.result, "explicit_form_completion").is_empty());
+    assert!(result.scopes.is_empty());
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn t15_profile_model_submit_waits_for_requested_delivery() {
     let fixture = matrix_fixtures::start("profile_form").unwrap();
     // Prefer any offered submit over changing Delivery: a valid default must
@@ -363,15 +434,8 @@ fn t15_profile_revalidates_ready_form_without_replaying_stale_submission() {
             result.result
         );
         assert!(result.result["usage"]["calls"].as_u64().unwrap() >= 4);
-        assert_eq!(
-            decisions_for_rule(&result.result, "explicit_form_completion").len(),
-            1
-        );
         assert!(
-            evidence_records(&result.result)
-                .iter()
-                .any(|line| trace_field(line, "stage") == Some("dispatch")
-                    && trace_field(line, "status") == Some("not_dispatched")),
+            decisions_for_rule(&result.result, "explicit_form_completion").is_empty(),
             "{name}: {}",
             result.result
         );

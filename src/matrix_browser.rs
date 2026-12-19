@@ -19,6 +19,7 @@ const COMBOBOX_SETTLE: Duration = Duration::from_millis(200);
 const OWNED_PAGE_ENABLE_TIMEOUT: Duration = Duration::from_secs(10);
 const SOCKET_NOT_CONNECTED: &str = "net::ERR_SOCKET_NOT_CONNECTED";
 const ROUTE_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(1);
+const ROUTE_CHANGE_TIMEOUT: Duration = Duration::from_secs(2);
 static APPROVAL_TARGET_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,6 +132,7 @@ pub(crate) struct BrowserDiagnostic {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FormActionPrecondition {
+    pub(crate) native_form_id: u64,
     pub(crate) select_target: String,
     pub(crate) options: Value,
     pub(crate) expected_value: String,
@@ -1589,6 +1591,43 @@ impl MatrixPage {
         }
     }
 
+    // A script can acknowledge an input and finish its fetch before pushState.
+    // Poll only the main frame. A change still needs a fresh snapshot and checks.
+    pub(crate) fn wait_for_route_change(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let deadline = self.cdp.deadline.min(Instant::now() + ROUTE_CHANGE_TIMEOUT);
+        (|| {
+            loop {
+                guard()?;
+                if Instant::now() >= deadline {
+                    return Err(failure("route unchanged after click"));
+                }
+                let tree = self.cdp.call_route_probe(
+                    "Page.getFrameTree",
+                    json!({}),
+                    &self.session,
+                    deadline,
+                    guard,
+                )?;
+                let url = tree
+                    .pointer("/frameTree/frame")
+                    .and_then(Cdp::frame_document_url)
+                    .ok_or_else(|| failure("main frame URL missing"))?;
+                if url != self.observed_url {
+                    return guard();
+                }
+                thread::sleep(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(ORDINARY_SETTLE),
+                );
+            }
+        })()
+        .map_err(|error| at_browser_stage("action_observation", "route_unconfirmed", error))
+    }
+
     pub fn snapshot(&mut self) -> BrowserResult<Value> {
         let stage = self.observation_stage();
         (|| {
@@ -1907,6 +1946,8 @@ impl MatrixPage {
             || select["options"] != precondition.options
             || !select["formOwner"].is_u64()
             || select["formOwner"] != checkbox["formOwner"]
+            || select["nativeFormId"] != precondition.native_form_id
+            || checkbox["nativeFormId"] != precondition.native_form_id
             || checkbox["tag"] != "INPUT"
             || checkbox["inputType"] != "checkbox"
             || precondition.options.as_array().is_none_or(|options| {
@@ -4386,6 +4427,7 @@ mod tests {
             .find(|choice| choice["label"] == "Step-free access")
             .unwrap();
         FormActionPrecondition {
+            native_form_id: select["nativeFormId"].as_u64().unwrap(),
             select_target: select["id"].as_str().unwrap().to_owned(),
             options: select["options"].clone(),
             expected_value: expected_value.to_owned(),

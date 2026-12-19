@@ -61,10 +61,11 @@ impl FormCompletion {
 
     pub(super) fn observe(&mut self, snapshot: &Value, document: Option<&DocumentIdentity>) {
         self.ready = None;
-        self.same_document = self
-            .original
-            .as_ref()
-            .is_some_and(|(original, _)| document == Some(original));
+        self.same_document = self.original.as_ref().is_some_and(|(original, _)| {
+            document.is_some_and(|current| {
+                current.world == original.world && current.loader == original.loader
+            })
+        });
         if self.stopped || self.consumed {
             return;
         }
@@ -144,11 +145,23 @@ impl FormCompletion {
         });
     }
 
+    pub(super) fn can_continue_after_done(&self, snapshot: &Value, offered: &[Action]) -> bool {
+        self.continuation(snapshot, offered).is_some()
+    }
+
     pub(super) fn continue_after_done(
         &mut self,
         snapshot: &Value,
         offered: &[Action],
     ) -> Option<Action> {
+        let action = self.continuation(snapshot, offered)?;
+        // This continuation is consumed before input, including a later stale
+        // identity or lost acknowledgement. It never retries a submission.
+        self.consumed = true;
+        Some(action)
+    }
+
+    fn continuation(&self, snapshot: &Value, offered: &[Action]) -> Option<Action> {
         if self.stopped || self.consumed {
             return None;
         }
@@ -163,13 +176,7 @@ impl FormCompletion {
                     && ordinary(snapshot, action)
             })
             .collect();
-        if candidates.len() != 1 {
-            return None;
-        }
-        // This continuation is consumed before input, including a later stale
-        // identity or lost acknowledgement. It never retries a submission.
-        self.consumed = true;
-        Some(candidates[0].clone())
+        (candidates.len() == 1).then(|| candidates[0].clone())
     }
 
     pub(super) fn precondition(&self, action: &Action) -> Option<ActionPrecondition> {
@@ -237,6 +244,18 @@ impl FormCompletion {
             return None;
         }
         let (select, option) = selected[0];
+        // A selected value proves option identity only when every option,
+        // including disabled options, has a distinct value for this choice.
+        let value = option["value"].as_str().filter(|value| !value.is_empty())?;
+        if select["options"]
+            .as_array()?
+            .iter()
+            .filter(|candidate| candidate["value"].as_str() == Some(value))
+            .count()
+            != 1
+        {
+            return None;
+        }
         ready &= select["current"] == option["value"] && select["nativeInvalid"] != true;
         controls.push(select.clone());
         let buttons: Vec<_> = choices
@@ -289,15 +308,18 @@ impl FormCompletion {
         };
         let object = object.to_lowercase();
         let requested = self.object.to_lowercase();
-        let requested = ["the local ", "the "]
-            .iter()
-            .find_map(|prefix| requested.strip_prefix(prefix))
-            .unwrap_or(&requested);
+        let normalize = |text: &str| {
+            ["the local ", "the "]
+                .iter()
+                .find_map(|prefix| text.strip_prefix(prefix))
+                .unwrap_or(text)
+                .to_owned()
+        };
         ["confirm", "complete", "save"]
             .iter()
             .any(|candidate| verb.eq_ignore_ascii_case(candidate))
             && !object.is_empty()
-            && object == requested
+            && (object == requested || normalize(&object) == normalize(&requested))
     }
 }
 
@@ -367,10 +389,13 @@ mod tests {
         let mut completion = completion();
         let snapshot = form(true);
         completion.observe(&snapshot, Some(&document(1)));
+        assert!(completion.can_continue_after_done(&snapshot, &menu(&snapshot)));
+        assert!(completion.can_continue_after_done(&snapshot, &menu(&snapshot)));
         let selected = completion
             .continue_after_done(&snapshot, &menu(&snapshot))
             .unwrap();
         assert_eq!(selected.target, "confirm");
+        assert!(!completion.can_continue_after_done(&snapshot, &menu(&snapshot)));
         assert!(matches!(completion.precondition(&selected),
             Some(ActionPrecondition::Controls(controls)) if controls.len() == 4));
         assert!(
@@ -562,6 +587,115 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn t15_form_completion_requires_unique_nonempty_option_value() {
+        for (value, duplicate_disabled) in [("shared", false), ("shared", true), ("", false)] {
+            let mut snapshot = form(true);
+            snapshot["choices"][2]["current"] = json!(value);
+            snapshot["choices"][2]["options"][1]["value"] = json!(value);
+            if !value.is_empty() {
+                snapshot["choices"][2]["options"][0]["value"] = json!(value);
+                snapshot["choices"][2]["options"][0]["disabled"] = json!(duplicate_disabled);
+            }
+            let mut completion = completion();
+            completion.observe(&snapshot, Some(&document(1)));
+            assert!(
+                completion
+                    .continue_after_done(&snapshot, &menu(&snapshot))
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn t15_form_completion_consumed_form_stays_suppressed_after_push_state() {
+        for ordinary_submit in [false, true] {
+            let mut completion = completion();
+            let snapshot = form(true);
+            completion.observe(&snapshot, Some(&document(1)));
+            if ordinary_submit {
+                let action = menu(&snapshot)
+                    .into_iter()
+                    .find(|action| action.operation == "submit")
+                    .unwrap();
+                completion.dispatched(&snapshot, &action);
+            } else {
+                assert!(
+                    completion
+                        .continue_after_done(&snapshot, &menu(&snapshot))
+                        .is_some()
+                );
+            }
+            let mut changed = snapshot.clone();
+            changed["url"] = json!("https://example.test/pending");
+            let mut context = document(1);
+            context.url = changed["url"].as_str().unwrap().to_owned();
+            completion.observe(&changed, Some(&context));
+            let mut offered = menu(&changed);
+            completion.constrain(&changed, &mut offered);
+            assert!(
+                !offered
+                    .iter()
+                    .any(|action| matches!(action.operation.as_str(), "submit" | "enter"))
+            );
+            assert!(completion.continue_after_done(&changed, &offered).is_none());
+            for new_document in [
+                document(2),
+                DocumentIdentity {
+                    loader: "new-loader".into(),
+                    ..context
+                },
+            ] {
+                completion.observe(&changed, Some(&new_document));
+                let mut offered = menu(&changed);
+                let count = offered.len();
+                completion.constrain(&changed, &mut offered);
+                assert_eq!(offered.len(), count);
+            }
+        }
+    }
+
+    #[test]
+    fn t15_form_completion_matches_articles_consistently() {
+        for object in ["the registration", "the local registration", "registration"] {
+            for (label, expected) in [
+                ("Complete the registration", true),
+                ("Complete the local registration", true),
+                ("Complete registration", true),
+                ("Complete the account", false),
+                ("Complete another registration", false),
+            ] {
+                let goal =
+                    format!("Complete {object} for Lin, lin@example.test, with Priority service.");
+                let mut completion =
+                    FormCompletion::new(&goal, values().as_object().unwrap()).unwrap();
+                let mut snapshot = form(true);
+                snapshot["choices"][3]["label"] = json!(label);
+                completion.observe(&snapshot, Some(&document(1)));
+                assert_eq!(
+                    completion
+                        .continue_after_done(&snapshot, &menu(&snapshot))
+                        .is_some(),
+                    expected,
+                    "{object}: {label}"
+                );
+            }
+        }
+        let mut snapshot = form(true);
+        snapshot["choices"][3]["label"] = json!("Complete the registration");
+        let mut duplicate = snapshot["choices"][3].clone();
+        duplicate["id"] = json!("duplicate");
+        duplicate["label"] = json!("Complete registration");
+        snapshot["choices"].as_array_mut().unwrap().push(duplicate);
+        let mut completion = completion();
+        completion.observe(&snapshot, Some(&document(1)));
+        assert!(
+            completion
+                .continue_after_done(&snapshot, &menu(&snapshot))
+                .is_none()
+        );
     }
 
     #[test]
