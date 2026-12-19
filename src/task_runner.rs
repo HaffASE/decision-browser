@@ -1211,6 +1211,15 @@ fn checks(page: &mut MatrixPage, requested: &[Value]) -> BrowserResult<bool> {
     page.read_public_checks(requested)
 }
 
+fn matches_destination(observed: &reqwest::Url, approved: &(reqwest::Url, bool)) -> bool {
+    let (destination, query_allowed) = approved;
+    observed == destination
+        || (*query_allowed
+            && observed.origin() == destination.origin()
+            && observed.path() == destination.path()
+            && observed.fragment() == destination.fragment())
+}
+
 fn finish(outcome: &mut TaskOutcome, has_checks: bool, unable: bool) {
     outcome.terminal = if has_checks {
         "verification_failed"
@@ -1481,6 +1490,7 @@ pub(crate) fn execute_with_existing_tab(
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
                 let mut awaiting_route = false;
+                let mut activated_link: Option<(i64, String, String, String)> = None;
                 let mut control_offset = 0usize;
                 let mut control_state = String::new();
                 let mut reobserve_available = true;
@@ -1490,7 +1500,8 @@ pub(crate) fn execute_with_existing_tab(
                 let mut preparation = preparation::Preparation::new(goal, values);
                 loop {
                     alive(budget.deadline)?;
-                    if awaiting_route {
+                    let checking_route = std::mem::take(&mut awaiting_route);
+                    if checking_route {
                         page.wait_for_route_change(&|| alive(budget.deadline))?;
                     }
                     let mut snapshot = page.snapshot()?;
@@ -1514,7 +1525,7 @@ pub(crate) fn execute_with_existing_tab(
                     preparation.observe(&snapshot, page.observation_context());
                     let observed =
                         validate_url(snapshot["url"].as_str().ok_or("observation_failed")?)?;
-                    let (destination, query_allowed) = &approved_destination;
+                    let destination = &approved_destination.0;
                     // A route check needs the live URL, even when the new page
                     // cannot fit in a snapshot for model decisions.
                     if oversized
@@ -1530,23 +1541,16 @@ pub(crate) fn execute_with_existing_tab(
                         outcome.note_browser_diagnostic("action_observation", code);
                         return reject("observation_limit");
                     }
-                    if observed != previous_url {
-                        let matches = if *query_allowed {
-                            observed.origin() == destination.origin()
-                                && observed.path() == destination.path()
-                                && observed.fragment() == destination.fragment()
+                    if observed != previous_url
+                        && !matches_destination(&observed, &approved_destination)
+                    {
+                        let stage = if outcome.last_url.is_none() {
+                            "first_observation"
                         } else {
-                            observed == *destination
+                            "action_observation"
                         };
-                        if !matches {
-                            let stage = if outcome.last_url.is_none() {
-                                "first_observation"
-                            } else {
-                                "action_observation"
-                            };
-                            outcome.note_browser_diagnostic(stage, "unexpected_url");
-                            return reject("action_outcome_unknown");
-                        }
+                        outcome.note_browser_diagnostic(stage, "unexpected_url");
+                        return reject("action_outcome_unknown");
                     }
                     previous_url = observed;
                     outcome.last_url = snapshot["url"].as_str().map(str::to_owned);
@@ -1558,7 +1562,8 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     // The destination may have changed again since the frame probe.
                     // Never offer a second click on an unconfirmed exact route.
-                    if awaiting_route && !verified {
+                    if checking_route && (&previous_url != destination || (route_only && !verified))
+                    {
                         outcome.note_browser_diagnostic("action_observation", "route_unconfirmed");
                         return reject("action_outcome_unknown");
                     }
@@ -1630,6 +1635,20 @@ pub(crate) fn execute_with_existing_tab(
                             .is_some_and(|session| session.text_helper_available()),
                     )?;
                     progress.omit_repeated_invalid_submits(&snapshot, &mut available)?;
+                    // A confirmed SPA transition may leave other checks pending.
+                    // Keep the remaining choices without replaying the same link.
+                    if let Some((world, loader, id, href)) = &activated_link
+                        && page.observation_context() == Some((*world, loader.as_str()))
+                        && snapshot["choices"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|c| {
+                                c["id"] == *id && c["tag"] == "A" && c["effect"]["href"] == *href
+                            })
+                    {
+                        available.retain(|a| a.operation != "click" || a.target != *id);
+                    }
                     let prepared_selection = preparation.select(&snapshot, values, &mut available);
                     let state_key = crate::sha256_hex(&serde_json::to_vec(&json!([
                         snapshot["text"],
@@ -1784,7 +1803,22 @@ pub(crate) fn execute_with_existing_tab(
                         // single submission opportunity.
                         let fresh = page.snapshot()?;
                         snapshot_sequence += 1;
+                        // This is a pre-input observation, so the large-route
+                        // exception for an unobserved dispatched input cannot apply.
+                        if fresh["oversized"] == true {
+                            outcome
+                                .note_browser_diagnostic("action_observation", "observation_limit");
+                            return reject("observation_limit");
+                        }
                         private_text(&fresh, &blocked)?;
+                        let observed =
+                            validate_url(fresh["url"].as_str().ok_or("observation_failed")?)?;
+                        if observed != previous_url
+                            && !matches_destination(&observed, &approved_destination)
+                        {
+                            outcome.note_browser_diagnostic("action_observation", "unexpected_url");
+                            return reject("action_outcome_unknown");
+                        }
                         let verified = checks(page, requested)?;
                         alive(budget.deadline)?;
                         if verified {
@@ -1794,7 +1828,8 @@ pub(crate) fn execute_with_existing_tab(
                             continue;
                         }
                         preparation.observe(&fresh, page.observation_context());
-                        if let Some(completion) = preparation.continue_after_done(&fresh, &offered)
+                        if let Some(completion) =
+                            preparation.revalidate_after_done(&snapshot, &fresh, &offered)
                         {
                             outcome
                                 .evidence
@@ -2063,17 +2098,32 @@ pub(crate) fn execute_with_existing_tab(
                             query_allowed,
                         );
                         let destination = approved_destination.0.as_str();
-                        exact_route_click = route_only
-                            && selected.operation == "click"
+                        exact_route_click = selected.operation == "click"
                             && scope["classification"] == "ordinary"
                             && approved_destination.0 != previous_url
                             && choice.is_some_and(|choice| {
                                 choice["tag"] == "A" && choice["effect"]["href"] == destination
                             })
+                            && requested.iter().any(|check| {
+                                check["kind"] == "route" && check["expected"] == destination
+                            });
+                        if exact_route_click && !route_only {
+                            activated_link = page.observation_context().map(|(world, loader)| {
+                                (
+                                    world,
+                                    loader.to_owned(),
+                                    selected.target.clone(),
+                                    destination.to_owned(),
+                                )
+                            });
+                        }
+                        if mode == "isolated"
+                            && can_verify_large_destination
+                            && exact_route_click
                             && requested
                                 .iter()
-                                .all(|check| check["expected"] == destination);
-                        if mode == "isolated" && can_verify_large_destination && exact_route_click {
+                                .all(|check| check["expected"] == destination)
+                        {
                             settlement_route = Some(destination);
                         }
                     }
@@ -4201,6 +4251,11 @@ mod tests {
                         "",
                         r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'}).then(response => {if (response.ok) history.pushState({},'','/products/');})">Products</a>"#,
                     ),
+                    Some("/spa-followup") => (
+                        "200 OK",
+                        "",
+                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'}).then(() => history.pushState({},'','/products/'))">Products</a><button onclick="this.textContent='Opened'">Details</button>"#,
+                    ),
                     Some("/spa-delayed") => (
                         "200 OK",
                         "",
@@ -4269,7 +4324,25 @@ mod tests {
         for (start_path, checks, privacy, expected) in [
             ("/", json!([exact_route]), json!({}), "verified"),
             ("/spa-exact", json!([exact_route]), json!({}), "verified"),
+            (
+                "/spa-followup",
+                json!([exact_route, {"kind":"text","target":"button","expected":"Opened"}]),
+                json!({}),
+                "verified",
+            ),
             ("/spa-delayed", json!([exact_route]), json!({}), "verified"),
+            (
+                "/spa-delayed",
+                json!([exact_route, {"kind":"text","target":"a","expected":"Products"}]),
+                json!({}),
+                "verified",
+            ),
+            (
+                "/spa-unchanged",
+                json!([exact_route, {"kind":"text","target":"a","expected":"Products"}]),
+                json!({}),
+                "outcome_unknown",
+            ),
             (
                 "/spa-unchanged",
                 json!([exact_route]),
@@ -4347,8 +4420,9 @@ mod tests {
                 result.usage["steps"], result.reason, result.evidence
             );
             assert_eq!(result.terminal, expected, "{diagnostic}");
-            assert_eq!(result.usage["steps"], 1, "{diagnostic}");
-            assert_eq!(proposals, 2, "{diagnostic}");
+            let steps = 1 + usize::from(start_path == "/spa-followup");
+            assert_eq!(result.usage["steps"], steps, "{diagnostic}");
+            assert_eq!(proposals, steps + 1, "{diagnostic}");
             let spa = start_path.starts_with("/spa-");
             assert_eq!(
                 observed_redirects,

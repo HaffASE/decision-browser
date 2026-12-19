@@ -909,6 +909,18 @@ fn run_page_with_access<T>(
     combine_owned_cleanup(outcome, cleanup)
 }
 
+fn unique_enabled_option(select: &Value, value: &str) -> bool {
+    let Some(options) = select["options"].as_array() else {
+        return false;
+    };
+    let mut matches = options.iter().filter(|option| option["value"] == value);
+    !value.is_empty()
+        && matches
+            .next()
+            .is_some_and(|option| option["disabled"] == false)
+        && matches.next().is_none()
+}
+
 impl MatrixPage {
     fn navigate_initial(
         &mut self,
@@ -1950,16 +1962,7 @@ impl MatrixPage {
             || checkbox["nativeFormId"] != precondition.native_form_id
             || checkbox["tag"] != "INPUT"
             || checkbox["inputType"] != "checkbox"
-            || precondition.options.as_array().is_none_or(|options| {
-                options
-                    .iter()
-                    .filter(|option| {
-                        option["value"] == precondition.expected_value
-                            && option["disabled"] == false
-                    })
-                    .count()
-                    != 1
-            })
+            || !unique_enabled_option(select, &precondition.expected_value)
         {
             return Err(failure("target semantics changed after snapshot"));
         }
@@ -2019,18 +2022,7 @@ impl MatrixPage {
                 choice["tag"] == "SELECT"
                     && choice["operation"] == "select"
                     && choice["multiple"] != true
-                    && value.is_some_and(|value| {
-                        !value.is_empty()
-                            && choice["options"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter(|option| {
-                                    option["value"] == value && option["disabled"] != true
-                                })
-                                .count()
-                                == 1
-                    })
+                    && value.is_some_and(|value| unique_enabled_option(choice, value))
             }
             _ => false,
         };
@@ -2691,7 +2683,7 @@ impl MatrixPage {
                             let option_match = if precondition.is_some() {
                                 "o.value===v"
                             } else {
-                                "o.value===v||o.textContent.trim()===v"
+                                "o.value===v||o.label.trim()===v"
                             };
                             self.begin_input("before_select", guard)?;
                             if self.eval(&format!(
@@ -2702,7 +2694,9 @@ impl MatrixPage {
                                 const matches = Array.from(e.options).filter(
                                     o => !o.matches(':disabled') && ({option_match})
                                 );
-                                if (matches.length !== 1) return false;
+                                if (matches.length !== 1 || Array.from(e.options).some(
+                                    o => o !== matches[0] && o.value === matches[0].value
+                                )) return false;
                                 Reflect.apply(
                                     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set,
                                     e, [matches[0].value]
@@ -4244,6 +4238,79 @@ mod tests {
                 "document.querySelector('option[value=newest]').textContent='Newest first';true",
                 &page.session,
             )?;
+            // Changing only the displayed native label must invalidate the
+            // selection even though both textContent and value are unchanged.
+            let snapshot = page.snapshot()?;
+            let target = offered_control(&snapshot, "Sort order")?.unwrap();
+            let condition = t15_controls_precondition(&snapshot);
+            page.eval(
+                r#"(() => {
+                const select = document.querySelector('#sort');
+                select.dataset.events = '0';
+                for (const event of ['input', 'change'])
+                    select.addEventListener(event, () => select.dataset.events++);
+                select.querySelector('option[value=newest]').label = 'Different';
+                return true;
+            })()"#,
+            )?;
+            let error = page
+                .act_guarded_with_precondition(
+                    "select",
+                    &target,
+                    Some("newest"),
+                    None,
+                    Some(&condition),
+                    &|| Ok(()),
+                )
+                .unwrap_err();
+            assert_eq!(error.to_string(), "target semantics changed after snapshot");
+            assert!(!page.input_started());
+            assert_eq!(
+                page.eval("document.querySelector('#sort').dataset.events")?,
+                "0"
+            );
+            let relabeled = ordering_controls(&page.snapshot()?);
+            assert!(
+                relabeled[0]["options"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|option| option["value"] == "newest" && option["label"] == "Different")
+            );
+            page.eval(
+                "document.querySelector('option[value=newest]').removeAttribute('label'); true",
+            )?;
+
+            // The native value setter would select the first duplicate even
+            // when that option is disabled and the intended one is enabled.
+            page.eval(
+                r#"(() => {
+                const duplicate = new Option('Different','newest');
+                duplicate.disabled = true;
+                duplicate.id = 'duplicate';
+                document.querySelector('#sort').prepend(duplicate);
+                return true;
+            })()"#,
+            )?;
+            let snapshot = page.snapshot()?;
+            let target = offered_control(&snapshot, "Sort order")?.unwrap();
+            for check in [None, Some(t15_controls_precondition(&snapshot))] {
+                let result = page.act_guarded_with_precondition(
+                    "select",
+                    &target,
+                    Some("newest"),
+                    None,
+                    check.as_ref(),
+                    &|| Ok(()),
+                );
+                assert!(result.is_err());
+                assert!(!page.input_started());
+                assert_eq!(
+                    page.eval("document.querySelector('#sort').dataset.events")?,
+                    "0"
+                );
+            }
+            page.eval("document.querySelector('#duplicate').remove();true")?;
             let snapshot = page.snapshot()?;
             let target = offered_control(&snapshot, "Sort order")?.unwrap();
             let condition = t15_controls_precondition(&snapshot);

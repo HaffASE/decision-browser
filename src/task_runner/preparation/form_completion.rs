@@ -1,4 +1,7 @@
-use super::{DocumentIdentity, choice_names, ordinary, prepared_control_identity, public_choices};
+use super::{
+    DocumentIdentity, choice_names, controls_match, ordinary, prepared_control_identity,
+    public_choices,
+};
 use crate::browser::ActionPrecondition;
 use crate::task_runner::Action;
 use serde_json::{Map, Value};
@@ -147,6 +150,33 @@ impl FormCompletion {
 
     pub(super) fn can_continue_after_done(&self, snapshot: &Value, offered: &[Action]) -> bool {
         self.continuation(snapshot, offered).is_some()
+    }
+
+    pub(super) fn revalidate_after_done(
+        &mut self,
+        original_snapshot: &Value,
+        fresh_snapshot: &Value,
+        offered: &[Action],
+    ) -> Option<Action> {
+        let unchanged = self
+            .bind(public_choices(original_snapshot))
+            .filter(|original| original.ready)
+            .is_some_and(|original| {
+                self.ready.as_ref().is_some_and(|(action, controls)| {
+                    original.submit == action.target
+                        && original.controls.len() == controls.len()
+                        && controls_match(&original.controls, controls)
+                })
+            });
+        if !unchanged {
+            // No user action occurred during the provider call. Changes to the
+            // complete form effect, including hidden successful controls, must
+            // stop this rule rather than becoming a new submission baseline.
+            self.stopped = true;
+            self.ready = None;
+            return None;
+        }
+        self.continue_after_done(fresh_snapshot, offered)
     }
 
     pub(super) fn continue_after_done(
@@ -586,6 +616,39 @@ mod tests {
                     .is_none(),
                 "{label}"
             );
+        }
+    }
+
+    #[test]
+    fn t15_form_completion_revalidates_complete_ready_effect_after_done() {
+        for changed in [None, Some(0), Some(2), Some(3)] {
+            let mut completion = completion();
+            let original = form(true);
+            completion.observe(&original, Some(&document(1)));
+            assert!(completion.can_continue_after_done(&original, &menu(&original)));
+            let mut fresh = original.clone();
+            if let Some(index) = changed {
+                fresh["choices"][index]["effect"]["formState"] =
+                    json!(["Priority", "newsletter=yes"]);
+            }
+            completion.observe(&fresh, Some(&document(1)));
+            // Ordinary identity tracking allows formState to evolve while
+            // filling; DONE must additionally compare the pre-provider state.
+            assert!(completion.ready.is_some());
+            let selected = completion.revalidate_after_done(&original, &fresh, &menu(&original));
+            assert_eq!(selected.is_some(), changed.is_none());
+            if changed.is_some() {
+                assert!(completion.stopped);
+                completion.observe(&fresh, Some(&document(1)));
+                assert!(!completion.can_continue_after_done(&fresh, &menu(&fresh)));
+                let mut offered = menu(&fresh);
+                completion.constrain(&fresh, &mut offered);
+                assert!(
+                    !offered
+                        .iter()
+                        .any(|action| matches!(action.operation.as_str(), "submit" | "enter"))
+                );
+            }
         }
     }
 

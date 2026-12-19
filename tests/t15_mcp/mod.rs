@@ -311,6 +311,137 @@ fn profile_completed_during_provider_call(automatic_completion: bool) {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn t15_profile_done_rejects_oversized_fresh_observation_without_submission() {
+    let fixture = matrix_fixtures::start("profile_form").unwrap();
+    let temporary =
+        std::env::temp_dir().join(format!("t15-profile-oversized-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let profile = temporary.clone();
+    let url = fixture.url.clone();
+    let mut call = 0;
+    let adapter = Adapter::new(move |options| {
+        let prefix = match call {
+            0 => "Fill \"Full name\"",
+            1 => "Fill \"Email\"",
+            2 => "Select \"Express\"",
+            _ => "DONE",
+        };
+        if call == 3 {
+            evaluate_owned_chrome(
+                &profile,
+                &url,
+                r#"(() => {
+                const controls = [...document.querySelector('#profile').elements];
+                const status = document.querySelector('#status').textContent;
+                const nodes = document.createDocumentFragment();
+                for (let i = 0; i < 10001; i++) nodes.append(document.createElement('span'));
+                document.body.append(nodes);
+                return controls.every(control => control.isConnected)
+                    && document.querySelector('#status').textContent === status;
+            })()"#,
+            );
+        }
+        call += 1;
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with(prefix))
+            .unwrap()
+    });
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let mut request = request(&fixture);
+    request["limits"]["max_seconds"] = json!(fixture.timeout_seconds);
+    let result = run(&mut client, request, &[]);
+    let observed = fixture.oracle().unwrap()["observed"].clone();
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+    assert_eq!(
+        observed,
+        json!([]),
+        "unexpected submission: {}",
+        result.result
+    );
+    assert_eq!(
+        result.result["reason"], "observation_limit",
+        "{}",
+        result.result
+    );
+    assert_eq!(result.result["usage"]["steps"], 3);
+    assert_eq!(result.result["usage"]["calls"], 4);
+    assert!(result.result["artifact_ids"].as_array().unwrap().is_empty());
+    assert!(decisions_for_rule(&result.result, "explicit_form_completion").is_empty());
+    assert!(result.scopes.is_empty());
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn t15_profile_done_rejects_changed_form_state_during_provider_call() {
+    let fixture = matrix_fixtures::start("profile_form").unwrap();
+    let temporary =
+        std::env::temp_dir().join(format!("t15-profile-form-state-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let profile = temporary.clone();
+    let url = fixture.url.clone();
+    let mut call = 0;
+    let adapter = Adapter::new(move |options| {
+        let prefix = match call {
+            0 => "Fill \"Full name\"",
+            1 => "Fill \"Email\"",
+            2 => "Select \"Express\"",
+            _ => "DONE",
+        };
+        if call == 3 {
+            evaluate_owned_chrome(
+                &profile,
+                &url,
+                r#"(() => {
+                const controls = [...document.querySelector('#profile').elements];
+                const status = document.querySelector('#status').textContent;
+                const newsletter = document.createElement('input');
+                newsletter.type = 'checkbox';
+                newsletter.name = 'newsletter';
+                newsletter.value = 'yes';
+                newsletter.defaultChecked = true;
+                newsletter.checked = true;
+                newsletter.hidden = true;
+                newsletter.style.cssText = 'position:fixed;left:-10000px';
+                newsletter.setAttribute('form', 'profile');
+                document.body.append(newsletter);
+                return controls.every(control => control.isConnected)
+                    && newsletter.form === document.querySelector('#profile')
+                    && new FormData(newsletter.form).get('newsletter') === 'yes'
+                    && document.querySelector('#status').textContent === status;
+            })()"#,
+            );
+        }
+        call += 1;
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with(prefix))
+            .unwrap()
+    });
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let mut request = request(&fixture);
+    request["limits"]["max_seconds"] = json!(fixture.timeout_seconds);
+    let result = run(&mut client, request, &[]);
+    let observed = fixture.oracle().unwrap()["observed"].clone();
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+    assert_eq!(
+        observed,
+        json!([]),
+        "unexpected submission: {}",
+        result.result
+    );
+    assert_ne!(result.result["terminal"], "verified", "{}", result.result);
+    assert_eq!(result.result["usage"]["steps"], 3);
+    assert!(result.result["usage"]["calls"].as_u64().unwrap() >= 4);
+    assert!(result.result["artifact_ids"].as_array().unwrap().is_empty());
+    assert!(decisions_for_rule(&result.result, "explicit_form_completion").is_empty());
+    assert!(result.scopes.is_empty());
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn t15_profile_model_submit_waits_for_requested_delivery() {
     let fixture = matrix_fixtures::start("profile_form").unwrap();
     // Prefer any offered submit over changing Delivery: a valid default must

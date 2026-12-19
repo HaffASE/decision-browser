@@ -252,9 +252,19 @@
     return {x, y, label: label(element), value: editable(element) ? current(element) : element.value, current: current(element),
       tag: element.tagName, type: element.type || '', effect: effect(element), editable: editable(element), role: role(element)};
   };
+  const optionLabel = option => {
+    const label = option.getAttribute('label');
+    if (!label) return readableText(option, MAX_NAME + 1, false, false);
+    if (!publicElement(option)) return '';
+    if (label.length > MAX_NAME) {
+      if (snapshotActive) oversized = true;
+      return label.slice(0, MAX_NAME + 1);
+    }
+    return clean(label);
+  };
   const selectOptions = element => element instanceof HTMLSelectElement && element.options.length <= 255
     ? Array.from(element.options, option => ({value: option.value,
-      label: readableText(option, MAX_NAME + 1, false, false), disabled: option.matches(':disabled')}))
+      label: optionLabel(option), disabled: option.matches(':disabled')}))
     : null;
   globalThis.__matrixControlGeometry = geometry;
   globalThis.__matrixSelectOptions = selectOptions;

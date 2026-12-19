@@ -631,15 +631,16 @@ impl Preparation {
             .is_some_and(|form| form.can_continue_after_done(snapshot, offered))
     }
 
-    pub(super) fn continue_after_done(
+    pub(super) fn revalidate_after_done(
         &mut self,
         snapshot: &Value,
+        fresh: &Value,
         offered: &[Action],
     ) -> Option<Action> {
         let action = self
             .form_completion
             .as_mut()?
-            .continue_after_done(snapshot, offered)?;
+            .revalidate_after_done(snapshot, fresh, offered)?;
         self.governed = true;
         self.rule = "explicit_form_completion";
         Some(action)
@@ -1483,50 +1484,58 @@ fn parse_time_intent(body: &str) -> Option<TimeIntent> {
     if !positive(body) {
         return None;
     }
-    let mut found = None;
-    let sentences: Vec<_> = body.split('.').collect();
-    for (offset, sentence) in sentences.iter().enumerate() {
-        let sentence = sentence.trim();
-        let Some(rest) = strip_verb(sentence, "choose the earliest slot after ") else {
-            continue;
-        };
-        if found.is_some() || !positive(sentence) {
+    // Consume the complete supported sequence. Skipping an earlier sentence or
+    // extracting only its last action could discard a constraint on the slot.
+    let mut sentences = body.trim_end_matches('.').split('.').map(str::trim);
+    let mut sentence = sentences.next()?;
+    if let Some(visit) = strip_verb(sentence, "plan a ") {
+        let (subject, period) = visit.split_once(" visit in ")?;
+        if !time_name(subject) || !time_name(period) {
             return None;
         }
-        let (after, checkbox) = rest.split_once(" with ")?;
-        let after = if after.eq_ignore_ascii_case("noon") {
-            12 * 60
-        } else {
-            parse_minutes(after)?
-        };
-        if checkbox.is_empty() || checkbox.contains(" and ") {
-            return None;
-        }
-        // Other time constraints are not represented by this rule. Keep the
-        // original model menu unless the remaining sentence is the supported,
-        // independent itinerary naming/saving step.
-        let mut remaining = sentences[offset + 1..]
-            .iter()
-            .map(|sentence| sentence.trim())
-            .filter(|sentence| !sentence.is_empty());
-        if let Some(next) = remaining.next()
-            && (!independent_itinerary_completion(next) || remaining.next().is_some())
-        {
-            return None;
-        }
-        found = Some(TimeIntent {
-            after,
-            checkbox: checkbox.to_owned(),
-            activation: if offset == 0 {
-                TimeActivation::Initial
-            } else {
-                TimeActivation::AfterLink {
-                    label: predecessor_label(sentences[offset - 1])?,
-                }
-            },
-        });
+        sentence = sentences.next()?;
     }
-    found
+    let activation = if strip_verb(sentence, "choose the earliest slot after ").is_some() {
+        TimeActivation::Initial
+    } else {
+        let label = predecessor_label(sentence)?;
+        sentence = sentences.next()?;
+        TimeActivation::AfterLink { label }
+    };
+    let rest = strip_verb(sentence, "choose the earliest slot after ")?;
+    let (after, checkbox) = rest.split_once(" with ")?;
+    let after = if after.eq_ignore_ascii_case("noon") {
+        12 * 60
+    } else {
+        parse_minutes(after)?
+    };
+    if !time_name(checkbox) {
+        return None;
+    }
+    if let Some(next) = sentences.next()
+        && (!independent_itinerary_completion(next) || sentences.next().is_some())
+    {
+        return None;
+    }
+    Some(TimeIntent {
+        after,
+        checkbox: checkbox.to_owned(),
+        activation,
+    })
+}
+
+fn time_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-'))
+        && !value.split_whitespace().any(|word| {
+            matches!(
+                word.to_ascii_lowercase().as_str(),
+                "and" | "then" | "exclude" | "excluding" | "except" | "avoid" | "only" | "skip"
+            )
+        })
 }
 
 fn independent_itinerary_completion(sentence: &str) -> bool {
@@ -1542,39 +1551,34 @@ fn independent_itinerary_completion(sentence: &str) -> bool {
     let Some(owner) = rest.strip_suffix(" and save the plan") else {
         return false;
     };
-    [name, template, owner].iter().all(|value| {
-        !value.is_empty()
-            && value.trim() == *value
-            && !value.to_ascii_lowercase().contains(" and ")
-            && !value.to_ascii_lowercase().contains(" then ")
-            && value
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-'))
-    })
+    [name, template, owner].iter().all(|value| time_name(value))
 }
 
 fn predecessor_label(previous: &str) -> Option<String> {
-    let previous = previous
-        .rsplit_once(" then ")
-        .map_or(previous, |(_, clause)| clause)
-        .trim();
-    if !positive(previous) {
-        return None;
-    }
     let label = if let Some(label) = strip_verb(previous, "open ") {
         label
     } else {
-        let linked = strip_verb(previous, "follow its linked ")?;
+        let rest = strip_verb(previous, "start with ")?;
+        let (start, next) = rest.split_once(", then ")?;
+        let source = if let Some((source, enabled)) = start.split_once(", turn on ") {
+            if !enabled.split(" and ").all(time_name) {
+                return None;
+            }
+            source
+        } else {
+            start
+        };
+        if !time_name(source) {
+            return None;
+        }
+        let linked = strip_verb(next, "follow its linked ")?;
         let (relation, destination) = linked.split_once(" to ")?;
-        if relation.is_empty() || relation.contains([',', ';']) {
+        if !time_name(relation) {
             return None;
         }
         destination.strip_prefix("the ").unwrap_or(destination)
     };
-    if label.is_empty() || label.contains([',', ';']) || label.contains(" and ") {
-        return None;
-    }
-    Some(label.to_owned())
+    time_name(label).then(|| label.to_owned())
 }
 
 fn link_transition(
@@ -1766,6 +1770,15 @@ fn bind_choices(phase: &Phase, choices: &[Value]) -> Option<Vec<ExactChoice>> {
                         && let Some(value) =
                             option["value"].as_str().filter(|value| !value.is_empty())
                     {
+                        if choice["options"]
+                            .as_array()?
+                            .iter()
+                            .filter(|option| option["value"] == value)
+                            .count()
+                            != 1
+                        {
+                            return None;
+                        }
                         matches.push(ExactChoice {
                             target: choice["id"].as_str()?.to_owned(),
                             value: Some(value.to_owned()),
@@ -1865,6 +1878,15 @@ fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<FormActionPrecond
         return None;
     }
     let (select, value) = candidates[0];
+    if select["options"]
+        .as_array()?
+        .iter()
+        .filter(|option| option["value"] == value)
+        .count()
+        != 1
+    {
+        return None;
+    }
     Some(FormActionPrecondition {
         native_form_id: select["nativeFormId"].as_u64()?,
         select_target: select["id"].as_str()?.to_owned(),
@@ -2303,6 +2325,177 @@ mod tests {
     const TIME_GOAL: &str = "Choose the earliest slot after noon with Step-free access.";
 
     #[test]
+    fn time_unsupported_prefixes_preserve_the_full_menu_after_link() {
+        let values = json!({});
+        let museum = "Plan a Bristol museum visit in Spring. Start with Tidal Maps, turn on English captions and Audio guide, then follow its linked wing to the Fresco Study. Choose the earliest slot after noon with Step-free access. Name the route Harbour Walk, use the Two stops template, set owner Mira Lane and save the plan.";
+        let mut goals = vec![
+            format!("Exclude 12:30. Open Hall. {TIME_GOAL}"),
+            format!("Exclude 12:30, then open Hall. {TIME_GOAL}"),
+            format!("Inspect the page. Open Hall. {TIME_GOAL}"),
+            format!("Open Side Hall. Open Hall. {TIME_GOAL}"),
+            format!(
+                "Start with a map, exclude 12:30, then follow its linked wing to the Hall. {TIME_GOAL}"
+            ),
+            format!(
+                "Start with a map, then exclude 12:30, then follow its linked wing to the Hall. {TIME_GOAL}"
+            ),
+            format!("Plan a gallery visit in Spring. Exclude 12:30. Open Hall. {TIME_GOAL}"),
+            format!("Exclude 12:30. {TIME_GOAL}"),
+            format!("Exclude 12:30. {museum}"),
+        ];
+        goals.push(format!("Inspect the page. {museum}"));
+        let snapshot = time_page(&["12:00", "12:30", "13:00"]);
+        let menu_keys = |menu: &[Action]| {
+            menu.iter()
+                .map(|action| {
+                    (
+                        action.operation.clone(),
+                        action.target.clone(),
+                        action.value.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let original = menu_keys(&actions(&snapshot, &values, true).unwrap());
+        let mut failures = Vec::new();
+        for goal in goals {
+            let label = if goal.contains("Fresco Study") {
+                "Fresco Study"
+            } else {
+                "Hall"
+            };
+            let mut prior = page(json!([{
+                "id":"next","label":label,"tag":"A","operation":"click",
+                "effect":{"href":"https://example.test/task","destination":null}
+            }]));
+            prior["url"] = json!("https://example.test/prior");
+            let mut prep = new(&goal, &values);
+            let (_, menu) = choose(&mut prep, &prior, &values);
+            let link = menu.iter().find(|action| action.target == "next").unwrap();
+            prep.dispatched(&prior, link, true);
+            let (selected, menu) = choose(&mut prep, &snapshot, &values);
+            let narrowed = menu_keys(&menu) != original;
+            println!(
+                "prefix case: {goal}; selected={:?}; narrowed={narrowed}",
+                selected.as_ref().map(|action| action.value.as_deref())
+            );
+            if selected.is_some() || narrowed || prep.governed || parse_time_intent(&goal).is_some()
+            {
+                failures.push(goal);
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "unsupported prefixes activated/narrowed: {failures:?}"
+        );
+    }
+
+    #[test]
+    fn time_supported_prefixes_consume_the_whole_goal_without_fixture_names() {
+        for (prefix, expected) in [
+            ("", None),
+            ("Open Hall. ", Some("Hall")),
+            (
+                "Start with City Map, then follow its linked passage to the Gallery. ",
+                Some("Gallery"),
+            ),
+            (
+                "Start with First Stop, turn on Captions and Audio guide, then follow its linked corridor to Second Stop. ",
+                Some("Second Stop"),
+            ),
+            (
+                "Plan a harbour gallery visit in Autumn. Start with City Map, then follow its linked passage to the Gallery. ",
+                Some("Gallery"),
+            ),
+        ] {
+            let intent = parse_time_intent(&format!("{prefix}{TIME_GOAL}")).unwrap();
+            match (intent.activation, expected) {
+                (TimeActivation::Initial, None) => {}
+                (TimeActivation::AfterLink { label }, Some(expected)) => {
+                    assert_eq!(label, expected)
+                }
+                _ => panic!("unexpected activation for {prefix}"),
+            }
+        }
+    }
+
+    #[test]
+    fn exact_choice_rejects_shared_native_values_including_disabled_options() {
+        let values = json!({});
+        for disabled in [false, true] {
+            for current in ["", "shared"] {
+                let mut snapshot = page(json!([select(
+                    "category",
+                    "Category",
+                    current,
+                    &["Standard", "Design"]
+                )]));
+                for option in snapshot["choices"][0]["options"].as_array_mut().unwrap() {
+                    option["value"] = json!("shared");
+                }
+                snapshot["choices"][0]["options"][0]["disabled"] = json!(disabled);
+                let mut prep = new("Choose Design.", &values);
+                assert!(bind_choices(&prep.phases[0], public_choices(&snapshot)).is_none());
+                assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+                assert!(!prep.governed);
+            }
+
+            let values = json!({"Destination":"Valencia"});
+            let mut snapshot = ready_find_page();
+            for option in snapshot["choices"][1]["options"].as_array_mut().unwrap() {
+                option["value"] = json!("shared");
+            }
+            snapshot["choices"][1]["options"][0]["disabled"] = json!(disabled);
+            snapshot["choices"][1]["current"] = json!("shared");
+            let mut prep = new(FIND_GOAL, &values);
+            assert!(
+                ready_search_controls(
+                    &prep.phases[0],
+                    public_choices(&snapshot),
+                    values.as_object().unwrap()
+                )
+                .is_none()
+            );
+            assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+            assert_ne!(prep.rule, "explicit_search");
+
+            let mut snapshot = ordering_page("shared");
+            for option in snapshot["choices"][0]["options"].as_array_mut().unwrap() {
+                option["value"] = json!("shared");
+            }
+            snapshot["choices"][0]["options"][0]["disabled"] = json!(disabled);
+            let mut prep = new(ORDERING_GOAL, &json!({}));
+            let (selected, menu) = choose(&mut prep, &snapshot, &json!({}));
+            assert!(selected.is_none());
+            assert!(prep.ready_ordered_submit(&snapshot, &menu).is_none());
+        }
+    }
+
+    #[test]
+    fn time_choice_rejects_shared_native_values_including_disabled_options() {
+        let values = json!({});
+        for disabled in [false, true] {
+            for current in ["", "shared"] {
+                let mut snapshot = time_page(&["11:30", "12:30", "13:00"]);
+                for index in [0, 1] {
+                    snapshot["choices"][0]["options"][index]["value"] = json!("shared");
+                }
+                snapshot["choices"][0]["options"][0]["disabled"] = json!(disabled);
+                snapshot["choices"][0]["current"] = json!(current);
+                let mut prep = new(TIME_GOAL, &values);
+                assert!(
+                    bind_time(prep.time.as_ref().unwrap(), public_choices(&snapshot)).is_none()
+                );
+                let original_len = actions(&snapshot, &values, true).unwrap().len();
+                let (selected, menu) = choose(&mut prep, &snapshot, &values);
+                assert!(selected.is_none());
+                assert!(!prep.governed);
+                assert_eq!(menu.len(), original_len);
+            }
+        }
+    }
+
+    #[test]
     fn time_constraints_outside_the_supported_clause_preserve_the_model_menu() {
         let values = json!({});
         let snapshot = time_page(&["12:00", "12:30", "13:00"]);
@@ -2364,6 +2557,24 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    #[test]
+    fn time_rule_stops_on_url_change_with_the_same_world_and_loader() {
+        let values = json!({});
+        let mut snapshot = time_page(&["12:30", "13:00"]);
+        let mut prep = new(TIME_GOAL, &values);
+        let first = choose(&mut prep, &snapshot, &values).0.unwrap();
+        prep.dispatched(&snapshot, &first, true);
+        let loader = snapshot["url"].as_str().unwrap().to_owned();
+        snapshot["url"] = json!(format!("{loader}#changed"));
+        prep.observe(&snapshot, Some((1, &loader)));
+        let mut menu = actions(&snapshot, &values, true).unwrap();
+        assert!(
+            prep.select(&snapshot, values.as_object().unwrap(), &mut menu)
+                .is_none()
+        );
+        assert!(prep.time_consumed);
     }
 
     #[test]
