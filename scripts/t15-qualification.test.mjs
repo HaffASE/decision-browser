@@ -118,10 +118,15 @@ const rows = cases.map((spec, i) => {
   artifacts:[{id:artifact,file:filename,bytes:artifactContent.length,sha256:hash(artifactContent)}],
   snapshot:{pending_proposal:null,result:{run_id:run,terminal:confirmed?'verified':'verification_failed',
    functional:confirmed?'verified':'failed',reason:confirmed?null:'verification_failed',
-   last_url:spec.kind==='public'?'https://about.google/products/':start,
+   last_url:confirmed?checks.find(check=>check.kind==='route')?.expected??start:start,
    artifact_ids:[artifact],timings:{total:1},verification:{page_checks:confirmed?'verified':'not_established',external_effect:'unknown'},
    usage:{calls:1,steps:Math.max(1,exchanges.length),input_bytes:100,output_bytes:100,stored_bytes:artifactContent.length}}}};
 });
+if(route==='jev' && config.lastUrl) {
+ const row=rows.find(row=>row.case===config.lastUrl.case);
+ row.snapshot.result.last_url=config.lastUrl.missing?null:row.request.start_url+
+   (row.request.checks.find(check=>check.kind==='route').expected===row.request.start_url?'unexpected':'');
+}
 if(config.governedHotel) {
  const row=rows.find(item=>item.case==='hotel');
  row.snapshot.result.usage.calls=0;row.snapshot.result.usage.input_bytes=0;row.snapshot.result.usage.output_bytes=0;
@@ -337,6 +342,18 @@ test('failed attempts allow partial check artifacts or no artifacts and retain c
     assert.equal(result.counters.structurally_complete_records, 63);
     assert.equal(result.counters.confirmed_first_attempts, 60);
     assert.equal(result.stop_reason, null);
+  });
+});
+
+test('verified reports require the exact requested route, including missing final URLs', async t => {
+  const specs = (await json(join(ROOT, 'fixtures/cases.json'))).cases;
+  for (const spec of specs) for (const missing of [false, true]) await t.test(`${spec.name}/${missing ? 'missing' : 'wrong'}`, async t => {
+    const data = await setup(t, { lastUrl: { case: spec.name, missing } });
+    const linux = await data.makeManifest('linux');
+    const result = await runQualification(linux.path, join(data.temporary, 'result'), { host: HOSTS.linux });
+    assert.equal(result.completeness, 'INCOMPLETE');
+    assert.equal(result.stop_reason, 'verified_route_disagrees');
+    assert.ok(result.counters.invalid_keys.includes(`linux/jev/${spec.name}`));
   });
 });
 
@@ -583,20 +600,23 @@ test('offline receipt validation rejects contradictory providers and checked con
   const artifactReference = `t15-jev-artifacts/${originalRows[1].artifacts[0].file}`;
   const artifactPath = join(linuxDir, artifactReference);
   const originalArtifact = await readFile(artifactPath);
-  for (const mode of ['provider', 'missing_provider', 'partial_checks']) await t.test(mode, async () => {
+  for (const mode of ['provider', 'missing_provider', 'partial_checks', 'wrong_route', 'missing_route']) await t.test(mode, async () => {
     const updated = structuredClone(receipt);
     const rows = structuredClone(originalRows);
     const row = rows[1];
     let reason = 'reported_provider_changed';
     if (mode === 'provider') row.reported_provider = 'openai';
     else if (mode === 'missing_provider') delete row.reported_provider;
-    else {
+    else if (mode === 'partial_checks') {
       const content = Buffer.from('{"checks_passed":1}');
       await writeFile(artifactPath, content);
       row.artifacts[0].bytes = content.length;
       row.artifacts[0].sha256 = sha(content);
       updated.evidence_sha256[artifactReference] = sha(content);
       reason = 'checked_artifact_checks_disagree';
+    } else {
+      row.snapshot.result.last_url = mode === 'missing_route' ? null : row.request.start_url + 'unexpected';
+      reason = 'verified_route_disagrees';
     }
     const raw = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
     await writeFile(rawPath, raw);
@@ -610,6 +630,56 @@ test('offline receipt validation rejects contradictory providers and checked con
     assert.equal((await readFile(data.invocations, 'utf8')).trim().split('\n').length, 6);
     await writeFile(artifactPath, originalArtifact);
   });
+});
+
+test('combined qualification retains incomplete platform status and rejects inconsistent route inventories', async t => {
+  const data = await setup(t);
+  const linux = await data.makeManifest('linux');
+  const macos = await data.makeManifest('macos');
+  const linuxPath = join(data.temporary, 'linux', 'receipt.json');
+  const macosPath = join(data.temporary, 'macos', 'receipt.json');
+  await runQualification(linux.path, dirname(linuxPath), { host: HOSTS.linux });
+  await runQualification(macos.path, dirname(macosPath), { host: HOSTS.macos, linuxReceipt: linuxPath });
+  const original = await json(macosPath);
+  const baseline = await mergeQualification(linuxPath, macosPath, join(data.temporary, 'baseline.json'));
+  assert.equal(baseline.completeness, 'COMPLETE');
+  assert.equal(baseline.qualification, 'PASS');
+  for (const completed_routes of [[], ['jev']]) await t.test(`incomplete/${completed_routes.length}`, async () => {
+    await writeFile(macosPath, JSON.stringify({ ...original, completed_routes, completeness: 'INCOMPLETE', qualification: 'INCOMPLETE' }));
+    const merged = await mergeQualification(linuxPath, macosPath, join(data.temporary, `incomplete-${completed_routes.length}.json`));
+    assert.equal(merged.counters.confirmed_first_attempts, 126);
+    assert.equal(merged.completeness, 'INCOMPLETE');
+    assert.equal(merged.qualification, 'INCOMPLETE');
+  });
+  for (const [name, changes, message] of [
+    ['forged_complete', { completed_routes: [] }, 'receipt_status_changed'],
+    ['missing_attempts', { attempted_routes: [] }, 'completed_route_inventory_changed'],
+    ['excess_completed', { attempted_routes: ['jev'], completed_routes: ['jev', 'luna'] }, 'completed_route_inventory_changed'],
+    ['wrong_order', { completed_routes: ['luna'] }, 'completed_route_inventory_changed'],
+  ]) await t.test(name, async () => {
+    await writeFile(macosPath, JSON.stringify({ ...original, ...changes }));
+    await assert.rejects(mergeQualification(linuxPath, macosPath, join(data.temporary, `${name}.json`)), { message });
+  });
+});
+
+test('a real partial macOS receipt merges as incomplete while retaining its first outcomes', async t => {
+  const data = await setup(t);
+  const linux = await data.makeManifest('linux');
+  const macos = await data.makeManifest('macos');
+  const linuxPath = join(data.temporary, 'linux', 'receipt.json');
+  const macosPath = join(data.temporary, 'macos', 'receipt.json');
+  await runQualification(linux.path, dirname(linuxPath), { host: HOSTS.linux });
+  const configPath = macos.manifest.harness.path + '.json';
+  await writeFile(configPath, JSON.stringify({ ...await json(configPath), mode: 'truncated' }));
+  const partial = await runQualification(macos.path, dirname(macosPath), { host: HOSTS.macos, linuxReceipt: linuxPath });
+  assert.equal(partial.completeness, 'INCOMPLETE');
+  assert.deepEqual(partial.attempted_routes, ['jev']);
+  assert.deepEqual(partial.completed_routes, []);
+  assert.equal(partial.outcomes.length, 4);
+  const merged = await mergeQualification(linuxPath, macosPath, join(data.temporary, 'partial.json'));
+  assert.equal(merged.completeness, 'INCOMPLETE');
+  assert.equal(merged.qualification, 'INCOMPLETE');
+  assert.equal(merged.outcomes.length, 67);
 });
 
 test('t15_secret_output_stops_and_redacts_saved_logs', async t => {

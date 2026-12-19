@@ -671,13 +671,24 @@ fn checked_artifact(bytes: &[u8], expected_checks: usize) -> Result<()> {
     Ok(())
 }
 
-fn canonical_provider(provider: &str) -> Option<&'static str> {
+fn check_reported_routes(result: &Value, checks: &Value) -> Result<()> {
+    for check in checks.as_array().ok_or("missing requested checks")? {
+        if check["kind"] == "route"
+            && (check["expected"].as_str().is_none() || result["last_url"] != check["expected"])
+        {
+            return Err("verified route does not match requested check".into());
+        }
+    }
+    Ok(())
+}
+
+fn canonical_provider(provider: &str) -> Result<&'static str> {
     match provider {
-        "jev" => Some("typesafe"),
-        "luna" => Some("openai"),
-        "gemini" => Some("gemini"),
-        "local" => Some("local"),
-        _ => None,
+        "jev" => Ok("typesafe"),
+        "luna" => Ok("openai"),
+        "gemini" => Ok("gemini"),
+        "local" => Ok("local"),
+        _ => Err("unknown provider route".into()),
     }
 }
 
@@ -694,6 +705,10 @@ fn read_artifacts(
         return Err("checked artifact inventory mismatch".into());
     }
     for id in ids {
+        let id = id
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("invalid artifact ID")?;
         let mut bytes = Vec::new();
         loop {
             let chunk = client.tool(
@@ -705,7 +720,8 @@ fn read_artifacts(
             )?;
             let data =
                 STANDARD.decode(chunk["content"].as_str().ok_or("missing artifact bytes")?)?;
-            if chunk["offset"] != bytes.len()
+            if chunk["id"].as_str() != Some(id)
+                || chunk["offset"] != bytes.len()
                 || chunk["chunk_sha256"] != bytes_digest(&data)
                 || data.is_empty() && chunk["eof"] != true
                 || bytes.len() + data.len() > 10485760
@@ -720,7 +736,7 @@ fn read_artifacts(
                 let mut artifact = json!({"id":id,"bytes":bytes.len(),"sha256":chunk["sha256"]});
                 if let Some(filename) = capture_artifact(
                     result["run_id"].as_str().ok_or("missing artifact run ID")?,
-                    id.as_str().ok_or("missing artifact ID")?,
+                    id,
                     &bytes,
                 )? {
                     artifact["file"] = json!(filename);
@@ -941,7 +957,8 @@ fn run_case(
         }
         let capabilities = client.tool("capabilities", json!({}))?;
         report["reported_provider"] = capabilities["provider"].clone();
-        if capabilities["provider"].as_str() != canonical_provider(provider) {
+        let expected_provider = canonical_provider(provider)?;
+        if capabilities["provider"].as_str() != Some(expected_provider) {
             return Err("reported provider does not match route".into());
         }
         if capabilities["admission_mode"] != "task_scope" || capabilities["provider_ready"] != true
@@ -1026,6 +1043,9 @@ fn run_case(
         let checked = terminal["terminal"] == "verified"
             || terminal["functional"] == "verified"
             || terminal["verification"]["page_checks"] == "verified";
+        if checked {
+            check_reported_routes(terminal, &report["request"]["checks"])?;
+        }
         report["artifacts"] = json!(read_artifacts(
             client,
             terminal,
@@ -1277,11 +1297,139 @@ mod tests {
 
     #[test]
     fn t15_canonical_provider_codes_match_server_capabilities() {
-        assert_eq!(canonical_provider("jev"), Some("typesafe"));
-        assert_eq!(canonical_provider("luna"), Some("openai"));
-        assert_eq!(canonical_provider("gemini"), Some("gemini"));
-        assert_eq!(canonical_provider("local"), Some("local"));
-        assert_eq!(canonical_provider("unknown"), None);
+        assert_eq!(canonical_provider("jev").unwrap(), "typesafe");
+        assert_eq!(canonical_provider("luna").unwrap(), "openai");
+        assert_eq!(canonical_provider("gemini").unwrap(), "gemini");
+        assert_eq!(canonical_provider("local").unwrap(), "local");
+        assert!(canonical_provider("unknown").is_err());
+    }
+
+    #[test]
+    fn t15_verified_routes_match_every_resolved_fixture_check() {
+        for name in matrix_fixtures::names() {
+            let fixture = matrix_fixtures::start_product(&name).unwrap();
+            let checks = json!(product_checks(&fixture.checks).unwrap());
+            let expected = checks
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|check| check["kind"] == "route")
+                .unwrap()["expected"]
+                .clone();
+            assert!(check_reported_routes(&json!({"last_url":expected}), &checks).is_ok());
+            for last in [Value::Null, json!(format!("{}unexpected", fixture.url))] {
+                assert!(
+                    check_reported_routes(&json!({"last_url":last}), &checks).is_err(),
+                    "{name}"
+                );
+            }
+            if expected != fixture.url {
+                assert!(
+                    check_reported_routes(&json!({"last_url":fixture.url}), &checks).is_err(),
+                    "{name}"
+                );
+            }
+        }
+        assert!(
+            check_reported_routes(
+                &json!({"last_url":null}),
+                &json!([{"kind":"text","expected":"Done"}])
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn t15_artifact_chunks_keep_the_requested_id() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!(
+            "t15-artifact-identity-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let server = directory.join("server");
+        fs::write(&server, r##"#!/bin/sh
+count=0
+while IFS= read -r message; do
+  id=${message#*\"id\":}
+  id=${id%%,*}
+  printf '%s\n' "$message" >> "${0%/*}/requests"
+  count=$((count+1))
+  chunk=$(sed -n "${count}p" "${0%/*}/chunks")
+  printf '{"id":%s,"jsonrpc":"2.0","result":{"isError":false,"structuredContent":%s}}\n' "$id" "$chunk"
+done
+"##).unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        let content = br#"{"checks_passed":2}"#;
+        let chunk = |id: Option<&str>, offset: usize, end: usize| {
+            let data = &content[offset..end];
+            let mut value = json!({
+                "content":STANDARD.encode(data),"offset":offset,
+                "chunk_sha256":bytes_digest(data),"sha256":bytes_digest(content),
+                "total_bytes":content.len(),"eof":end==content.len()
+            });
+            if let Some(id) = id {
+                value["id"] = json!(id);
+            }
+            value
+        };
+        for (first, second, accepted) in [
+            (Some("artifact"), Some("artifact"), true),
+            (Some("other"), Some("artifact"), false),
+            (Some("artifact"), Some("other"), false),
+            (None, Some("artifact"), false),
+            (Some("artifact"), None, false),
+            (Some(""), Some("artifact"), false),
+            (Some("artifact"), Some(""), false),
+        ] {
+            // Byte counts and both digests remain truthful in every case.
+            fs::write(
+                directory.join("chunks"),
+                format!(
+                    "{}\n{}\n",
+                    chunk(first, 0, 5),
+                    chunk(second, 5, content.len())
+                ),
+            )
+            .unwrap();
+            let mut client =
+                Client::start(&server, "jev", &directory.join("absent.json"), 1).unwrap();
+            let result = read_artifacts(
+                &mut client,
+                &json!({"run_id":"run-artifact","artifact_ids":["artifact"]}),
+                Some(2),
+            );
+            if accepted {
+                let artifacts = result.unwrap();
+                assert_eq!(artifacts.len(), 1);
+                assert_eq!(artifacts[0]["id"], "artifact");
+                assert_eq!(artifacts[0]["bytes"], content.len());
+                assert_eq!(artifacts[0]["sha256"], bytes_digest(content));
+            } else {
+                assert_eq!(result.unwrap_err().to_string(), "invalid artifact chunk");
+            }
+            assert!(client.shutdown().unwrap());
+            fs::remove_file(directory.join("requests")).unwrap();
+        }
+        for id in [json!(""), Value::Null, json!(17)] {
+            let mut client =
+                Client::start(&server, "jev", &directory.join("absent.json"), 1).unwrap();
+            let error = read_artifacts(
+                &mut client,
+                &json!({"run_id":"run-artifact","artifact_ids":[id]}),
+                Some(2),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "invalid artifact ID");
+            assert!(client.shutdown().unwrap());
+            assert!(!directory.join("requests").exists());
+        }
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

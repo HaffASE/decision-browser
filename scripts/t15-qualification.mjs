@@ -157,6 +157,10 @@ function checkRequest(row, spec) {
   }, 'frozen_task_request_changed');
   const last = row.snapshot?.result?.last_url;
   if (last !== null && last !== undefined) require(new URL(last).origin === start.origin, 'unexpected_navigation_origin');
+  const result = row.snapshot?.result;
+  if (result?.terminal === 'verified' || result?.functional === 'verified' || result?.verification?.page_checks === 'verified') {
+    require(request.checks.filter(check => check.kind === 'route').every(check => last === check.expected), 'verified_route_disagrees');
+  }
 }
 
 function equalDisplayedScope(displayed, scope) {
@@ -699,7 +703,9 @@ async function verifyReceipt(receiptPath, requiredPlatform) {
     require(sha(await bytes(path)) === hash, 'receipt_evidence_digest_mismatch');
   }
   const caseData = await frozenCases();
+  require(Array.isArray(receipt.attempted_routes) && Array.isArray(receipt.completed_routes), 'invalid_route_inventory');
   equal(receipt.attempted_routes, ROUTES.slice(0, receipt.attempted_routes.length), 'attempted_route_order_changed');
+  equal(receipt.completed_routes, receipt.attempted_routes.slice(0, receipt.completed_routes.length), 'completed_route_inventory_changed');
   const outcomes = [];
   for (const route of receipt.completed_routes) {
     require(ROUTES[outcomes.length / 21] === route, 'route_order_changed');
@@ -721,7 +727,8 @@ async function verifyReceipt(receiptPath, requiredPlatform) {
   equal(receipt.outcomes, observed.outcomes, 'receipt_outcomes_changed');
   equal(receipt.counters, counts(observed.outcomes, caseData, observed), 'receipt_counters_changed');
   require(new Set(observed.outcomes.map(row => row.run_id)).size === observed.outcomes.length, 'cross_route_duplicate_run');
-  const complete = outcomes.length === 63 && receipt.stop_reason === null;
+  const complete = outcomes.length === 63 && receipt.attempted_routes.length === ROUTES.length
+    && receipt.completed_routes.length === ROUTES.length && receipt.stop_reason === null;
   require(receipt.completeness === (complete ? 'COMPLETE' : 'INCOMPLETE')
     && receipt.qualification === (complete && outcomes.every(row => row.confirmed) ? 'PASS' : 'INCOMPLETE'), 'receipt_status_changed');
   return { receipt, manifest, outcomes: observed.outcomes };
@@ -811,7 +818,9 @@ export async function mergeQualification(linuxPath, macosPath, outputPath) {
   require(new Set(outcomes.map(row => row.run_id)).size === outcomes.length, 'cross_platform_duplicate_run');
   const cases = await frozenCases();
   const totals = counts(outcomes, cases);
-  const complete = totals.structurally_complete_records === 126 && !linux.receipt.stop_reason && !macos.receipt.stop_reason;
+  const complete = [linux.receipt, macos.receipt].every(receipt => receipt.completeness === 'COMPLETE'
+    && receipt.attempted_routes.length === ROUTES.length && receipt.completed_routes.length === ROUTES.length
+    && receipt.stop_reason === null) && totals.structurally_complete_records === 126;
   const receipt = { schema_version: 1, kind: 't15_combined', source_commit: linux.manifest.source_commit,
     campaign_id: linux.manifest.campaign_id, completeness: complete ? 'COMPLETE' : 'INCOMPLETE',
     qualification: complete && totals.confirmed_first_attempts === 126 && totals.confirmed_js === 42 ? 'PASS' : 'INCOMPLETE',
