@@ -1,7 +1,7 @@
 # Admission modes
 
 The server operator selects an admission mode at startup. MCP task arguments
-cannot change that policy. Version 0.4.0 defaults to `task_scope` for
+can request additional confirmation for a task while retaining that policy. Version 0.4.0 defaults to `task_scope` for
 server startup and new managed installations. Version 0.3.0 defaulted to
 `standard_form`.
 
@@ -24,6 +24,28 @@ An explicitly selected mode is recorded per client and retained across later
 managed installations and upgrades. An older registration with no recorded
 choice adopts `task_scope` when upgraded to 0.4.0. Select the installation
 with `--project PATH` or `--global` when managing its admission mode.
+
+## Choose a workflow
+
+Use `browser_run` for a goal call with a bounded wait, or `start_task` with
+`request.require_confirmation: true` for explicit scope confirmation before
+navigation. Both follow the configured admission mode. Read
+[the workflow contract](mcp-tool-metadata.md#two-workflows) and live
+`capabilities.workflows` before use. These entry points are available in the
+development build. Published 0.4.0 uses `start_task` and polling.
+
+Under `task_scope`, explicit confirmation adds an initial form for that run.
+Accepting it preserves the exact origin for isolated and existing Chrome tasks.
+Ordinary same-origin actions then use the task policy. Eligible unresolved
+actions still need their own confirmation, and other unsupported actions stop.
+Under `standard_form`, the existing initial form satisfies the request, with
+individual action review in existing Chrome. Approval keeps the original task
+limits and deadline. Later tasks that omit the flag use the configured policy.
+
+Only `true` is accepted for `require_confirmation`. A client without form
+support receives `no_supported_human_grant_channel` before an explicitly
+confirmed task starts. The agent presents the actual proposal and lets the
+user answer it. A task argument cannot supply that answer.
 
 ## Task scope
 

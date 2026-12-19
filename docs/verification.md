@@ -28,6 +28,26 @@ The Python-free check examines tracked runtime, build and packaging files for
 Python sources and active bootstrap commands. A packaged lifecycle check also
 starts the native executable with an empty executable search path.
 
+## Browser workflow fixtures
+
+The stdio tests cover `browser_run` and explicit
+`start_task.request.require_confirmation: true` through the shared lifecycle.
+Check the returned run ID, pending proposal, terminal result, page checks and
+artifacts. A programmatic form response proves the protocol path. Record a
+human's interaction with the client form separately.
+
+```sh
+cargo test --locked --lib tool_contracts
+cargo test --locked --lib product_mcp
+cargo test --locked --test product_mcp -- --include-ignored --test-threads=1
+```
+
+The integration suite uses sandboxed Chrome and local fixtures. It verifies
+that checked results carry independent page evidence, check-free work remains
+unverified, and confirmed tasks pause before navigation. Read the
+[workflow contract](mcp-tool-metadata.md#two-workflows) for the 60-second handback
+and cancellation rules.
+
 ## Page extraction fixtures
 
 Run the contract and artifact-encoding checks without Chrome:
@@ -158,7 +178,7 @@ sh scripts/smoke-native-package.sh /absolute/path/new-candidate
 
 The smoke verifies outer and inner checksums, installs both client registrations,
 checks doctor output, upgrades, previews recovery and uninstalls while preserving
-preexisting user settings. It also asks the unpacked executable for all six MCP
+preexisting user settings. It also asks the unpacked executable for all seven MCP
 tool definitions. The optional npm wrapper has its own launcher tests.
 
 ```sh
@@ -240,7 +260,7 @@ artifact lifecycle evidence.
 ### Published executable through MCP
 
 The `product_matrix` example applies the same 21 fixture goals and limits to
-an explicitly selected product executable through its six-tool stdio surface.
+an explicitly selected product executable through its seven-tool stdio surface.
 It starts a fresh server per case, translates the corpus page checks into
 product checks and requires a `verified` functional result with a checked
 artifact. For the 20 local cases it also checks the fixture server's recorded

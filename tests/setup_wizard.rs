@@ -279,7 +279,7 @@ mod unix {
                 ".claude/skills/decision-browser/SKILL.md",
             ] {
                 let skill = fs::read_to_string(skill_root.join(relative)).unwrap();
-                assert_eq!(skill, include_str!("../assets/native-skill.md"));
+                assert_eq!(skill, include_str!("../skills/decision-browser/SKILL.md"));
                 assert_pending_proposal_instructions(&skill);
             }
             assert_pending_proposal_instructions(include_str!(
@@ -357,15 +357,21 @@ mod unix {
     }
 
     fn assert_pending_proposal_instructions(skill: &str) {
+        let instructions = skill.split_whitespace().collect::<Vec<_>>().join(" ");
         for required in [
-            "Under `task_scope` or `standard_form`",
-            "when it returns an actual pending proposal, call `present_admission`",
-            "that proposal's exact run ID, proposal ID and digest",
+            "Both entry points follow the operator's admission policy.",
+            "When an actual `pending_proposal` is present, call `present_admission`",
+            "its exact run ID, proposal ID and digest",
             "Only the human may answer.",
             "Never submit the host's answer or synthesize its `reviewed` value.",
-            "polling the same run after the host resolves the proposal",
+            "Continue polling the same run after the form resolves.",
+            "Use only the tools available in the current client's discovery.",
+            "Never automatically retry a start after a lost response.",
         ] {
-            assert!(skill.contains(required), "missing instruction: {required}");
+            assert!(
+                instructions.contains(required),
+                "missing instruction: {required}"
+            );
         }
     }
 
@@ -587,7 +593,7 @@ mod unix {
         assert!(!original_binary.starts_with(&launch));
         assert_eq!(
             fs::read_to_string(home.join(".agents/skills/decision-browser/SKILL.md")).unwrap(),
-            include_str!("../assets/native-skill.md")
+            include_str!("../skills/decision-browser/SKILL.md")
         );
 
         let installed_claude: Value =

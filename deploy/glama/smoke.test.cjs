@@ -21,7 +21,7 @@ if (process.argv[2] === 'serve') {
       return;
     }
     if (message.method === 'tools/list') {
-      reply(message.id, { tools: ['capabilities', 'start_task', 'get_task', 'present_admission', 'read_artifact', 'cancel_task'].map(name => ({ name })) });
+      reply(message.id, { tools: ['browser_run', 'capabilities', 'start_task', 'get_task', 'present_admission', 'read_artifact', 'cancel_task'].map(name => ({ name })) });
       return;
     }
     const { name, arguments: args } = message.params;

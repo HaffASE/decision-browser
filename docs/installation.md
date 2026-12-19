@@ -247,6 +247,14 @@ managed skill have changed unexpectedly. Other settings are preserved. Runtime
 versions may remain retained for active clients and recovery. Close clients
 before changing their registrations.
 
+Managed Codex upgrades preserve custom tool allowlists, disabled tools and
+approval settings. The added `browser_run` entry inherits an existing
+`start_task` approval setting or disabled status. A custom allowlist stays
+unchanged, so it can leave `browser_run` unavailable after an upgrade. Check
+the client's current tool discovery before use. If `start_task` remains
+available, its polling workflow still applies. Updating an installation does
+not grant access to tools excluded by your client configuration.
+
 ## Inspect an interrupted installation
 
 ```sh

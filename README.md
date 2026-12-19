@@ -1,8 +1,9 @@
 <h1 align="center">Decision Browser</h1>
 
 Decision Browser is a Rust stdio MCP server for Codex and Claude Code. Give your
-agent a URL, a goal, field values and final checks. The server observes browser
-controls, selects bounded actions through the configured model, rechecks each
+agent a URL and a goal with `browser_run`, or request confirmation and final
+checks with `start_task`. The server observes controls, selects bounded actions
+through the configured model, rechecks each
 target through CDP and returns a verifiable result. Scoped page extraction can
 return text, links or tables without a model provider.
 
@@ -150,12 +151,81 @@ the document title. Poll the returned run ID with `get_task`, then use
 `read_artifact` to read the result. A successful run reports `verified` and
 zero provider calls.
 
+## Two browser workflows
+
+The development build offers a simple goal call and a confirmed workflow for
+browser tests. Read `capabilities.workflows` and `tools/list` on the connected
+server before choosing either. Published 0.4.0 uses the existing `start_task`
+and polling workflow.
+
+For an ordinary task, call `browser_run` with flat arguments. Only `goal` and
+`start_url` are required. The configured model selects the actions for this
+request.
+
+```json
+{
+  "goal": "Open the Downloads page",
+  "start_url": "https://www.python.org/"
+}
+```
+
+This minimal request uses the default limits and has no independent completion
+checks, so completion remains unverified. Add checks when the result needs a
+testable postcondition. For reading without a model, supply `extract` and an
+exact page check.
+
+```json
+{
+  "goal": "Read the page and verify its title",
+  "start_url": "https://example.com/",
+  "checks": [{"kind": "text", "target": "title", "expected": "Example Domain"}],
+  "extract": {"mode": "main"}
+}
+```
+
+The call returns a task snapshot after cleanup, when human admission is needed,
+or after 60 seconds. A running snapshot means the task continues within its
+original limits. Retain `result.run_id` and use `get_task` for that same run.
+When `pending_proposal` exists, call `present_admission` with its exact
+identifiers and let the user answer the form. `browser_run` follows the
+operator's admission policy, including `standard_form` when configured.
+
+For a browser test that needs confirmation before navigation, call `start_task`
+with an explicit confirmation request and an independently observable check.
+
+```json
+{
+  "request": {
+    "goal": "Open the documentation and verify its title",
+    "start_url": "https://example.com/",
+    "require_confirmation": true,
+    "values": {},
+    "checks": [{"kind": "text", "target": "title", "expected": "Example Domain"}],
+    "limits": {"max_seconds": 40},
+    "privacy": {},
+    "extract": {"mode": "main"}
+  }
+}
+```
+
+Poll `get_task`, present the pending scope, and continue polling the same run
+after the user's answer. A client without form support receives
+`no_supported_human_grant_channel` before this explicitly confirmed task starts.
+Omit `require_confirmation` for the configured policy. The only accepted value
+for this optional field is `true`.
+
+Both workflows share execution limits, cancellation, artifacts and page checks.
+Omitted checks cannot establish verified completion. Page checks and external
+effects have separate evidence. Read the [workflow contract](docs/mcp-tool-metadata.md#two-workflows)
+and [admission rules](docs/task-scoped-admission.md) for recovery and policy details.
+
 ## MCP tools
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `capabilities` | None | Browser modes, actions, admission, provider prerequisites and extraction limits |
-| `start_task` | `request`, including optional `request.extract` | Starts a browser task and returns its run ID |
+| `browser_run` | Flat `goal`, `start_url` and optional task fields | Returns a completed or continuing snapshot, or a human handoff, within 60 seconds |
+| `start_task` | `request`, including optional `require_confirmation: true` and `extract` | Starts a browser task and returns its run ID |
 | `get_task` | `run_id?` | Polls a run or recovers the current or most recent completed run after a lost start response |
 | `present_admission` | `run_id`, `proposal_id`, `digest` | Asks the client to show the pending scope form |
 | `cancel_task` | `run_id` | Revokes admission and requests cancellation |
@@ -163,11 +233,14 @@ zero provider calls.
 
 Start once and poll `queued`, `awaiting_human_admission` and `running` results.
 Under `task_scope`, ordinary tasks start without a Decision Browser form.
-When a pending proposal exists under `standard_form`, pass its exact identifiers
-to `present_admission` and let the user answer the client form. One confirmation
-covers ordinary actions for an isolated task within the displayed origin,
-operations and limits. Ambiguous effects and actions in existing Chrome receive
-individual review in that mode. Read a terminal result's reason and recovery fields.
+When a pending proposal exists, pass its exact identifiers to
+`present_admission` and let the user answer the client form. Under
+`standard_form`, one scope confirmation covers ordinary isolated actions within
+the displayed origin, operations and limits. Unresolved effects and existing
+Chrome actions receive individual review under that policy. Under `task_scope`,
+an explicit initial confirmation retains the ordinary same-origin action rules
+for both browser modes. Eligible unresolved isolated actions require their own
+confirmation. Read a terminal result's reason and recovery fields.
 An `outcome_unknown` result requires inspecting the outcome before deciding
 whether another run is safe.
 

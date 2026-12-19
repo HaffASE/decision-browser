@@ -17,7 +17,7 @@ const END: &str = "# END decision-browser managed MCP\n";
 const OWNER: &str = "decision-browser-native-v1";
 const MAX_CONFIG: u64 = 4 * 1024 * 1024;
 const MAX_INTENT: u64 = 64 * 1024 * 1024;
-const SKILL: &str = include_str!("../assets/native-skill.md");
+const SKILL: &str = include_str!("../skills/decision-browser/SKILL.md");
 mod location;
 use location::{Location, Scope};
 mod recovery;
@@ -669,6 +669,7 @@ fn registration(
         config["tool_timeout_sec"] = json!(180);
         // The server enforces the selected admission policy for these handoffs.
         config["tools"] = json!({
+            "browser_run":{"approval_mode":"approve"},
             "start_task":{"approval_mode":"approve"},
             "present_admission":{"approval_mode":"approve"}
         });
@@ -1107,23 +1108,39 @@ fn install_at(
             && let Some(desired) = desired.as_mut()
         {
             desired.as_object_mut().unwrap().remove("cwd");
-            if client == "codex"
-                && let Some(previous) = previous
-            {
-                // Carry the client's existing tool visibility and approval policy across scopes.
-                for field in [
-                    "tools",
-                    "enabled",
-                    "enabled_tools",
-                    "disabled_tools",
-                    "default_tools_approval_mode",
-                ] {
-                    if let Some(value) = previous.get(field) {
-                        desired[field] = value.clone();
-                    } else {
-                        desired.as_object_mut().unwrap().remove(field);
-                    }
+        }
+        if client == "codex"
+            && let (Some(desired), Some(previous)) = (desired.as_mut(), previous)
+        {
+            // Preserve the client's existing visibility and approval choices on upgrade.
+            for field in [
+                "tools",
+                "enabled",
+                "enabled_tools",
+                "disabled_tools",
+                "default_tools_approval_mode",
+            ] {
+                if let Some(value) = previous.get(field) {
+                    desired[field] = value.clone();
+                } else {
+                    desired.as_object_mut().unwrap().remove(field);
                 }
+            }
+            // An older registration can restrict the existing action-starting tool.
+            // Its new convenience entry point inherits that restriction.
+            if let Some(tools) = desired.get_mut("tools").and_then(Value::as_object_mut)
+                && !tools.contains_key("browser_run")
+                && let Some(policy) = tools.get("start_task").cloned()
+            {
+                tools.insert("browser_run".to_owned(), policy);
+            }
+            if let Some(disabled) = desired
+                .get_mut("disabled_tools")
+                .and_then(Value::as_array_mut)
+                && disabled.iter().any(|name| name == "start_task")
+                && !disabled.iter().any(|name| name == "browser_run")
+            {
+                disabled.push(json!("browser_run"));
             }
         }
         if let (Some(desired), Some(env)) = (
@@ -1955,6 +1972,7 @@ mod tests {
         assert_eq!(
             first["clients"]["codex"]["config"]["tools"],
             json!({
+                "browser_run":{"approval_mode":"approve"},
                 "start_task":{"approval_mode":"approve"},
                 "present_admission":{"approval_mode":"approve"}
             })
@@ -2099,6 +2117,110 @@ mod tests {
         fs::write(&target, &edited)?;
         assert!(install(&project.0, source, &names, true, None).is_err());
         assert_eq!(fs::read_to_string(target)?, edited);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_upgrades_preserve_tool_restrictions_for_both_workflows() -> Result<()> {
+        for user_scope in [false, true] {
+            for variant in [
+                "prompt",
+                "disabled",
+                "allowlist",
+                "default_prompt",
+                "custom_browser",
+            ] {
+                let project = Project::new();
+                let location = if user_scope {
+                    Location::user_for(project.0.clone(), None, None)?
+                } else {
+                    Location::project(project.0.clone())
+                };
+                let names = clients("codex")?;
+                let binary = Path::new("/usr/bin/true");
+                install_at(&location, binary, &names, false, None)?;
+                let mut receipt = manifest(&location.root)?;
+                let field = clients_field(location.scope);
+                let before = receipt[field]["codex"]["config"].clone();
+                let mut restricted = before.clone();
+                restricted["tools"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("browser_run");
+                match variant {
+                    "prompt" => {
+                        restricted["tools"]["start_task"]["approval_mode"] = json!("prompt")
+                    }
+                    "disabled" => {
+                        restricted["disabled_tools"] = json!(["start_task", "read_artifact"])
+                    }
+                    "allowlist" => restricted["enabled_tools"] = json!(["start_task", "get_task"]),
+                    "default_prompt" => {
+                        restricted.as_object_mut().unwrap().remove("tools");
+                        restricted["default_tools_approval_mode"] = json!("prompt");
+                        restricted["enabled"] = json!(false);
+                    }
+                    "custom_browser" => {
+                        restricted["tools"]["start_task"]["approval_mode"] = json!("approve");
+                        restricted["tools"]["browser_run"]["approval_mode"] = json!("prompt");
+                    }
+                    _ => unreachable!(),
+                }
+                let (config_path, _) = receipt_paths(
+                    &location.root,
+                    "codex",
+                    location.scope,
+                    &receipt[field]["codex"],
+                )?;
+                let updated = change_config(
+                    "codex",
+                    read(&config_path)?.as_deref(),
+                    Some(&before),
+                    Some(&restricted),
+                )?;
+                write_atomic(&config_path, updated.as_deref())?;
+                receipt[field]["codex"]["config"] = restricted.clone();
+                write_atomic(
+                    &location.root.join(STATE).join("native-manifest.json"),
+                    Some(&serde_json::to_vec(&receipt)?),
+                )?;
+                for _ in 0..2 {
+                    install_at(&location, binary, &names, false, None)?;
+                    let receipt = manifest(&location.root)?;
+                    let active = &receipt[field]["codex"]["config"];
+                    assert_eq!(
+                        active["tools"]["start_task"],
+                        restricted["tools"]["start_task"]
+                    );
+                    match variant {
+                        "prompt" | "allowlist" | "disabled" => {
+                            assert_eq!(
+                                active["tools"]["browser_run"],
+                                active["tools"]["start_task"]
+                            );
+                        }
+                        "default_prompt" => {
+                            assert!(active.get("tools").is_none());
+                            assert_eq!(active["default_tools_approval_mode"], "prompt");
+                            assert_eq!(active["enabled"], false);
+                        }
+                        "custom_browser" => {
+                            assert_eq!(active["tools"]["browser_run"]["approval_mode"], "prompt")
+                        }
+                        _ => unreachable!(),
+                    }
+                    if variant == "disabled" {
+                        assert_eq!(
+                            active["disabled_tools"],
+                            json!(["start_task", "read_artifact", "browser_run"])
+                        );
+                    }
+                    assert_eq!(active.get("enabled_tools"), restricted.get("enabled_tools"));
+                }
+                install_at(&location, binary, &names, true, None)?;
+            }
+        }
         Ok(())
     }
 

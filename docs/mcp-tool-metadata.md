@@ -1,9 +1,13 @@
 # MCP tool discovery
 
-The six `tools/list` definitions preserve the public protocol's descriptions,
-argument types, annotations and response schemas. The runtime validates the
-same advertised inputs before work starts.
+The development server advertises seven `tools/list` definitions. The six
+existing tools retain their public contracts, with the optional confirmation
+request added to `start_task`. Discovery derives `browser_run` from that task
+schema and its output schema. The runtime validates the advertised inputs
+before work starts.
 
+- `browser_run` starts a task from flat arguments and returns its snapshot on
+  completion, a pending proposal or 60 seconds of waiting.
 - `start_task` starts one asynchronous run. Recover a lost response with
   `get_task` without an ID and retain the current run.
 - `get_task` polls an exact run ID. Without an ID it recovers the current run,
@@ -18,6 +22,65 @@ same advertised inputs before work starts.
 - `capabilities` reports modes, actions, provider prerequisites and policy.
   Its `server_version` identifies the responding process build, matching
   `initialize.serverInfo.version`. Older servers may omit that field.
+
+## Two workflows
+
+`capabilities.workflows` advertises the supported entry points.
+
+```json
+{
+  "simple": {"tool": "browser_run", "wait_seconds": 60},
+  "confirmed": {"tool": "start_task", "require_confirmation": true}
+}
+```
+
+`browser_run` requires flat `goal` and `start_url` arguments. Optional `values`,
+`checks`, `limits` and `privacy` default to `{}`, `[]`, `{}` and `{}`. It accepts
+`mode`, `extract`, `visual` and `viewports` with the existing task semantics.
+The default browser mode is `isolated`. It uses the same strict argument and
+semantic validation as `start_task`. `require_confirmation`, `idempotency_key`
+and `server_instance_id` are unavailable on this entry point.
+
+The server holds the call until the first completed result after cleanup,
+pending admission proposal, or 60 seconds of waiting. It returns the existing
+`{result, pending_proposal}` snapshot. A wait timeout returns the current
+snapshot and leaves the task running with its original deadline, which can be
+up to 600 seconds. Retain the returned `result.run_id` and use `get_task`,
+`present_admission`, `read_artifact` and `cancel_task` for that run. A pending
+proposal ends the simple call before the human answers. Resume through the
+existing lifecycle after presenting its form.
+
+While the call waits, the server continues processing requests, including
+`ping`, `get_task` and cancellation. `notifications/cancelled` with the outstanding
+`browser_run` request ID cancels its task. After the reply, use `cancel_task`
+with the run ID. A late cancellation notification for the answered request has
+no task ownership.
+
+For explicit confirmation, supply `start_task.request.require_confirmation`
+with the value `true`. It adds an initial scope form under `task_scope` and
+uses the configured form under `standard_form`. The confirmed request needs a
+client form channel. Without one it returns
+`no_supported_human_grant_channel` before starting work. The field accepts only
+`true` and its presence participates in the canonical idempotency digest.
+The caller cannot lower the operator's admission policy. Ordinary calls that
+omit the field keep their configured behavior.
+
+Both paths use the same executor, page checks, budgets, retention and cleanup.
+`browser_run` follows `standard_form` if configured and can return an eligible
+single-action proposal under `task_scope`. No checks means completion remains
+unverified. `verification.page_checks` reports page evidence while
+`verification.external_effect` remains `unknown`.
+
+Check live discovery before use. Older servers can omit `workflows` and
+`browser_run`. Use their existing `start_task` and polling contract. To require
+confirmation on an older server, select its `standard_form` policy before
+starting the task. A missing feature does not establish consent.
+
+Never retry `browser_run` automatically after a lost response. Recover using
+`get_task` without an ID and coordinate callers so that a newer task cannot be
+mistaken for the original. A missing or expired run cannot establish which
+effects happened. Use the keyed `start_task` contract when retry-safe startup
+is needed.
 
 ## Optional page extraction
 
@@ -83,7 +146,9 @@ before starting again. Existing results
 stay available for their full retention period. A server restart loses all
 results and artifacts.
 
-The six checked-in definitions come from the migration's captured discovery.
+The six checked-in definitions originate from the migration's captured discovery
+and include subsequent compatible changes. `tools/list` adds the derived
+`browser_run` definition.
 [Discovery](../contracts/generated-tools.json) · [Native validator](../src/tool_contracts.rs)
 
 ## Verification

@@ -160,7 +160,7 @@ async function run() {
   report.server = initialized.serverInfo;
   const definitions = await standard.rpc('tools/list', {});
   report.tools = definitions.tools.map(tool => tool.name).sort();
-  assert.deepEqual(report.tools, ['cancel_task', 'capabilities', 'get_task', 'present_admission', 'read_artifact', 'start_task']);
+  assert.deepEqual(report.tools, ['browser_run', 'cancel_task', 'capabilities', 'get_task', 'present_admission', 'read_artifact', 'start_task']);
   const standardCapabilities = await standard.tool('capabilities', {});
   assert.equal(standardCapabilities.admission_mode, 'standard_form');
   report.production_admission = standardCapabilities.admission_mode;
