@@ -419,8 +419,9 @@ the original deadline. This allows a delayed same-document transition to
 finish. A fresh snapshot and the requested checks must confirm the route.
 If it remains unconfirmed, the task stops with `outcome_unknown` without
 offering a second click. If the route is confirmed but other checks remain,
-the runner can offer other actions. A stale target rejected before input
-remains eligible for a fresh proposal.
+the runner can offer other actions. In the same document it omits links
+to the activated destination even if the page replaces the original node.
+A stale target rejected before input remains eligible for a fresh proposal.
 
 ## Hosted checks and releases
 

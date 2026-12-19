@@ -1490,7 +1490,7 @@ pub(crate) fn execute_with_existing_tab(
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
                 let mut awaiting_route = false;
-                let mut activated_link: Option<(i64, String, String, String)> = None;
+                let mut activated_link: Option<(i64, String, String)> = None;
                 let mut control_offset = 0usize;
                 let mut control_state = String::new();
                 let mut reobserve_available = true;
@@ -1636,18 +1636,20 @@ pub(crate) fn execute_with_existing_tab(
                     )?;
                     progress.omit_repeated_invalid_submits(&snapshot, &mut available)?;
                     // A confirmed SPA transition may leave other checks pending.
-                    // Keep the remaining choices without replaying the same link.
-                    if let Some((world, loader, id, href)) = &activated_link
+                    // The same destination may be rendered as a new DOM node.
+                    if let Some((world, loader, href)) = &activated_link
                         && page.observation_context() == Some((*world, loader.as_str()))
-                        && snapshot["choices"]
+                    {
+                        let links: HashSet<_> = snapshot["choices"]
                             .as_array()
                             .into_iter()
                             .flatten()
-                            .any(|c| {
-                                c["id"] == *id && c["tag"] == "A" && c["effect"]["href"] == *href
-                            })
-                    {
-                        available.retain(|a| a.operation != "click" || a.target != *id);
+                            .filter(|c| c["tag"] == "A" && c["effect"]["href"] == *href)
+                            .filter_map(|c| c["id"].as_str())
+                            .collect();
+                        available.retain(|a| {
+                            a.operation != "click" || !links.contains(a.target.as_str())
+                        });
                     }
                     let prepared_selection = preparation.select(&snapshot, values, &mut available);
                     let state_key = crate::sha256_hex(&serde_json::to_vec(&json!([
@@ -2110,12 +2112,7 @@ pub(crate) fn execute_with_existing_tab(
                             });
                         if exact_route_click && !route_only {
                             pending_link = page.observation_context().map(|(world, loader)| {
-                                (
-                                    world,
-                                    loader.to_owned(),
-                                    selected.target.clone(),
-                                    destination.to_owned(),
-                                )
+                                (world, loader.to_owned(), destination.to_owned())
                             });
                         }
                         if mode == "isolated"
@@ -4257,10 +4254,19 @@ mod tests {
                         "",
                         r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'}).then(response => {if (response.ok) history.pushState({},'','/products/');})">Products</a>"#,
                     ),
-                    Some("/spa-followup") => (
+                    Some("/spa-followup" | "/spa-replaced") => (
                         "200 OK",
                         "",
-                        r#"<a href="/products/" onclick="event.preventDefault();fetch('/spa-click',{method:'POST'}).then(() => history.pushState({},'','/products/'))">Products</a><button onclick="this.textContent='Opened'">Details</button>"#,
+                        r#"<a href="/products/" onclick="event.preventDefault();activate(this)">Products</a>
+                        <button onclick="this.textContent='Opened'">Details</button>
+                        <script>
+                        async function activate(link) {
+                          const replace = location.pathname === '/spa-replaced';
+                          await fetch('/spa-click', {method:'POST'});
+                          history.pushState({}, '', '/products/');
+                          if (replace) link.replaceWith(link.cloneNode(true));
+                        }
+                        </script>"#,
                     ),
                     Some("/spa-delayed") => (
                         "200 OK",
@@ -4330,6 +4336,12 @@ mod tests {
         for (start_path, checks, privacy, expected) in [
             ("/", json!([exact_route]), json!({}), "verified"),
             ("/spa-exact", json!([exact_route]), json!({}), "verified"),
+            (
+                "/spa-replaced",
+                json!([exact_route, {"kind":"text","target":"button","expected":"Opened"}]),
+                json!({}),
+                "verified",
+            ),
             (
                 "/spa-followup",
                 json!([exact_route, {"kind":"text","target":"button","expected":"Opened"}]),
@@ -4426,7 +4438,7 @@ mod tests {
                 result.usage["steps"], result.reason, result.evidence
             );
             assert_eq!(result.terminal, expected, "{diagnostic}");
-            let steps = 1 + usize::from(start_path == "/spa-followup");
+            let steps = 1 + usize::from(matches!(start_path, "/spa-followup" | "/spa-replaced"));
             assert_eq!(result.usage["steps"], steps, "{diagnostic}");
             assert_eq!(proposals, steps + 1, "{diagnostic}");
             let spa = start_path.starts_with("/spa-");

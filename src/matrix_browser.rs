@@ -4277,9 +4277,23 @@ mod tests {
                     .iter()
                     .any(|option| option["value"] == "newest" && option["label"] == "Different")
             );
-            page.eval(
-                "document.querySelector('option[value=newest]').removeAttribute('label'); true",
-            )?;
+            // HTML uses the option's text when the label is empty or absent.
+            for mutation in ["setAttribute('label', '')", "removeAttribute('label')"] {
+                page.eval(&format!(
+                    "document.querySelector('option[value=newest]').{mutation}; true"
+                ))?;
+                let controls = ordering_controls(&page.snapshot()?);
+                assert!(
+                    controls[0]["options"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|option| {
+                            option["value"] == "newest" && option["label"] == "Newest first"
+                        }),
+                    "{mutation}"
+                );
+            }
 
             // The native value setter would select the first duplicate even
             // when that option is disabled and the intended one is enabled.
