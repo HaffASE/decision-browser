@@ -1,7 +1,7 @@
 use crate::browser::{
     BrowserResult, ExistingTabPresentation, MatrixPage, NetworkGuardCommandError, RecoveryEvidence,
     RouteReconciliation, browser_diagnostics, run_existing_task_scenario_with_presentation,
-    run_extraction_scenario, run_task_scenario,
+    run_extraction_scenario, run_navigation_scenario, run_task_scenario,
 };
 use crate::native_policy::{Classification, classify, validate_url};
 use crate::provider::Provider;
@@ -308,6 +308,12 @@ struct Action {
     value: Option<String>,
     description: String,
     preparation_label: Option<String>,
+}
+
+impl Action {
+    fn is_reveal(&self) -> bool {
+        self.operation == "scroll" && self.value.as_deref() == Some("reveal")
+    }
 }
 
 struct Budget {
@@ -1163,7 +1169,11 @@ fn proposal(snapshot: &Value, action: &Action) -> BrowserResult<Value> {
     let mut destination = document_url;
     let mut semantics = json!([action.operation, action.target]);
     if let Some(choice) = choice {
-        signals.push(choice["label"].as_str().unwrap_or_default().to_owned());
+        // Revealing an offscreen link only scrolls the current document.
+        // Activation gets a fresh proposal with the visible link's full effect.
+        if !action.is_reveal() {
+            signals.push(choice["label"].as_str().unwrap_or_default().to_owned());
+        }
         let effect = &choice["effect"];
         if effect["download"] == true {
             return reject("unsupported_operation");
@@ -1196,7 +1206,6 @@ fn proposal(snapshot: &Value, action: &Action) -> BrowserResult<Value> {
         (action.operation == "fill" && choice["editable"] == true)
             || (action.operation == "click"
                 && choice["effect"]["href"].is_null()
-                && !(choice["tag"] == "LABEL" && choice["effect"]["navigationToggle"].is_object())
                 && !(choice["tag"] == "INPUT"
                     && matches!(choice["inputType"].as_str(), Some("checkbox" | "radio"))))
     });
@@ -1496,12 +1505,6 @@ pub(crate) fn execute_with_existing_tab(
                     outcome
                         .evidence
                         .push("browser:background_focus_emulation_unavailable".to_owned());
-                }
-                if mode == "isolated"
-                    && session.is_some()
-                    && request["require_confirmation"] != true
-                {
-                    page.set_navigation_goal(goal);
                 }
                 let mut history = Vec::<String>::new();
                 let mut page_history = PageHistory::default();
@@ -2162,7 +2165,12 @@ pub(crate) fn execute_with_existing_tab(
                         proof.driver = page.recovery_evidence();
                         proof.note_error(error.as_ref());
                         active_recovery_proof.set(Some(proof));
-                        if matches!(selected.operation.as_str(), "scroll" | "wait") {
+                        // An explicit refusal before scrolling is a stale target.
+                        // Never retry a wheel event or an uncertain dispatch.
+                        if selected.operation == "wait"
+                            || selected.operation == "scroll"
+                                && (!selected.is_reveal() || page.input_started())
+                        {
                             return Err(error);
                         }
                         let dispatch = if page.input_phase() == "completed" {
@@ -2309,6 +2317,11 @@ pub(crate) fn execute_with_existing_tab(
                     presentation,
                     run_page,
                 )
+            } else if mode == "isolated"
+                && session.is_some()
+                && request["require_confirmation"] != true
+            {
+                run_navigation_scenario(url, timeout, &guard, goal, run_page)
             } else {
                 run_task_scenario(url, timeout, &guard, run_page)
             }
@@ -3497,7 +3510,7 @@ mod tests {
     #[test]
     fn navigation_proposals_keep_reveal_and_activation_separate() {
         let mut page = json!({"url":"https://example.org/", "choices":[
-            {"id":"scroll-e1","operation":"scroll","label":"Chapter title"},
+            {"id":"scroll-e1","operation":"scroll","label":"Delete account"},
             {"id":"e2","operation":"click","tag":"LABEL","label":"Toggle contents",
                 "effect":{"navigationToggle":{"checkbox":"box","panel":"index","checked":false},
                     "ariaState":{"expanded":"false"}}}
@@ -3507,11 +3520,21 @@ mod tests {
         assert_eq!(reveal["operation"], "scroll");
         assert_eq!(reveal["input_value"], "reveal");
         assert_eq!(reveal["destination_url"], page["url"]);
+        assert_eq!(reveal["classification"], "ordinary");
+        let visible = json!({"url": page["url"], "choices":[
+            {"id":"e1","operation":"click","tag":"A","label":"Delete account",
+              "effect":{"href":"https://example.org/guide"}}
+        ]});
+        let clicks = actions(&visible, &json!({}), false).unwrap();
+        assert_eq!(
+            proposal(&visible, &clicks[0]).unwrap_err().to_string(),
+            "consequential_action_blocked"
+        );
         let toggle = &offered[1];
         assert!(toggle.description.starts_with("Open navigation"));
         assert_eq!(
             proposal(&page, toggle).unwrap()["classification"],
-            "ordinary"
+            "unresolved"
         );
         page["choices"][1]["effect"]["signals"] = json!(["Delete account"]);
         assert_eq!(

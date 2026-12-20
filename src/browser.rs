@@ -20,7 +20,7 @@ pub(crate) use matrix_browser::RouteReconciliationPrerequisite;
 pub(crate) use matrix_browser::{
     ActionPrecondition, BrowserDiagnostic, ExistingTabPresentation, FormActionPrecondition,
     RecoveryEvidence, RouteReconciliation, browser_diagnostics, explicit_existing_chrome_available,
-    run_existing_task_scenario_with_presentation, run_extraction_scenario,
+    run_existing_task_scenario_with_presentation, run_extraction_scenario, run_navigation_scenario,
 };
 pub use matrix_browser::{
     MatrixPage, MatrixPhaseTimings, existing_chrome_available, run_existing_task_scenario,
@@ -1875,15 +1875,15 @@ pub(crate) fn combine_owned_cleanup<T>(
 
 impl OwnedChrome {
     fn launch() -> BrowserResult<Self> {
-        Self::launch_with_headless(true)
+        Self::launch_with_window(true, (900, 700))
     }
 
     #[cfg(all(test, target_os = "linux"))]
     fn launch_headed() -> BrowserResult<Self> {
-        Self::launch_with_headless(false)
+        Self::launch_with_window(false, (900, 700))
     }
 
-    fn launch_with_headless(headless: bool) -> BrowserResult<Self> {
+    fn launch_with_window(headless: bool, (width, height): (u16, u16)) -> BrowserResult<Self> {
         let executable = chrome_executable()?;
         let profile = unique_profile()?;
         let mut command = Command::new(executable);
@@ -1899,6 +1899,7 @@ impl OwnedChrome {
             .arg("--remote-debugging-port=0")
             .arg("--remote-debugging-address=127.0.0.1")
             .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(format!("--window-size={width},{height}"))
             .args([
                 "--no-first-run",
                 "--no-default-browser-check",
@@ -1906,7 +1907,6 @@ impl OwnedChrome {
                 "--disable-component-update",
                 "--disable-sync",
                 "--metrics-recording-only",
-                "--window-size=900,700",
                 "about:blank",
             ])
             .stdin(Stdio::null())

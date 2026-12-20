@@ -53,16 +53,21 @@ and private ancestors exclude text and controls. ARIA roles can reveal tabs,
 options, menus, switches and similar controls. Custom controls with scripted
 effects and contenteditable fields use the unresolved classification.
 
-For isolated model tasks without explicit initial confirmation, the observer
-waits up to two seconds for applicable stylesheets on a new document.
-A visible label can operate a standalone, unnamed checkbox that toggles a
-navigation panel. A changed checkbox, panel or label invalidates the target.
+Isolated model tasks without explicit initial confirmation start with a
+1280 × 900 browser window so desktop navigation can appear on first load.
+The observer waits up to two seconds for applicable stylesheets on a new
+document. A visible label can operate a standalone, unnamed checkbox that
+toggles a navigation panel. The label click needs action confirmation because
+it can invoke page scripts. Replacing the checkbox, panel or label invalidates
+the approval.
 The runner can also offer up to four scroll choices for rendered same-origin
-links named in the goal. Matching happens inside the isolated world. The
+links named in the goal, including links to other fragments of the page.
+Matching happens inside the isolated world. The
 scroll choice exports the matching label and an opaque ID. It cannot activate
 the link. Clicking requires a fresh visible target, a separate model decision
-and the usual policy and geometry checks. Each step counts against the task
-budget.
+and the usual policy and geometry checks. A stale link refused before scrolling
+can use the task's single re-observation. Calls and dispatched steps still count
+against the task budget.
 
 Open shadow roots and assigned slots participate in observation. Before input,
 the runner verifies the original element and its host, root and slot chain, then

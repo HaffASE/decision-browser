@@ -71,6 +71,32 @@
     if (snapshotActive) publicDuringScan.add(element);
     return true;
   };
+  // A Range does not include nested shadow trees. Check each separately,
+  // sharing a bounded structural scan between the controls and text passes.
+  const deferredRoots = new WeakMap();
+  let remainingProbes = 8 * MAX_NODES;
+  const offscreenRoot = root => {
+    const rect = root.host.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || rect.bottom > 0 && rect.top < innerHeight) return false;
+    const pending = [root];
+    const range = document.createRange();
+    while (pending.length) {
+      const tree = pending.pop();
+      const walker = document.createTreeWalker(tree, NodeFilter.SHOW_ALL);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (remainingProbes <= 0) return false;
+        remainingProbes--;
+        // Nested slots draw their assigned nodes from an already scanned
+        // parent tree. Only the outer host can import content from outside.
+        if (tree === root && node instanceof HTMLSlotElement) return false;
+        if (node.shadowRoot) pending.push(node.shadowRoot);
+      }
+      range.selectNodeContents(tree);
+      const content = range.getBoundingClientRect();
+      if (content.height <= 0 || content.bottom > 0 && content.top < innerHeight) return false;
+    }
+    return true;
+  };
   function* descendants(root, maximum = MAX_NODES, rejectControls = false, skipValues = false) {
     const seen = new Set([root]);
     let count = 0;
@@ -86,21 +112,14 @@
         if (parent.shadowRoot?.mode === 'open') {
           // A documentation page can contain thousands of syntax tokens per
           // embedded example. Defer offscreen components until they scroll in.
+          source = parent.shadowRoot;
           if (goal && maximum === MAX_NODES) {
-            const rect = parent.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0 && (rect.bottom <= 0 || rect.top >= innerHeight)
-              && !parent.shadowRoot.querySelector('slot')) {
-              // A fixed child may be visible even when its host is not.
-              const range = document.createRange();
-              range.selectNodeContents(parent.shadowRoot);
-              const content = range.getBoundingClientRect();
-              if (content.height > 0 && (content.bottom <= 0 || content.top >= innerHeight)) {
-                depthTruncated = true;
-                return;
-              }
+            if (!deferredRoots.has(source)) deferredRoots.set(source, offscreenRoot(source));
+            if (deferredRoots.get(source)) {
+              depthTruncated = true;
+              return;
             }
           }
-          source = parent.shadowRoot;
         }
       }
       const children = assigned?.length ? assigned : source.childNodes;
@@ -173,8 +192,7 @@
       || readableText(element) || element.getAttribute('title') || element.name || element.id).slice(0, MAX_NAME + 1);
   };
   const role = element => (element.getAttribute('role') || '').slice(0, 256).trim().split(/\s+/).find(value => roles.has(value)) || '';
-  // Only the visible label is ever hit-tested and clicked. Bind its native
-  // checkbox and navigation panel as well, including across DOM replacement.
+  // Bind the label's checkbox and navigation panel across approval refreshes.
   const disclosure = element => {
     if (!(element instanceof HTMLLabelElement) || !element.htmlFor
       || !['true', 'false'].includes(element.getAttribute('aria-expanded'))
@@ -183,7 +201,7 @@
     const panel = element.getRootNode().getElementById(element.getAttribute('aria-controls') || '');
     if (!(box instanceof HTMLInputElement) || box.type !== 'checkbox' || box.form || box.name
       || box.hasAttribute('form') || box.matches(':disabled') || privateControl(box)
-      || box.closest('[hidden],[inert],[aria-disabled="true"],[aria-hidden="true"]')
+      || box.closest('label,form,a,button,[role],[contenteditable],[hidden],[inert],[aria-disabled="true"],[aria-hidden="true"]')
       || panel?.tagName !== 'NAV' || !element.getAttribute('aria-label')) return null;
     return {box, panel};
   };
@@ -212,7 +230,8 @@
       control.tagName === 'SELECT' ? Array.from(control.options).slice(0, 256).map(option => [option.value, !!option.selected, !!option.disabled]) : null
     ]);
     return {
-      ...(toggle && {navigationToggle: {checkbox: toggle.box.id, panel: toggle.panel.id, checked: toggle.box.checked}}),
+      ...(toggle && {navigationToggle: {checkbox: elementId(toggle.box),
+        panel: elementId(toggle.panel), checked: toggle.box.checked}}),
       href: element.tagName === 'A' ? element.href : null,
       destination,
       linkTarget: element.tagName === 'A' ? element.target : null,
@@ -327,8 +346,8 @@
   const distantLink = element => {
     if (!element.hasAttribute('href') || element.hasAttribute('download')
       || (element.target && element.target.toLowerCase() !== '_self')
-      || element.origin !== location.origin || element.username || element.password
-      || element.pathname === location.pathname && element.search === location.search
+      || element.protocol !== location.protocol || element.origin !== location.origin
+      || element.username || element.password || element.href === location.href
       || element.closest('form,[contenteditable],[aria-disabled="true"]')) return false;
     const rect = element.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth
@@ -454,16 +473,23 @@
   const matches = new Map();
   const visible = new Set(choices.map(choice => choice.href));
   const query = clean(goal).toLowerCase();
+  const namedInGoal = label => {
+    const needle = label.toLowerCase();
+    for (let at = query.indexOf(needle); at !== -1; at = query.indexOf(needle, at + 1)) {
+      // Include both UTF-16 units of a possible adjacent non-BMP character.
+      const end = at + needle.length;
+      if (!/[\p{L}\p{N}_]$/u.test(query.slice(Math.max(0, at - 2), at))
+        && !/^[\p{L}\p{N}_]/u.test(query.slice(end, end + 2))) return true;
+    }
+    return false;
+  };
   searching = true;
   scanned = 0;
   try {
     for (const element of distant) {
       if (visible.has(element.href)) continue;
       const name = readableText(element, 129);
-      if (name.length < 4 || name.length > 128) continue;
-      const at = query.indexOf(name.toLowerCase());
-      if (at < 0 || /[\p{L}\p{N}_]/u.test(query[at - 1] || '')
-        || /[\p{L}\p{N}_]/u.test(query[at + name.length] || '')) continue;
+      if (name.length < 4 || name.length > 128 || !namedInGoal(name)) continue;
       const chain = lineage(element);
       if (!chain || name.length <= (matches.get(element.href)?.name.length || 0)) continue;
       matches.set(element.href, {element, document, chain, formOwner: null, href: element.href, name});

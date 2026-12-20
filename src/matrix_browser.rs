@@ -354,6 +354,24 @@ pub fn run_task_scenario<T>(
     run_page(url, timeout, true, guard, run)
 }
 
+pub(crate) fn run_navigation_scenario<T>(
+    url: &str,
+    timeout: Duration,
+    guard: &dyn Fn() -> BrowserResult<()>,
+    goal: &str,
+    run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
+) -> BrowserResult<T> {
+    run_page_with_access(
+        url,
+        timeout,
+        true,
+        guard,
+        PageAccess::Interactive,
+        Some(goal),
+        run,
+    )
+}
+
 pub(crate) fn run_extraction_scenario<T>(
     url: &str,
     timeout: Duration,
@@ -373,7 +391,7 @@ pub(crate) fn run_extraction_scenario<T>(
             run,
         )
     } else {
-        run_page_with_access(url, timeout, true, guard, PageAccess::Extraction, run)
+        run_page_with_access(url, timeout, true, guard, PageAccess::Extraction, None, run)
     };
     result.map_err(MatrixPage::extraction_error)
 }
@@ -787,6 +805,7 @@ fn run_page<T>(
         task_scope,
         guard,
         PageAccess::Interactive,
+        None,
         run,
     )
 }
@@ -809,6 +828,7 @@ fn run_page_with_access<T>(
     task_scope: bool,
     guard: &dyn Fn() -> BrowserResult<()>,
     access: PageAccess,
+    navigation_goal: Option<&str>,
     run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
 ) -> BrowserResult<T> {
     guard()?;
@@ -821,8 +841,14 @@ fn run_page_with_access<T>(
         return Err(failure("invalid_start_url"));
     }
     let deadline = Instant::now() + timeout;
-    let mut chrome = OwnedChrome::launch()
-        .map_err(|error| at_browser_stage("chrome_launch", "launch_failed", error))?;
+    // Prefer visible desktop navigation to opening a scripted menu. Choose
+    // the window before loading the page, without resizing existing Chrome.
+    let mut chrome = if navigation_goal.is_some() {
+        OwnedChrome::launch_with_window(true, (1280, 900))
+    } else {
+        OwnedChrome::launch()
+    }
+    .map_err(|error| at_browser_stage("chrome_launch", "launch_failed", error))?;
     let mut retained_page = None;
     let outcome = (|| {
         let endpoint = chrome
@@ -882,7 +908,7 @@ fn run_page_with_access<T>(
             world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
-            navigation_goal: String::new(),
+            navigation_goal: navigation_goal.unwrap_or_default().to_owned(),
             task_scope,
             background_focus_emulation_unavailable: false,
             timings: MatrixPhaseTimings::default(),
@@ -1651,7 +1677,8 @@ impl MatrixPage {
         .map_err(|error| at_browser_stage("action_observation", "route_unconfirmed", error))
     }
 
-    pub(crate) fn set_navigation_goal(&mut self, goal: &str) {
+    #[cfg(test)]
+    fn set_navigation_goal(&mut self, goal: &str) {
         self.navigation_goal = goal.to_owned();
     }
 
@@ -5804,6 +5831,8 @@ mod tests {
                     <a href="/outside" hidden>Hidden guide</a>
                     <a href="https://example.net/">External guide</a>
                     <a href="/download" download>Download guide</a>
+                    <a href="/">This page</a>
+                    <a href='#installation'>Installation</a>
                     <a href="/unused">Private canary</a>
                     <a href="/route-destination" id="guide"><code>Widget.map()</code></a>
                     <div style="height:150vh"></div>`;
@@ -5811,8 +5840,14 @@ mod tests {
             })()"#,
             )?;
             assert!(offered_control(&page.snapshot()?, "Widget.map()")?.is_none());
+            page.set_navigation_goal("Compare 𐐀Widget.map() with Widget.map()𐐀");
+            assert!(offered_control(&page.snapshot()?, "Widget.map()")?.is_none());
+            page.set_navigation_goal("This page and Installation");
+            let fragments = page.snapshot()?;
+            assert!(offered_control(&fragments, "This page")?.is_none());
+            assert!(offered_control(&fragments, "Installation")?.is_some());
             page.set_navigation_goal(
-                "Read Widget.map(), Hidden guide, External guide, Download guide",
+                "Compare MyWidget.map() with Widget.map(), Hidden guide, External guide, Download guide",
             );
             let snapshot = page.snapshot()?;
             let target = offered_control(&snapshot, "Widget.map()")?.unwrap();
@@ -5851,10 +5886,15 @@ mod tests {
     #[ignore = "requires installed sandboxed Chrome"]
     fn navigation_toggle_binds_only_the_standalone_checkbox_and_panel() -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
-        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
-            page.set_navigation_goal("Find the chapter");
-            page.snapshot()?;
-            page.eval(r#"(() => {
+        run_navigation_scenario(
+            &server.url,
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Find the chapter",
+            |page| {
+                page.snapshot()?;
+                assert_eq!(page.eval("innerWidth >= 1200")?, true);
+                page.eval(r#"(() => {
                 document.body.innerHTML = `
                     <label for="box" aria-expanded="false" aria-label="Contents" aria-controls="panel">Open</label>
                     <input id="box" type="checkbox" style="display:none">
@@ -5863,19 +5903,34 @@ mod tests {
                     <form><input type="checkbox" id="other" style="display:none"></form>`;
                 return true;
             })()"#)?;
-            let snapshot = page.snapshot()?;
-            let id = offered_control(&snapshot, "Contents")?.unwrap();
-            assert!(offered_control(&snapshot, "Form setting")?.is_none());
-            assert!(offered_control(&snapshot, "Chapter")?.is_none());
-            page.eval("document.querySelector('#box').replaceWith(document.querySelector('#box').cloneNode());true")?;
-            assert!(page.act("click", &id, None).is_err());
-            assert!(!page.input_started());
-            page.eval("document.querySelector('#box').onchange=()=>document.querySelector('#panel').hidden=false;true")?;
-            page.snapshot()?;
-            page.act("click", &id, None)?;
-            assert!(offered_control(&page.snapshot()?, "Chapter")?.is_some());
-            Ok(())
-        })
+                let snapshot = page.snapshot()?;
+                let id = offered_control(&snapshot, "Contents")?.unwrap();
+                assert!(offered_control(&snapshot, "Form setting")?.is_none());
+                assert!(offered_control(&snapshot, "Chapter")?.is_none());
+                page.eval("document.querySelector('#box').replaceWith(document.querySelector('#box').cloneNode());true")?;
+                assert!(page.act("click", &id, None).is_err());
+                assert!(!page.input_started());
+                page.snapshot()?;
+                let approval = page
+                    .capture_action_approval("click", &id, None, &|| Ok(()))?
+                    .unwrap();
+                page.eval("document.querySelector('#panel').replaceWith(document.querySelector('#panel').cloneNode(true));true")?;
+                assert!(
+                    page.revalidate_action_approval(&approval, &|| Ok(()))
+                        .is_err()
+                );
+                assert!(!page.input_started());
+                page.eval("document.querySelector('#box').onchange=()=>document.querySelector('#panel').hidden=false;true")?;
+                page.snapshot()?;
+                let approval = page
+                    .capture_action_approval("click", &id, None, &|| Ok(()))?
+                    .unwrap();
+                page.revalidate_action_approval(&approval, &|| Ok(()))?;
+                page.act("click", &id, None)?;
+                assert!(offered_control(&page.snapshot()?, "Chapter")?.is_some());
+                Ok(())
+            },
+        )
     }
 
     #[test]
@@ -5888,16 +5943,23 @@ mod tests {
             page.snapshot()?;
             page.eval(r#"(() => {
                 document.body.innerHTML = '<div style="margin-top:180vh" id="example"></div><div id="bar"></div>';
-                document.querySelector('#example').attachShadow({mode:'open'}).innerHTML =
-                    '<pre>' + '<span>token</span>'.repeat(10001) + '</pre>';
+                const example = document.querySelector('#example').attachShadow({mode:'open'});
+                example.innerHTML = '<div></div><pre>' + '<span>token</span>'.repeat(10001) + '</pre>';
+                example.firstChild.attachShadow({mode:'open'}).innerHTML = '<button>Copy code</button>';
                 document.querySelector('#bar').attachShadow({mode:'open'}).innerHTML =
                     '<p>Below</p><button style="position:fixed;top:10px;left:10px">Index</button>';
+                const outer = document.body.appendChild(document.createElement('div')).attachShadow({mode:'open'});
+                const inner = outer.appendChild(document.createElement('div'));
+                inner.style.height = '100px';
+                inner.attachShadow({mode:'open'}).innerHTML =
+                    '<button style="position:fixed;top:60px;left:10px">Contents</button>';
                 return true;
             })()"#)?;
             let snapshot = page.snapshot()?;
             assert_eq!(snapshot["oversized"], false);
             assert_eq!(snapshot["depthTruncated"], true);
             assert!(offered_control(&snapshot, "Index")?.is_some());
+            assert!(offered_control(&snapshot, "Contents")?.is_some());
             page.eval("document.body.innerHTML='<span></span>'.repeat(10001);true")?;
             assert_eq!(page.snapshot()?["oversized"], true);
             Ok(())
