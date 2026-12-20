@@ -5953,6 +5953,9 @@ mod tests {
                 inner.style.height = '100px';
                 inner.attachShadow({mode:'open'}).innerHTML =
                     '<button style="position:fixed;top:60px;left:10px">Contents</button>';
+                const icons = document.body.appendChild(document.createElement('div')).attachShadow({mode:'open'});
+                icons.innerHTML = '<div style="height:100px"><button aria-label="Bookmarks" ' +
+                    'style="position:fixed;top:100px;left:10px;width:40px;height:40px"></button></div>';
                 return true;
             })()"#)?;
             let snapshot = page.snapshot()?;
@@ -5960,6 +5963,7 @@ mod tests {
             assert_eq!(snapshot["depthTruncated"], true);
             assert!(offered_control(&snapshot, "Index")?.is_some());
             assert!(offered_control(&snapshot, "Contents")?.is_some());
+            assert!(offered_control(&snapshot, "Bookmarks")?.is_some());
             page.eval("document.body.innerHTML='<span></span>'.repeat(10001);true")?;
             assert_eq!(page.snapshot()?["oversized"], true);
             Ok(())

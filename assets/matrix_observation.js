@@ -90,6 +90,11 @@
         // parent tree. Only the outer host can import content from outside.
         if (tree === root && node instanceof HTMLSlotElement) return false;
         if (node.shadowRoot) pending.push(node.shadowRoot);
+        // Range can report only the wrapper for an icon-only fixed control.
+        if (node instanceof Element && (node instanceof HTMLLabelElement || node.matches(controlSelector))) {
+          const box = node.getBoundingClientRect();
+          if (box.height > 0 && box.bottom > 0 && box.top < innerHeight) return false;
+        }
       }
       range.selectNodeContents(tree);
       const content = range.getBoundingClientRect();
