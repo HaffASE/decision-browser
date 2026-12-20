@@ -595,6 +595,18 @@ fn run_answering(
     request: Value,
     mut answer: impl FnMut(&Value, usize) -> Value,
 ) -> Run {
+    run_with_form(client, request, |client, scope, index, form| {
+        let decision = answer(scope, index);
+        client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":decision}));
+        client.receive()
+    })
+}
+
+fn run_with_form(
+    client: &mut Client,
+    request: Value,
+    mut respond: impl FnMut(&mut Client, &Value, usize, &Value) -> Value,
+) -> Run {
     let response = client.tool("start_task", json!({"request":request}));
     assert_ne!(response["result"]["isError"], true, "{response}");
     let mut snapshot = response["result"]["structuredContent"].clone();
@@ -624,13 +636,12 @@ fn run_answering(
                     .unwrap()
                     .contains(scope["digest"].as_str().unwrap())
             );
-            let decision = answer(&scope, proposal_index);
-            scopes.push(scope.clone());
-            forms.push(form.clone());
-            client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":decision}));
-            let presented = client.receive();
+            let presented = respond(client, &scope, proposal_index, &form);
+            scopes.push(scope);
+            forms.push(form);
             assert_eq!(presented["id"], 3, "{presented}");
-            snapshot = presented["result"]["structuredContent"].clone();
+            // The worker can finish first and resolve the presentation without
+            // a snapshot. Read the authoritative task state via get_task below.
         } else {
             let terminal = snapshot["result"]["terminal"]
                 .as_str()
@@ -1912,19 +1923,40 @@ fn t15_i07_stale_and_cancel() {
     let fixture = matrix_fixtures::start("article").unwrap();
     let adapter = Adapter::priorities(vec!["Click \"Search articles\"", "Fill \"Search query\""]);
     let mut client = adapter.client();
-    let mut expires = request(&fixture);
-    expires["limits"]["max_seconds"] = json!(3);
-    let expired = run_answering(&mut client, expires, |_, index| {
-        assert_eq!(index, 0);
-        thread::sleep(Duration::from_secs(3));
-        json!({"action":"accept","content":{"reviewed":true}})
-    });
+    // Keep the normal Chrome startup and fill budget. Wait for the server to
+    // settle present_admission before submitting the deliberately late answer.
+    let expired = run_with_form(
+        &mut client,
+        request(&fixture),
+        |client, scope, index, form| {
+            assert_eq!(index, 0);
+            assert_eq!(scope["action_ordinal"], 2);
+            let presented = client
+                .messages
+                .recv_timeout(Duration::from_secs(30))
+                .expect("pending admission did not expire without a form answer");
+            let content = &presented["result"]["structuredContent"];
+            assert!(
+                content["result"]["reason"] == "admission_expired"
+                    || content["error"] == "presentation_resolved",
+                "{presented}"
+            );
+            client.send(json!({
+                "jsonrpc":"2.0","id":form["id"],
+                "result":{"action":"accept","content":{"reviewed":true}}
+            }));
+            presented
+        },
+    );
+    assert_eq!(expired.scopes.len(), 1, "{}", expired.result);
+    assert_eq!(expired.result["terminal"], "blocked", "{}", expired.result);
     assert_eq!(
         expired.result["reason"], "admission_expired",
         "{}",
         expired.result
     );
     assert_eq!(expired.result["usage"]["steps"], 1);
+    assert_eq!(expired.result["artifact_ids"], json!([]));
     assert_eq!(fixture.oracle().unwrap()["observed"], json!([]));
 
     let page = Page::new(

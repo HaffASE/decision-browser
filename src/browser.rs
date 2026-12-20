@@ -3812,38 +3812,47 @@ mod cdp_probe_tests {
     fn short_probe_observes_cancellation_while_the_peer_is_silent() -> BrowserResult<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancelled);
+        let (received, request_seen) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel();
         let peer = thread::spawn(move || -> BrowserResult<()> {
             let (stream, _) = listener.accept()?;
             let mut socket = tungstenite::accept(stream)?;
             let _request = socket.read()?;
-            thread::sleep(Duration::from_millis(20));
-            flag.store(true, Ordering::Release);
+            received.send(())?;
             wait.recv_timeout(Duration::from_secs(2))?;
             Ok(())
         });
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
-        let started = Instant::now();
+        let cancelled_at = std::cell::Cell::new(None);
         let error = cdp
             .call_until(
                 "Runtime.evaluate",
                 json!({"expression":"1"}),
                 None,
-                started + Duration::from_secs(1),
+                Instant::now() + Duration::from_secs(1),
                 &|| {
-                    if cancelled.load(Ordering::Acquire) {
-                        Err(failure("cancelled"))
-                    } else {
-                        Ok(())
+                    if cancelled_at.get().is_some() {
+                        return Err(failure("cancelled"));
                     }
+                    // Arm cancellation after delivery. The next guard poll must
+                    // observe it without a reply or another WebSocket event.
+                    if request_seen.try_recv().is_ok() {
+                        cancelled_at.set(Some(Instant::now()));
+                    }
+                    Ok(())
                 },
             )
             .unwrap_err();
+        let latency = cancelled_at
+            .get()
+            .expect("peer never received the probe")
+            .elapsed();
         release.send(())?;
         assert_eq!(error.to_string(), "cancelled");
-        assert!(started.elapsed() < Duration::from_millis(150));
+        assert!(
+            latency < Duration::from_millis(150),
+            "cancellation took {latency:?}"
+        );
         peer.join().expect("test WebSocket peer panicked")
     }
 
