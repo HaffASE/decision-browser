@@ -340,41 +340,49 @@ content, verified the artifact SHA-256 and made zero model calls.
 
 ## Benchmarks
 
-The [development MCP qualification](docs/benchmarks/2026-12-01-development-mcp/report.md)
-records 1 December first-attempt results on macOS arm64 and emulated Linux
-amd64, including scope-policy stops, independent fixture checks and remaining
-unconfirmed cases.
+### Public navigation with jev-ra
 
-### Published 0.4.0 through MCP
+On 20 December 2026, the development build [`25c270b`](https://github.com/HaffASE/decision-browser/commit/25c270bb0c6d3850c97251cbdc2a814138cb8f13)
+reached the requested page in **71 of 72** attempts. Of those, **70** also
+finished normally. jev-ra 0.2.8 reached **64** pages and finished normally
+on **48**. Each tool ran six goals four times per model in isolated Chrome
+on macOS arm64. The page check compared the final URL and title. It did
+not assess reading comprehension.
 
-The 1 December check confirmed **8/63 first attempts** through the published
-MCP executable with `task_scope`. The standalone runner built from the same
-release source confirmed **63/63**. Product failures include admission-scope
-stops, exhausted budgets, failed checks and uncertain action outcomes.
-The [0.4.0 qualification report](docs/benchmarks/2026-12-01-product-0.4.0/report.md)
-records both execution paths, provider-call counts and every original outcome.
+Each split cell shows **Decision Browser / jev-ra**. The time ratio is
+the median of individual time ratios on pairs where both tools reached
+the page. Values below 1 favour Decision Browser. Costs include failed
+attempts and use API-equivalent rates.
 
-### Live browser matrix for 0.3.0
+| Model | Reached | Normal finish | Timed pairs | Time ratio | API cost (USD) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `jev-1.16.0` | 23 / 20 | 23 / 20 | 20 | 1.094 | 0.00327 / 0.00594 |
+| `gpt-6-luna` | 24 / 24 | 24 / 8 | 24 | 0.959 | 0.01057 / 0.02717 |
+| `gemini-decision-2` | 24 / 20 | 23 / 20 | 20 | 0.922 | 0.01432 / 0.02139 |
+| **Total** | **71 / 64** | **70 / 48** | **64** | **0.985** | **0.02816 / 0.05450** |
 
-**63/63 first attempts passed** across three live APIs. Each model ran all
-21 scenarios in sandboxed Chrome 158 on macOS arm64. Twenty used local
-fixtures. The public scenario verified the About page URL on Python.org.
+The timing result depends on the success criterion. Requiring a normal
+finish from both tools leaves 48 pairs and raises the time ratio to
+**1.051**. Decision Browser finished all 24 GitHub and Rust attempts
+normally. On MDN, one click stopped before input and one attempt reached
+the page but exhausted its step budget. No attempt on this build reported
+`action_outcome_unknown` in the public navigation comparison.
 
-| Route | Model | First attempt | Best verified | Median elapsed | p95 elapsed |
-| --- | --- | ---: | ---: | ---: | ---: |
-| TypeSafe Jev | `jev-1.14.0` | 21/21 | 21/21 | 2.670 s | 5.711 s |
-| OpenAI Decision Luna | `gpt-6-luna` | 21/21 | 21/21 | 2.724 s | 6.270 s |
-| Gemini Decision | `gemini-decision-1` | 21/21 | 21/21 | 3.609 s | 8.905 s |
+[Method, per-site results and limitations](docs/benchmarks/2026-12-20-navigation/report.md) ·
+[Attempt data](docs/benchmarks/2026-12-20-navigation/attempts.csv)
 
-A pass requires the independent page checks, the fixture event checks where
-applicable, and confirmed browser cleanup. Elapsed time includes the browser
-lifecycle and provider calls. The final build needed zero targeted reruns.
-The report preserves the earlier failed attempts and explains the fixes.
-[Live qualification report and results](docs/benchmarks/2026-11-28-live-0.3.0/report.md)
+### Product checks through MCP
 
-![All 16 short scenarios passed on the first attempt for each model.](docs/benchmarks/2026-11-28-live-0.3.0/short.svg)
+Each model verified **14/21** first attempts through `start_task` with
+`task_scope` and no client for action confirmations. On the seven scenarios
+run separately with a scripted approval client, Jev 1.16 and Luna each
+verified **7/7** and Gemini Decision 2 verified **6/7**. These additional
+attempts used synthetic approvals. They do not establish human acceptance.
 
-![All five long workflows passed on the first attempt for each model.](docs/benchmarks/2026-11-28-live-0.3.0/long.svg)
+Earlier runs used different builds and protocols.
+[Development MCP qualification](docs/benchmarks/2026-12-01-development-mcp/report.md) ·
+[Published 0.4.0 through MCP](docs/benchmarks/2026-12-01-product-0.4.0/report.md) ·
+[Live browser matrix for 0.3.0](docs/benchmarks/2026-11-28-live-0.3.0/report.md)
 
 ### Standalone GPT-6.1 Terra
 

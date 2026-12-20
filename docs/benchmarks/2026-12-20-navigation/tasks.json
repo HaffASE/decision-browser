@@ -1,0 +1,44 @@
+[
+  [
+    "python",
+    "https://docs.python.org/3/",
+    "Open the Python Tutorial and stop on its overview page.",
+    "https://docs.python.org/3/tutorial/index.html",
+    "Python Tutorial"
+  ],
+  [
+    "rust",
+    "https://doc.rust-lang.org/book/",
+    "Open the chapter on Understanding Ownership, then open the What Is Ownership? section and stop there.",
+    "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+    "What Is Ownership"
+  ],
+  [
+    "books",
+    "https://books.toscrape.com/",
+    "Open the Travel category, then open the book detail page for It's Only the Himalayas and stop there.",
+    "https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html",
+    "It's Only the Himalayas"
+  ],
+  [
+    "public_mdn_array_map",
+    "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array",
+    "From the Array reference, open the documentation for Array.prototype.map() and read its syntax and return behavior.",
+    "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map",
+    "Array.prototype.map"
+  ],
+  [
+    "public_github_hello_world",
+    "https://docs.github.com/en/get-started/using-github",
+    "Open the Hello World guide from the Using GitHub documentation and read its introduction. Stop on the guide without performing any tutorial actions.",
+    "https://docs.github.com/en/get-started/using-github/hello-world",
+    "Hello World"
+  ],
+  [
+    "public_w3c_accessibility_intro",
+    "https://www.w3.org/WAI/fundamentals/",
+    "From Accessibility Fundamentals, open Introduction to Web Accessibility and read its summary.",
+    "https://www.w3.org/WAI/fundamentals/accessibility-intro/",
+    "Introduction to Web Accessibility"
+  ]
+]
