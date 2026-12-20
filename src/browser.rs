@@ -411,7 +411,14 @@ struct Cdp {
     route_navigation: Option<RouteNavigation>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum LinkWait<'a> {
+    Checked(&'a str),
+    Navigation(&'a str),
+}
+
 struct RouteNavigation {
+    unchecked: bool,
     frame: String,
     initial_loader: String,
     expected: String,
@@ -448,6 +455,18 @@ struct RouteReplacement {
 }
 
 impl RouteNavigation {
+    // A Ping from a discarded loader may never receive loadingFinished.
+    // Only let a response stop blocking observation on a witnessed link
+    // navigation. Neither the ping nor the click proves an external effect.
+    fn left_source_document(&self) -> bool {
+        self.unchecked
+            && !self.invalidated
+            && self.native_default_click
+            && self.anchor_requested
+            && self.network_id.is_some()
+            && self.committed_loader == self.network_id
+    }
+
     fn observe(&mut self, event: &Value) {
         let params = &event["params"];
         match event["method"].as_str() {
@@ -770,9 +789,31 @@ enum PendingNetwork {
     ReadOnlyDocument(String),
     FetchHeaders(String),
     BodyBytes(u64),
+    Ping(String),
+    SourcePing,
+    AnsweredPing,
 }
 
 impl PendingNetwork {
+    fn correlate_ping(&mut self, params: &Value, route: &RouteNavigation) {
+        *self = match self {
+            Self::Ping(url)
+                if route.unchecked
+                    && !route.invalidated
+                    && params["type"] == "Ping"
+                    && params["frameId"] == route.frame
+                    && params["loaderId"] == route.initial_loader
+                    && params["request"]["method"] == "POST"
+                    && params["request"]["url"] == *url
+                    && params.get("redirectResponse").is_none() =>
+            {
+                Self::SourcePing
+            }
+            Self::Ping(_) | Self::SourcePing | Self::AnsweredPing => Self::Loading,
+            _ => return,
+        };
+    }
+
     fn observes_completion(&mut self, method: &str, params: &Value) -> bool {
         match method {
             "Network.loadingFinished" | "Network.loadingFailed" => return true,
@@ -785,6 +826,18 @@ impl PendingNetwork {
                         || !matches!(params["request"]["method"].as_str(), Some("GET" | "HEAD"))) =>
             {
                 *self = Self::Loading;
+            }
+            "Network.responseReceivedExtraInfo"
+                if matches!(self, Self::Ping(_) | Self::SourcePing | Self::AnsweredPing) =>
+            {
+                *self = if matches!(self, Self::SourcePing)
+                    && matches!(params["statusCode"].as_u64(), Some(200..=299))
+                    && params["headers"].is_object()
+                {
+                    Self::AnsweredPing
+                } else {
+                    Self::Loading
+                };
             }
             "Network.responseReceived" => {
                 let length = match self {
@@ -1149,8 +1202,12 @@ impl Cdp {
             // A second interception for this network ID may be a redirect,
             // a response, or a request with changed semantics. Only the
             // original request stage may qualify for supplemental settlement.
-            if let Some(pending @ PendingNetwork::ReadOnlyDocument(_)) =
-                self.pending_network.get_mut(id)
+            if let Some(
+                pending @ (PendingNetwork::ReadOnlyDocument(_)
+                | PendingNetwork::Ping(_)
+                | PendingNetwork::SourcePing
+                | PendingNetwork::AnsweredPing),
+            ) = self.pending_network.get_mut(id)
             {
                 *pending = PendingNetwork::Loading;
             }
@@ -1165,6 +1222,19 @@ impl Cdp {
                             && matches!(http_method, Some("GET" | "HEAD"))
                         {
                             PendingNetwork::ReadOnlyDocument(url.to_owned())
+                        } else if !document_response
+                            && !id.is_empty()
+                            && response_headers.is_none()
+                            && http_method == Some("POST")
+                            && resource_type == Some("Ping")
+                            && event["params"].get("redirectedRequestId").is_none()
+                            && self.route_navigation.as_ref().is_some_and(|route| {
+                                route.unchecked
+                                    && !route.invalidated
+                                    && event["params"]["frameId"] == route.frame
+                            })
+                        {
+                            PendingNetwork::Ping(url.to_owned())
                         } else if !document_response
                             && matches!(
                                 event["params"]["resourceType"].as_str(),
@@ -1391,6 +1461,11 @@ impl Cdp {
             && let Some(id) = event["params"]["requestId"].as_str()
             && let Some(pending) = self.pending_network.get_mut(id)
         {
+            if method == "Network.requestWillBeSent"
+                && let Some(route) = &self.route_navigation
+            {
+                pending.correlate_ping(&event["params"], route);
+            }
             if pending.observes_completion(method, &event["params"]) {
                 self.pending_network.remove(id);
             }
@@ -1444,6 +1519,22 @@ impl Cdp {
         deadline: Instant,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        self.wait_for_network(deadline, guard, false)
+    }
+
+    fn resume_network_settlement(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        self.wait_for_network(Instant::now() + NETWORK_SETTLE_TIMEOUT, guard, true)
+    }
+
+    fn wait_for_network(
+        &mut self,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+        resume: bool,
+    ) -> BrowserResult<()> {
         guard()?;
         if self.origin_filter.is_none() {
             return Ok(());
@@ -1455,7 +1546,7 @@ impl Cdp {
         };
         self.socket.get_ref().set_nonblocking(true)?;
         self.socket.get_mut().deadline = Some(limits.deadline);
-        let result = self.settle_network_with_limits(limits);
+        let result = self.settle_network_with_limits(limits, resume);
         self.socket.get_mut().deadline = None;
         self.socket.get_ref().set_nonblocking(false)?;
         result
@@ -1492,9 +1583,40 @@ impl Cdp {
             && self.pending_network.is_empty()
     }
 
-    fn settle_network_with_limits(&mut self, limits: ProbeLimits<'_>) -> BrowserResult<()> {
+    // Called only once the socket and quiet window have both drained. Do not
+    // discard evidence while another request or command can invalidate it.
+    fn drained_after_quiet_window(&mut self) -> bool {
+        if !self.filter_commands.is_empty() || !self.document_responses.is_empty() {
+            return false;
+        }
+        if !self.pending_network.is_empty()
+            && self
+                .route_navigation
+                .as_ref()
+                .is_some_and(RouteNavigation::left_source_document)
+            && self
+                .pending_network
+                .values()
+                .all(|p| matches!(p, PendingNetwork::AnsweredPing))
+        {
+            self.pending_network.clear();
+        }
+        self.pending_network.is_empty()
+    }
+
+    fn settle_network_with_limits(
+        &mut self,
+        limits: ProbeLimits<'_>,
+        resume: bool,
+    ) -> BrowserResult<()> {
         let deadline = limits.deadline;
-        let mut quiet_since = Instant::now();
+        // Immediately after action settlement, drain queued events before
+        // reusing that quiet window. New effects always start a fresh one.
+        let mut quiet_since = (!resume
+            || !self.pending_network.is_empty()
+            || !self.filter_commands.is_empty()
+            || !self.document_responses.is_empty())
+        .then(Instant::now);
         loop {
             (limits.guard)()?;
             if Instant::now() >= deadline {
@@ -1508,9 +1630,8 @@ impl Cdp {
                         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
                     ) =>
                 {
-                    if self.pending_network.is_empty()
-                        && self.filter_commands.is_empty()
-                        && quiet_since.elapsed() >= Duration::from_millis(150)
+                    if quiet_since.is_none_or(|time| time.elapsed() >= Duration::from_millis(150))
+                        && self.drained_after_quiet_window()
                     {
                         return Ok(());
                     }
@@ -1536,11 +1657,12 @@ impl Cdp {
                         ));
                 self.process_network_event(&event, Some(limits))?;
                 if completing || pausing_effect {
-                    quiet_since = Instant::now();
+                    quiet_since = Some(Instant::now());
                 }
                 if self.pending_network.is_empty()
                     && self.filter_commands.is_empty()
-                    && quiet_since.elapsed() >= Duration::from_millis(150)
+                    && self.document_responses.is_empty()
+                    && quiet_since.is_some_and(|time| time.elapsed() >= Duration::from_millis(150))
                 {
                     return Ok(());
                 }
@@ -3302,6 +3424,7 @@ mod cdp_probe_tests {
             (7, "action-binding", "invalid_click", false),
         ] {
             let mut route = RouteNavigation {
+                unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
                 expected: "https://example.test/details".to_owned(),
@@ -3342,6 +3465,7 @@ mod cdp_probe_tests {
             ),
         ] {
             let mut route = RouteNavigation {
+                unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
                 expected: expected.to_owned(),
@@ -3404,6 +3528,7 @@ mod cdp_probe_tests {
             Some(("abort_reply_error", json!("other error"))),
         ] {
             let mut route = RouteNavigation {
+                unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "before".to_owned(),
                 expected: URL.to_owned(),
@@ -3451,6 +3576,168 @@ mod cdp_probe_tests {
             );
             assert!(!route.replacement_committed());
         }
+    }
+
+    #[test]
+    fn only_answered_pings_from_the_departed_document_can_stop_blocking_observation()
+    -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let cases = [
+            "before_commit",
+            "after_commit",
+            "checked",
+            "xhr",
+            "frame",
+            "loader",
+            "redirect",
+            "status",
+            "other_session",
+            "other_id",
+            "other_url",
+            "duplicate",
+            "no_click",
+            "other_commit",
+            "invalidated",
+            "no_receipt",
+            "normal_response",
+        ];
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for _ in cases {
+                socket.read()?;
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
+        cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
+        for case in cases {
+            let expected = "https://example.test/target";
+            cdp.route_navigation = Some(RouteNavigation {
+                unchecked: case != "checked",
+                frame: "main".into(),
+                initial_loader: "old".into(),
+                expected: expected.into(),
+                native_default_click: case != "no_click",
+                anchor_requested: true,
+                context: 7,
+                binding: "test".into(),
+                click_reports: 1,
+                network_id: Some("dest".into()),
+                committed_loader: None,
+                document: None,
+                invalidated: case == "invalidated",
+            });
+            let request = json!({"method":"POST","url":"https://example.test/seen"});
+            let kind = if case == "xhr" { "XHR" } else { "Ping" };
+            cdp.process_network_event(&json!({"sessionId":"owned","method":"Fetch.requestPaused","params":{
+                "requestId":"paused","networkId":"ping","frameId":"main","resourceType":kind,"request":request
+            }}),None)?;
+            let mut sent = json!({"requestId":"ping","type":kind,"request":request,"frameId":"main","loaderId":"old"});
+            match case {
+                "frame" => sent["frameId"] = json!("subframe"),
+                "loader" => sent["loaderId"] = json!("dest"),
+                "redirect" => sent["redirectResponse"] = json!({}),
+                "other_url" => sent["request"]["url"] = json!("https://example.test/different"),
+                _ => {}
+            }
+            cdp.process_network_event(
+                &json!({"sessionId":"owned","method":"Network.requestWillBeSent","params":sent}),
+                None,
+            )?;
+            let receipt = json!({
+                "sessionId":if case=="other_session" {"other"} else {"owned"},
+                "method":"Network.responseReceivedExtraInfo","params":{
+                    "requestId":if case=="other_id" {"different"} else {"ping"},
+                    "statusCode":if case=="status" {403} else {201},"headers":{}
+                }
+            });
+            let commit = json!({"sessionId":"owned","method":"Page.frameNavigated","params":{
+                "frame":{"id":"main","url":expected,"loaderId":if case=="other_commit" {"another"} else {"dest"}}
+            }});
+            if case == "after_commit" {
+                cdp.process_network_event(&commit, None)?;
+            }
+            if case != "no_receipt" {
+                cdp.process_network_event(&receipt, None)?;
+            }
+            if case == "duplicate" {
+                cdp.process_network_event(&receipt, None)?;
+            }
+            if case == "normal_response" {
+                cdp.process_network_event(&json!({"sessionId":"owned","method":"Network.responseReceived","params":{"requestId":"ping"}}),None)?;
+            }
+            assert!(!cdp.drained_after_quiet_window(), "guard reply outstanding");
+            cdp.process_network_event(
+                &json!({"id":cdp.next_id,"sessionId":"owned","result":{}}),
+                None,
+            )?;
+            if case != "after_commit" {
+                assert!(
+                    !cdp.drained_after_quiet_window(),
+                    "source document still active"
+                );
+                cdp.process_network_event(&commit, None)?;
+            }
+            cdp.pending_network
+                .insert("other".into(), PendingNetwork::Loading);
+            assert!(!cdp.drained_after_quiet_window());
+            assert!(cdp.pending_network.contains_key("ping"));
+            cdp.pending_network.remove("other");
+            assert_eq!(
+                cdp.drained_after_quiet_window(),
+                matches!(case, "before_commit" | "after_commit"),
+                "{case}"
+            );
+            cdp.pending_network.clear();
+        }
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn resuming_settlement_drains_queued_writes_and_restarts_quiet_time() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (finished, wait_finished) = std::sync::mpsc::channel();
+        let (connected, wait_connected) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            wait_connected.recv_timeout(Duration::from_secs(3))?;
+            socket.send(Message::Text(
+                json!({"sessionId":"owned","method":"Fetch.requestPaused","params":{
+                    "requestId":"interception","networkId":"write","resourceType":"XHR",
+                    "request":{"method":"POST","url":"https://example.test/form"}
+                }})
+                .to_string()
+                .into(),
+            ))?;
+            let command: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+            assert_eq!(command["method"], "Fetch.continueRequest");
+            socket.send(Message::Text(
+                json!({"id":command["id"],"result":{}}).to_string().into(),
+            ))?;
+            socket.send(Message::Text(json!({"sessionId":"owned","method":"Network.loadingFinished","params":{"requestId":"write"}}).to_string().into()))?;
+            wait_finished.recv_timeout(Duration::from_secs(3))?;
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
+        cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
+        cdp.socket
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(2)))?;
+        connected.send(())?;
+        assert_eq!(cdp.socket.get_ref().peek(&mut [0u8; 1])?, 1);
+        let started = Instant::now();
+        cdp.resume_network_settlement(&|| Ok(()))?;
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        assert!(cdp.pending_network.is_empty());
+        assert!(cdp.filter_commands.is_empty());
+        finished.send(())?;
+        peer.join().expect("test WebSocket peer panicked")
     }
 
     #[test]

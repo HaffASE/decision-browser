@@ -1690,9 +1690,37 @@ impl MatrixPage {
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
+        self.snapshot_with_settlement(guard, false)
+    }
+
+    // The caller uses this once, immediately after a successful ordinary action
+    // in the isolated navigation workflow. CDP still drains queued network work.
+    pub(crate) fn snapshot_after_action_guarded(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        let resume = self.task_scope
+            && !self.navigation_goal.is_empty()
+            && !self.observed_url.is_empty()
+            && self.input_phase == "completed";
+        self.snapshot_with_settlement(guard, resume)
+    }
+
+    fn snapshot_with_settlement(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+        resume: bool,
+    ) -> BrowserResult<Value> {
         let stage = self.observation_stage();
         (|| {
-            self.settle_network(Some(guard), None)?;
+            if resume {
+                let started = Instant::now();
+                let result = self.cdp.resume_network_settlement(guard);
+                self.timings.settle += started.elapsed();
+                result?;
+            } else {
+                self.settle_network(Some(guard), None)?;
+            }
             let started = Instant::now();
             let result = self.observe_with_guard(guard);
             self.timings.observe += started.elapsed();
@@ -2370,6 +2398,7 @@ impl MatrixPage {
         &mut self,
         target: &str,
         expected: &str,
+        unchecked: bool,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         let (frame, loader) = self.main_frame_identity(guard)?;
@@ -2393,6 +2422,7 @@ impl MatrixPage {
             Ok(_) => {}
         }
         self.cdp.route_navigation = Some(super::RouteNavigation {
+            unchecked,
             frame,
             initial_loader: loader,
             expected: expected.to_owned(),
@@ -2479,7 +2509,14 @@ impl MatrixPage {
         expected_route: Option<&str>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
-        self.act_guarded_with_precondition(operation, target, value, expected_route, None, guard)
+        self.act_guarded_with_precondition(
+            operation,
+            target,
+            value,
+            expected_route.map(super::LinkWait::Checked),
+            None,
+            guard,
+        )
     }
 
     pub(crate) fn act_guarded_with_precondition(
@@ -2487,10 +2524,13 @@ impl MatrixPage {
         operation: &str,
         target: &str,
         value: Option<&str>,
-        expected_route: Option<&str>,
+        link: Option<super::LinkWait<'_>>,
         precondition: Option<&ActionPrecondition>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        let expected_route = link.map(|route| match route {
+            super::LinkWait::Checked(url) | super::LinkWait::Navigation(url) => url,
+        });
         self.input_started = false;
         self.input_phase = "before_input";
         self.completed_route = false;
@@ -2541,7 +2581,12 @@ impl MatrixPage {
                 && self.cdp.filter_commands.is_empty()
                 && self.cdp.document_responses.is_empty()
             {
-                self.watch_route_click(target, expected, guard)?;
+                self.watch_route_click(
+                    target,
+                    expected,
+                    matches!(link, Some(super::LinkWait::Navigation(_))),
+                    guard,
+                )?;
             }
             self.dispatch_guarded(
                 operation,
@@ -3576,6 +3621,7 @@ mod tests {
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
         cdp.origin_filter = Some(("owned".to_owned(), ORIGIN.to_owned()));
         cdp.route_navigation = Some(super::super::RouteNavigation {
+            unchecked: false,
             frame: "main".to_owned(),
             initial_loader: "initial".to_owned(),
             expected: EXPECTED.to_owned(),
@@ -5798,6 +5844,40 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_snapshot_resumes_settlement_only_after_a_completed_action() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_navigation_scenario(
+            &server.url,
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Read this page",
+            |page| {
+                let before = page.phase_timings().settle;
+                let initial = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_eq!(initial["url"], format!("{}/", server.url));
+                assert!(page.phase_timings().settle - before >= Duration::from_millis(150));
+
+                page.act_guarded("wait", "", None, &|| Ok(()))?;
+                let before = page.phase_timings().settle;
+                let resumed = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                let resumed_settlement = page.phase_timings().settle - before;
+                assert_eq!(resumed["url"], initial["url"]);
+
+                let before = page.phase_timings().settle;
+                page.snapshot_guarded(&|| Ok(()))?;
+                let fresh_settlement = page.phase_timings().settle - before;
+                assert!(fresh_settlement >= Duration::from_millis(150));
+                assert!(
+                    resumed_settlement < fresh_settlement,
+                    "resumed={resumed_settlement:?} fresh={fresh_settlement:?}"
+                );
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
     fn navigation_snapshot_waits_for_pending_styles_and_checks_live_url() -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_task_scenario(
@@ -6091,6 +6171,50 @@ mod tests {
             assert!(page.read_public_checks(&[json!({"kind":"route","expected":destination})])?);
             Ok(())
         })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_waits_for_one_slow_direct_get_and_observes_the_destination() -> BrowserResult<()>
+    {
+        use std::sync::atomic::Ordering;
+        let server = HttpProbe::start_with_route_delay(None, Duration::from_millis(3400))?;
+        let expected = format!("{}/route-destination", server.url);
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                let initial = page.snapshot()?;
+                let target = offered_control(&initial, "Details")?
+                    .ok_or_else(|| failure("route control missing"))?;
+                page.act_guarded_with_precondition(
+                    "click",
+                    &target,
+                    None,
+                    Some(super::super::LinkWait::Navigation(&expected)),
+                    None,
+                    &|| Ok(()),
+                )?;
+                assert_eq!(page.input_phase(), "completed");
+                // Settlement alone never supplies route verification evidence.
+                assert_eq!(page.recovery_evidence().effect_correlation, "unknown");
+                assert_eq!(page.recovery_evidence().route_basis, "none");
+                let destination = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_ne!(destination["url"], initial["url"]);
+                assert_eq!(destination["url"], expected);
+                assert!(destination.to_string().contains("Exact destination"));
+                assert_eq!(
+                    page.eval("({press:Number(sessionStorage.press),release:Number(sessionStorage.release)})")?,
+                    json!({"press":1,"release":1})
+                );
+                Ok(())
+            },
+        )?;
+        assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
+        assert_eq!(server.posts.load(Ordering::Acquire), 0);
+        Ok(())
     }
 
     #[test]
