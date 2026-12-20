@@ -1,4 +1,4 @@
-(() => {
+((goal = '') => {
   globalThis.__matrixSettle?.stop();
   const MAX_NODES = 10000;
   const MAX_TEXT = 18000;
@@ -16,9 +16,10 @@
   let oversized = false;
   let depthTruncated = false;
   let snapshotActive = true;
+  let searching = false;
   const visit = () => {
     if (snapshotActive && ++scanned > MAX_NODES) {
-      oversized = true;
+      if (!searching) oversized = true;
       throw STOP_SCAN;
     }
   };
@@ -38,8 +39,10 @@
   };
   const sameLineage = (left, right) => left && right && left.length === right.length
     && left.every((entry, index) => entry.every((node, field) => node === right[index][field]));
+  const publicDuringScan = new WeakSet();
   const publicElement = element => {
     if (!element?.isConnected || element.ownerDocument !== document) return false;
+    if (snapshotActive && publicDuringScan.has(element)) return true;
     const pending = [element];
     const seen = new Set();
     while (pending.length) {
@@ -64,6 +67,8 @@
       }
       pending.push(ancestor.parentNode, ancestor.assignedSlot);
     }
+    // The observation is synchronous. Dispatch must always recheck live ancestry.
+    if (snapshotActive) publicDuringScan.add(element);
     return true;
   };
   function* descendants(root, maximum = MAX_NODES, rejectControls = false, skipValues = false) {
@@ -78,7 +83,25 @@
       let assigned;
       if (parent instanceof Element) {
         if (parent.localName === 'slot') assigned = parent.assignedNodes();
-        if (parent.shadowRoot?.mode === 'open') source = parent.shadowRoot;
+        if (parent.shadowRoot?.mode === 'open') {
+          // A documentation page can contain thousands of syntax tokens per
+          // embedded example. Defer offscreen components until they scroll in.
+          if (goal && maximum === MAX_NODES) {
+            const rect = parent.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0 && (rect.bottom <= 0 || rect.top >= innerHeight)
+              && !parent.shadowRoot.querySelector('slot')) {
+              // A fixed child may be visible even when its host is not.
+              const range = document.createRange();
+              range.selectNodeContents(parent.shadowRoot);
+              const content = range.getBoundingClientRect();
+              if (content.height > 0 && (content.bottom <= 0 || content.top >= innerHeight)) {
+                depthTruncated = true;
+                return;
+              }
+            }
+          }
+          source = parent.shadowRoot;
+        }
       }
       const children = assigned?.length ? assigned : source.childNodes;
       for (let index = 0; index < children.length; index++) {
@@ -119,6 +142,7 @@
       }
     } catch (error) {
       if (error !== STOP_TEXT) throw error;
+      if (searching) return '';
       if (snapshotActive) oversized = true;
     }
     return clean(parts.join('')).slice(0, maximum);
@@ -149,11 +173,26 @@
       || readableText(element) || element.getAttribute('title') || element.name || element.id).slice(0, MAX_NAME + 1);
   };
   const role = element => (element.getAttribute('role') || '').slice(0, 256).trim().split(/\s+/).find(value => roles.has(value)) || '';
+  // Only the visible label is ever hit-tested and clicked. Bind its native
+  // checkbox and navigation panel as well, including across DOM replacement.
+  const disclosure = element => {
+    if (!(element instanceof HTMLLabelElement) || !element.htmlFor
+      || !['true', 'false'].includes(element.getAttribute('aria-expanded'))
+      || element.closest('form,a,button,[role],[contenteditable]')) return null;
+    const box = element.control;
+    const panel = element.getRootNode().getElementById(element.getAttribute('aria-controls') || '');
+    if (!(box instanceof HTMLInputElement) || box.type !== 'checkbox' || box.form || box.name
+      || box.hasAttribute('form') || box.matches(':disabled') || privateControl(box)
+      || box.closest('[hidden],[inert],[aria-disabled="true"],[aria-hidden="true"]')
+      || panel?.tagName !== 'NAV' || !element.getAttribute('aria-label')) return null;
+    return {box, panel};
+  };
   const editable = element => element.hasAttribute('contenteditable') && element.isContentEditable
     && !parentInView(element)?.isContentEditable && element.getAttribute('aria-readonly') !== 'true';
   const current = element => editable(element) ? readableText(element)
     : element.type === 'checkbox' || element.type === 'radio' ? String(element.checked) : element.value;
   const effect = element => {
+    const toggle = disclosure(element);
     const form = element.form;
     const controlCount = form?.elements.length || 0;
     const controls = Array.from({length: Math.min(controlCount, 257)}, (_, index) => form.elements[index]);
@@ -163,7 +202,8 @@
     const destination = form ? [owner.hasAttribute('formaction') ? owner.formAction : form.action,
       owner.hasAttribute('formmethod') ? owner.formMethod : form.method,
       owner.hasAttribute('formtarget') ? owner.formTarget : form.target] : null;
-    const signals = [label(element), element.id, element.name, form?.id, form?.name, submitter && label(submitter), submitter?.id, submitter?.name]
+    const signals = [label(element), element.id, element.name, toggle?.box.id, toggle?.panel.id,
+      form?.id, form?.name, submitter && label(submitter), submitter?.id, submitter?.name]
       .filter(Boolean).map(value => clean(value).slice(0, MAX_NAME));
     const formState = controls.slice(0, 256).map(control => [
       control.tagName, control.type, control.name, !!control.disabled,
@@ -172,6 +212,7 @@
       control.tagName === 'SELECT' ? Array.from(control.options).slice(0, 256).map(option => [option.value, !!option.selected, !!option.disabled]) : null
     ]);
     return {
+      ...(toggle && {navigationToggle: {checkbox: toggle.box.id, panel: toggle.panel.id, checked: toggle.box.checked}}),
       href: element.tagName === 'A' ? element.href : null,
       destination,
       linkTarget: element.tagName === 'A' ? element.target : null,
@@ -196,6 +237,8 @@
     && element.form instanceof HTMLFormElement ? element.form : null;
   const validTarget = descriptor => descriptor?.document === document
     && descriptor.element.isConnected && publicElement(descriptor.element)
+    && (!descriptor.toggle || (descriptor.toggle.box === descriptor.element.control
+      && descriptor.toggle.panel === disclosure(descriptor.element)?.panel))
     && descriptor.formOwner === nativeFormOwner(descriptor.element)
     && sameLineage(descriptor.chain, lineage(descriptor.element));
   const target = id => {
@@ -273,26 +316,46 @@
   delete globalThis.__matrixNodes;
   globalThis.__matrixIds ??= new WeakMap();
   globalThis.__matrixNextId ??= 0;
+  const elementId = element => {
+    if (!globalThis.__matrixIds.has(element)) globalThis.__matrixIds.set(element, `e${++globalThis.__matrixNextId}`);
+    return globalThis.__matrixIds.get(element);
+  };
   globalThis.__matrixFormIds ??= new WeakMap();
   globalThis.__matrixNextFormId ??= 0;
   const choices = [];
+  const distant = [];
+  const distantLink = element => {
+    if (!element.hasAttribute('href') || element.hasAttribute('download')
+      || (element.target && element.target.toLowerCase() !== '_self')
+      || element.origin !== location.origin || element.username || element.password
+      || element.pathname === location.pathname && element.search === location.search
+      || element.closest('form,[contenteditable],[aria-disabled="true"]')) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth
+      && (rect.bottom <= 0 || rect.top >= innerHeight);
+  };
   const formOwners = new Map();
   let snapshotSize = 0;
   try {
     for (const element of descendants(document.documentElement)) {
-      if (!(element instanceof Element) || !element.matches(controlSelector)) continue;
+      if (!(element instanceof Element)) continue;
+      const toggle = goal && disclosure(element);
+      if (!toggle && !element.matches(controlSelector)) continue;
       if (oversized) break;
       const isEditable = editable(element);
       const native = element.matches('a[href],button,input,textarea,select');
-      if (!native && !isEditable && !role(element)) continue;
+      if (!native && !isEditable && !role(element) && !toggle) continue;
       const state = geometry(element);
-      if (!state) continue;
-      let id = globalThis.__matrixIds.get(element);
-      if (!id) { id = `e${++globalThis.__matrixNextId}`; globalThis.__matrixIds.set(element, id); }
+      if (!state) {
+        if (goal && element instanceof HTMLAnchorElement && distant.length < 768
+          && distantLink(element)) distant.push(element);
+        continue;
+      }
+      const id = elementId(element);
       const chain = lineage(element);
       if (!chain) continue;
       const owner = nativeFormOwner(element);
-      const descriptor = {element, document, chain, formOwner: owner};
+      const descriptor = {element, document, chain, formOwner: owner, toggle};
       targets.set(id, descriptor);
       descriptorByElement.set(element, descriptor);
       const nativeEditable = ((element.tagName === 'INPUT' && !['button', 'submit', 'checkbox', 'radio', 'range', 'file'].includes(element.type))
@@ -368,6 +431,9 @@
     viewportText(node, start, middle, parts);
     viewportText(node, middle, end, parts);
   };
+  // The text pass revisits the same tree. Bound it independently and keep
+  // the hard control-discovery limit for genuinely oversized documents.
+  if (goal) scanned = 0;
   try {
     for (const textNode of descendants(document.body || document.documentElement, MAX_NODES, false, true)) {
       if (textNode.nodeType !== Node.TEXT_NODE) continue;
@@ -383,8 +449,49 @@
     if (error !== STOP_SCAN && error !== STOP_TEXT) throw error;
     textTruncated = true;
   }
+  // Keep unseen page data local to this isolated world. The provider can
+  // request a scroll only for a rendered link explicitly named in the goal.
+  const matches = new Map();
+  const visible = new Set(choices.map(choice => choice.href));
+  const query = clean(goal).toLowerCase();
+  searching = true;
+  scanned = 0;
+  try {
+    for (const element of distant) {
+      if (visible.has(element.href)) continue;
+      const name = readableText(element, 129);
+      if (name.length < 4 || name.length > 128) continue;
+      const at = query.indexOf(name.toLowerCase());
+      if (at < 0 || /[\p{L}\p{N}_]/u.test(query[at - 1] || '')
+        || /[\p{L}\p{N}_]/u.test(query[at + name.length] || '')) continue;
+      const chain = lineage(element);
+      if (!chain || name.length <= (matches.get(element.href)?.name.length || 0)) continue;
+      matches.set(element.href, {element, document, chain, formOwner: null, href: element.href, name});
+    }
+  } catch (error) {
+    if (error !== STOP_SCAN) throw error;
+  }
+  searching = false;
   snapshotActive = false;
+  const links = [...matches.values()].sort((a, b) => b.name.length - a.name.length).slice(0, 4);
+  const sourceUrl = location.href;
+  const reveals = new Map();
+  for (const link of links) {
+    const id = `scroll-${elementId(link.element)}`;
+    const choice = {id, operation: 'scroll', label: link.name};
+    snapshotSize += JSON.stringify(choice).length;
+    if (choices.length >= 4096 || snapshotSize > 1000000) break;
+    reveals.set(id, link);
+    choices.push(choice);
+  }
+  globalThis.__matrixReveal = id => {
+    const link = reveals.get(id);
+    if (location.href !== sourceUrl || !validTarget(link) || link.element.href !== link.href
+      || !distantLink(link.element) || readableText(link.element, 129) !== link.name) return false;
+    link.element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+    return true;
+  };
   return {url: location.href, text: textParts.map(clean).filter(Boolean).join('\n').slice(0, MAX_TEXT),
     textTruncated, depthTruncated, choices, oversized,
     scroll: {x: scrollX, y: scrollY, up: scrollY > 0, down: scrollY + innerHeight < document.documentElement.scrollHeight}};
-})()
+})

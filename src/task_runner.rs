@@ -932,6 +932,13 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
         let label = choice["label"].as_str().unwrap_or_default();
         let current = choice["current"].as_str().unwrap_or_default();
         match operation {
+            "scroll" => actions.push(Action {
+                operation: operation.to_owned(),
+                target: target.to_owned(),
+                value: Some("reveal".to_owned()),
+                preparation_label: None,
+                description: format!("Scroll to the link {label:?} to bring it into view"),
+            }),
             "fill" => {
                 let provided = supplied_field_value(choice, values);
                 if let Some(value) = provided.and_then(Value::as_str).filter(|v| *v != current) {
@@ -1018,6 +1025,13 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                     } else {
                         format!("Check {label:?} (currently unchecked)")
                     }
+                } else if choice["effect"]["navigationToggle"].is_object() {
+                    let verb = if choice["effect"]["ariaState"]["expanded"] == "true" {
+                        "Close"
+                    } else {
+                        "Open"
+                    };
+                    format!("{verb} navigation — click {label:?}")
                 } else {
                     let path = choice["effect"]["href"]
                         .as_str()
@@ -1182,6 +1196,7 @@ fn proposal(snapshot: &Value, action: &Action) -> BrowserResult<Value> {
         (action.operation == "fill" && choice["editable"] == true)
             || (action.operation == "click"
                 && choice["effect"]["href"].is_null()
+                && !(choice["tag"] == "LABEL" && choice["effect"]["navigationToggle"].is_object())
                 && !(choice["tag"] == "INPUT"
                     && matches!(choice["inputType"].as_str(), Some("checkbox" | "radio"))))
     });
@@ -1482,6 +1497,12 @@ pub(crate) fn execute_with_existing_tab(
                         .evidence
                         .push("browser:background_focus_emulation_unavailable".to_owned());
                 }
+                if mode == "isolated"
+                    && session.is_some()
+                    && request["require_confirmation"] != true
+                {
+                    page.set_navigation_goal(goal);
+                }
                 let mut history = Vec::<String>::new();
                 let mut page_history = PageHistory::default();
                 let mut done_recovery = DoneRecovery::Available;
@@ -1504,7 +1525,7 @@ pub(crate) fn execute_with_existing_tab(
                     if checking_route {
                         page.wait_for_route_change(&|| alive(budget.deadline))?;
                     }
-                    let mut snapshot = page.snapshot()?;
+                    let mut snapshot = page.snapshot_guarded(&|| alive(budget.deadline))?;
                     snapshot_sequence += 1;
                     let oversized = snapshot["oversized"] == true;
                     if oversized && !(can_verify_large_destination && unobserved_input) {
@@ -1803,7 +1824,7 @@ pub(crate) fn execute_with_existing_tab(
                         // The provider may have responded after completion or after
                         // the bound form changed. Reobserve before consuming the
                         // single submission opportunity.
-                        let fresh = page.snapshot()?;
+                        let fresh = page.snapshot_guarded(&|| alive(budget.deadline))?;
                         snapshot_sequence += 1;
                         // This is a pre-input observation, so the large-route
                         // exception for an unobserved dispatched input cannot apply.
@@ -3473,6 +3494,37 @@ mod tests {
             assert_eq!(seen.len(), 500);
         }
     }
+    #[test]
+    fn navigation_proposals_keep_reveal_and_activation_separate() {
+        let mut page = json!({"url":"https://example.org/", "choices":[
+            {"id":"scroll-e1","operation":"scroll","label":"Chapter title"},
+            {"id":"e2","operation":"click","tag":"LABEL","label":"Toggle contents",
+                "effect":{"navigationToggle":{"checkbox":"box","panel":"index","checked":false},
+                    "ariaState":{"expanded":"false"}}}
+        ]});
+        let offered = actions(&page, &json!({}), false).unwrap();
+        let reveal = proposal(&page, &offered[0]).unwrap();
+        assert_eq!(reveal["operation"], "scroll");
+        assert_eq!(reveal["input_value"], "reveal");
+        assert_eq!(reveal["destination_url"], page["url"]);
+        let toggle = &offered[1];
+        assert!(toggle.description.starts_with("Open navigation"));
+        assert_eq!(
+            proposal(&page, toggle).unwrap()["classification"],
+            "ordinary"
+        );
+        page["choices"][1]["effect"]["signals"] = json!(["Delete account"]);
+        assert_eq!(
+            proposal(&page, toggle).unwrap_err().to_string(),
+            "consequential_action_blocked"
+        );
+        page["choices"][1]["effect"] = json!({});
+        assert_eq!(
+            proposal(&page, toggle).unwrap()["classification"],
+            "unresolved"
+        );
+    }
+
     #[test]
     fn opaque_clicks_are_explicitly_unresolved_and_link_paths_disambiguate_labels() {
         let snapshot = json!({"url":"https://example.org/", "choices":[
