@@ -5935,6 +5935,33 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_finds_late_links_and_matches_complete_unicode_words() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.snapshot()?;
+            page.eval(
+                r#"(() => {
+                document.body.innerHTML = '<div style="height:180vh"></div>' +
+                    '<a href="/guide">Guide</a><a href="/intro">Café</a>' +
+                    '<a href="/earlier">Earlier link</a> '.repeat(800) +
+                    '<a href="/later">Later chapter</a>';
+                return true;
+            })()"#,
+            )?;
+            page.set_navigation_goal("Read Later chapter");
+            let late = page.snapshot()?;
+            assert_eq!(late["oversized"], false);
+            assert!(offered_control(&late, "Later chapter")?.is_some());
+            page.set_navigation_goal("Read Cafe\u{301}, q\u{301}Guide and Guide\u{203f}book");
+            let unicode = page.snapshot()?;
+            assert!(offered_control(&unicode, "Café")?.is_some());
+            assert!(offered_control(&unicode, "Guide")?.is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
     fn navigation_defers_large_offscreen_components_but_keeps_fixed_controls() -> BrowserResult<()>
     {
         let server = HttpProbe::start(None)?;
@@ -5964,6 +5991,10 @@ mod tests {
             assert!(offered_control(&snapshot, "Index")?.is_some());
             assert!(offered_control(&snapshot, "Contents")?.is_some());
             assert!(offered_control(&snapshot, "Bookmarks")?.is_some());
+            page.eval("document.querySelector('#example').style.cssText='position:absolute;left:150vw;top:0';true")?;
+            let horizontal = page.snapshot()?;
+            assert_eq!(horizontal["oversized"], false);
+            assert!(offered_control(&horizontal, "Bookmarks")?.is_some());
             page.eval("document.body.innerHTML='<span></span>'.repeat(10001);true")?;
             assert_eq!(page.snapshot()?["oversized"], true);
             Ok(())

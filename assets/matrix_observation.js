@@ -75,9 +75,11 @@
   // sharing a bounded structural scan between the controls and text passes.
   const deferredRoots = new WeakMap();
   let remainingProbes = 8 * MAX_NODES;
+  const intersectsViewport = rect => rect.bottom > 0 && rect.top < innerHeight
+    && rect.right > 0 && rect.left < innerWidth;
   const offscreenRoot = root => {
     const rect = root.host.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0 || rect.bottom > 0 && rect.top < innerHeight) return false;
+    if (rect.width <= 0 || rect.height <= 0 || intersectsViewport(rect)) return false;
     const pending = [root];
     const range = document.createRange();
     while (pending.length) {
@@ -93,12 +95,12 @@
         // Range can report only the wrapper for an icon-only fixed control.
         if (node instanceof Element && (node instanceof HTMLLabelElement || node.matches(controlSelector))) {
           const box = node.getBoundingClientRect();
-          if (box.height > 0 && box.bottom > 0 && box.top < innerHeight) return false;
+          if (box.width > 0 && box.height > 0 && intersectsViewport(box)) return false;
         }
       }
       range.selectNodeContents(tree);
       const content = range.getBoundingClientRect();
-      if (content.height <= 0 || content.bottom > 0 && content.top < innerHeight) return false;
+      if (content.width <= 0 || content.height <= 0 || intersectsViewport(content)) return false;
     }
     return true;
   };
@@ -371,8 +373,9 @@
       if (!native && !isEditable && !role(element) && !toggle) continue;
       const state = geometry(element);
       if (!state) {
-        if (goal && element instanceof HTMLAnchorElement && distant.length < 768
-          && distantLink(element)) distant.push(element);
+        // Both discovery and the separate label scan are bounded by MAX_NODES.
+        // Unrelated links near the top must not crowd out a later goal match.
+        if (goal && element instanceof HTMLAnchorElement && distantLink(element)) distant.push(element);
         continue;
       }
       const id = elementId(element);
@@ -477,14 +480,15 @@
   // request a scroll only for a rendered link explicitly named in the goal.
   const matches = new Map();
   const visible = new Set(choices.map(choice => choice.href));
-  const query = clean(goal).toLowerCase();
+  const matchText = text => text.normalize('NFC').toLowerCase().normalize('NFC');
+  const query = matchText(clean(goal));
   const namedInGoal = label => {
-    const needle = label.toLowerCase();
+    const needle = matchText(label);
     for (let at = query.indexOf(needle); at !== -1; at = query.indexOf(needle, at + 1)) {
       // Include both UTF-16 units of a possible adjacent non-BMP character.
       const end = at + needle.length;
-      if (!/[\p{L}\p{N}_]$/u.test(query.slice(Math.max(0, at - 2), at))
-        && !/^[\p{L}\p{N}_]/u.test(query.slice(end, end + 2))) return true;
+      if (!/[\p{L}\p{N}\p{M}\p{Pc}]$/u.test(query.slice(Math.max(0, at - 2), at))
+        && !/^[\p{L}\p{N}\p{M}\p{Pc}]/u.test(query.slice(end, end + 2))) return true;
     }
     return false;
   };
