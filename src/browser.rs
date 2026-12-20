@@ -418,6 +418,9 @@ pub(crate) enum LinkWait<'a> {
 }
 
 struct RouteNavigation {
+    // Network and Fetch are independent CDP domains. Keep one early
+    // announcement for this click. Ambiguous or missing matches keep waiting.
+    announced_ping: Option<(String, String)>,
     unchecked: bool,
     frame: String,
     initial_loader: String,
@@ -455,6 +458,21 @@ struct RouteReplacement {
 }
 
 impl RouteNavigation {
+    fn source_ping<'a>(&self, params: &'a Value) -> Option<&'a str> {
+        if self.unchecked
+            && !self.invalidated
+            && params["type"] == "Ping"
+            && params["frameId"] == self.frame
+            && params["loaderId"] == self.initial_loader
+            && params["request"]["method"] == "POST"
+            && params.get("redirectResponse").is_none()
+        {
+            params["request"]["url"].as_str()
+        } else {
+            None
+        }
+    }
+
     // A Ping from a discarded loader may never receive loadingFinished.
     // Only let a response stop blocking observation on a witnessed link
     // navigation. Neither the ping nor the click proves an external effect.
@@ -797,18 +815,7 @@ enum PendingNetwork {
 impl PendingNetwork {
     fn correlate_ping(&mut self, params: &Value, route: &RouteNavigation) {
         *self = match self {
-            Self::Ping(url)
-                if route.unchecked
-                    && !route.invalidated
-                    && params["type"] == "Ping"
-                    && params["frameId"] == route.frame
-                    && params["loaderId"] == route.initial_loader
-                    && params["request"]["method"] == "POST"
-                    && params["request"]["url"] == *url
-                    && params.get("redirectResponse").is_none() =>
-            {
-                Self::SourcePing
-            }
+            Self::Ping(url) if route.source_ping(params) == Some(url.as_str()) => Self::SourcePing,
             Self::Ping(_) | Self::SourcePing | Self::AnsweredPing => Self::Loading,
             _ => return,
         };
@@ -1199,6 +1206,10 @@ impl Cdp {
                 |pending| matches!(pending, PendingNetwork::ReadOnlyDocument(initial) if initial == url),
             );
         if let Some(id) = network_id {
+            let announced = self
+                .route_navigation
+                .as_mut()
+                .and_then(|route| route.announced_ping.take_if(|(known, _)| known == id));
             // A second interception for this network ID may be a redirect,
             // a response, or a request with changed semantics. Only the
             // original request stage may qualify for supplemental settlement.
@@ -1234,7 +1245,11 @@ impl Cdp {
                                     && event["params"]["frameId"] == route.frame
                             })
                         {
-                            PendingNetwork::Ping(url.to_owned())
+                            match announced {
+                                Some((_, sent)) if sent == url => PendingNetwork::SourcePing,
+                                Some(_) => PendingNetwork::Loading,
+                                None => PendingNetwork::Ping(url.to_owned()),
+                            }
                         } else if !document_response
                             && matches!(
                                 event["params"]["resourceType"].as_str(),
@@ -1346,6 +1361,27 @@ impl Cdp {
             && let Some(route) = self.route_navigation.as_mut()
         {
             route.observe(event);
+            if route.unchecked
+                && let Some(id) = event["params"]["requestId"].as_str()
+                && event["method"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("Network."))
+            {
+                if route
+                    .announced_ping
+                    .as_ref()
+                    .is_some_and(|(known, _)| known == id)
+                {
+                    if event["method"] != "Network.requestWillBeSentExtraInfo" {
+                        route.announced_ping = None;
+                    }
+                } else if event["method"] == "Network.requestWillBeSent"
+                    && !self.pending_network.contains_key(id)
+                    && let Some(url) = route.source_ping(&event["params"])
+                {
+                    route.announced_ping = Some((id.to_owned(), url.to_owned()));
+                }
+            }
         }
         if let Some(document) = self.extraction.as_mut()
             && event["sessionId"] == document.session
@@ -3424,6 +3460,7 @@ mod cdp_probe_tests {
             (7, "action-binding", "invalid_click", false),
         ] {
             let mut route = RouteNavigation {
+                announced_ping: None,
                 unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
@@ -3465,6 +3502,7 @@ mod cdp_probe_tests {
             ),
         ] {
             let mut route = RouteNavigation {
+                announced_ping: None,
                 unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
@@ -3528,6 +3566,7 @@ mod cdp_probe_tests {
             Some(("abort_reply_error", json!("other error"))),
         ] {
             let mut route = RouteNavigation {
+                announced_ping: None,
                 unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "before".to_owned(),
@@ -3586,6 +3625,11 @@ mod cdp_probe_tests {
         let cases = [
             "before_commit",
             "after_commit",
+            "early",
+            "early_wrong_url",
+            "early_redirect",
+            "early_wrong_loader",
+            "early_finished",
             "checked",
             "xhr",
             "frame",
@@ -3616,6 +3660,7 @@ mod cdp_probe_tests {
         for case in cases {
             let expected = "https://example.test/target";
             cdp.route_navigation = Some(RouteNavigation {
+                announced_ping: None,
                 unchecked: case != "checked",
                 frame: "main".into(),
                 initial_loader: "old".into(),
@@ -3632,21 +3677,31 @@ mod cdp_probe_tests {
             });
             let request = json!({"method":"POST","url":"https://example.test/seen"});
             let kind = if case == "xhr" { "XHR" } else { "Ping" };
-            cdp.process_network_event(&json!({"sessionId":"owned","method":"Fetch.requestPaused","params":{
+            let pause = json!({"sessionId":"owned","method":"Fetch.requestPaused","params":{
                 "requestId":"paused","networkId":"ping","frameId":"main","resourceType":kind,"request":request
-            }}),None)?;
+            }});
             let mut sent = json!({"requestId":"ping","type":kind,"request":request,"frameId":"main","loaderId":"old"});
             match case {
                 "frame" => sent["frameId"] = json!("subframe"),
-                "loader" => sent["loaderId"] = json!("dest"),
-                "redirect" => sent["redirectResponse"] = json!({}),
-                "other_url" => sent["request"]["url"] = json!("https://example.test/different"),
+                "loader" | "early_wrong_loader" => sent["loaderId"] = json!("dest"),
+                "redirect" | "early_redirect" => sent["redirectResponse"] = json!({}),
+                "other_url" | "early_wrong_url" => {
+                    sent["request"]["url"] = json!("https://example.test/different")
+                }
                 _ => {}
             }
-            cdp.process_network_event(
-                &json!({"sessionId":"owned","method":"Network.requestWillBeSent","params":sent}),
-                None,
-            )?;
+            let announcement =
+                json!({"sessionId":"owned","method":"Network.requestWillBeSent","params":sent});
+            if case.starts_with("early") {
+                cdp.process_network_event(&announcement, None)?;
+                if case == "early_finished" {
+                    cdp.process_network_event(&json!({"sessionId":"owned","method":"Network.loadingFinished","params":{"requestId":"ping"}}), None)?;
+                }
+                cdp.process_network_event(&pause, None)?;
+            } else {
+                cdp.process_network_event(&pause, None)?;
+                cdp.process_network_event(&announcement, None)?;
+            }
             let receipt = json!({
                 "sessionId":if case=="other_session" {"other"} else {"owned"},
                 "method":"Network.responseReceivedExtraInfo","params":{
@@ -3688,7 +3743,7 @@ mod cdp_probe_tests {
             cdp.pending_network.remove("other");
             assert_eq!(
                 cdp.drained_after_quiet_window(),
-                matches!(case, "before_commit" | "after_commit"),
+                matches!(case, "before_commit" | "after_commit" | "early"),
                 "{case}"
             );
             cdp.pending_network.clear();

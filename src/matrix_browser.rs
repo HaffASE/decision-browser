@@ -2422,6 +2422,7 @@ impl MatrixPage {
             Ok(_) => {}
         }
         self.cdp.route_navigation = Some(super::RouteNavigation {
+            announced_ping: None,
             unchecked,
             frame,
             initial_loader: loader,
@@ -2558,6 +2559,12 @@ impl MatrixPage {
                     return Err(failure("target semantics changed after snapshot"));
                 }
                 self.validate_action_identity(approval, guard)?;
+            }
+            // The page can enqueue effects while the model is deciding.
+            // Finish those with the source document still alive, before
+            // installing the click witness or sending any input.
+            if matches!(link, Some(super::LinkWait::Navigation(_))) {
+                self.cdp.resume_network_settlement(guard)?;
             }
             let probe = self.prepare_ui_probe(operation, target, guard)?;
             if operation == "click"
@@ -3621,6 +3628,7 @@ mod tests {
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
         cdp.origin_filter = Some(("owned".to_owned(), ORIGIN.to_owned()));
         cdp.route_navigation = Some(super::super::RouteNavigation {
+            announced_ping: None,
             unchecked: false,
             frame: "main".to_owned(),
             initial_loader: "initial".to_owned(),
@@ -5740,6 +5748,9 @@ mod tests {
                             if request.starts_with("POST ") {
                                 posted.fetch_add(1, Ordering::AcqRel);
                             }
+                            if request.starts_with("POST /before-link ") {
+                                thread::sleep(Duration::from_millis(400));
+                            }
                             if request.starts_with("GET /events ")
                                 || request.starts_with("GET /slow-image ")
                             {
@@ -6214,6 +6225,52 @@ mod tests {
         )?;
         assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
         assert_eq!(server.posts.load(Ordering::Acquire), 0);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_drains_a_write_queued_during_the_decision_before_input() -> BrowserResult<()> {
+        use std::sync::atomic::Ordering;
+        let server = HttpProbe::start(None)?;
+        let expected = format!("{}/route-destination", server.url);
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                let target = offered_control(&page.snapshot()?, "Details")?
+                    .ok_or_else(|| failure("route control missing"))?;
+                page.eval(
+                    r#"(() => {
+                    let ready = false;
+                    fetch('/before-link',{method:'POST'}).then(() => { ready = true; });
+                    document.addEventListener('mousedown', () => {sessionStorage.ready = ready;});
+                    return true;
+                })()"#,
+                )?;
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while page.cdp.pending_network.is_empty() && Instant::now() < deadline {
+                    page.eval("true")?;
+                }
+                assert!(!page.cdp.pending_network.is_empty());
+                page.act_guarded_with_precondition(
+                    "click",
+                    &target,
+                    None,
+                    Some(super::super::LinkWait::Navigation(&expected)),
+                    None,
+                    &|| Ok(()),
+                )?;
+                let snapshot = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_eq!(snapshot["url"], expected);
+                assert_eq!(page.eval("sessionStorage.ready")?, "true");
+                Ok(())
+            },
+        )?;
+        assert_eq!(server.posts.load(Ordering::Acquire), 1);
+        assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
         Ok(())
     }
 
