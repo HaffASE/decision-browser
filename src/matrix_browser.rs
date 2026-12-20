@@ -5907,6 +5907,15 @@ mod tests {
                 let id = offered_control(&snapshot, "Contents")?.unwrap();
                 assert!(offered_control(&snapshot, "Form setting")?.is_none());
                 assert!(offered_control(&snapshot, "Chapter")?.is_none());
+                page.eval("document.querySelector('label').removeAttribute('aria-label');true")?;
+                assert_eq!(
+                    offered_control(&page.snapshot()?, "Open")?,
+                    Some(id.clone())
+                );
+                page.eval(
+                    "document.querySelector('label').setAttribute('aria-label','Contents');true",
+                )?;
+                page.snapshot()?;
                 page.eval("document.querySelector('#box').replaceWith(document.querySelector('#box').cloneNode());true")?;
                 assert!(page.act("click", &id, None).is_err());
                 assert!(!page.input_started());
@@ -5939,7 +5948,7 @@ mod tests {
         let server = HttpProbe::start(None)?;
         run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
             page.set_navigation_goal(
-                "Read Later chapter, API reference, Side panel and Private name",
+                "Read Later chapter, API reference, Side panel, Private guide and Private name",
             );
             page.snapshot()?;
             page.eval(
@@ -5951,6 +5960,7 @@ mod tests {
                     <a href="/guide">Later chapter</a>
                     <a href="/api" id="api" aria-label="API reference">↗</a>
                     <span hidden id="secret">Private name</span>
+                    <div aria-hidden="true"><a href="/hidden" aria-label="Private guide">↗</a></div>
                     <a href="/private" aria-labelledby="secret">↗</a>`;
                 return true;
             })()"#,
@@ -5965,6 +5975,7 @@ mod tests {
                 .collect();
             assert_eq!(labels, ["Later chapter", "API reference", "Side panel"]);
             assert!(!snapshot.to_string().contains("Private name"));
+            assert!(!snapshot.to_string().contains("Private guide"));
             let api = offered_control(&snapshot, "API reference")?.unwrap();
             page.eval("document.querySelector('#api').setAttribute('aria-label','Changed');true")?;
             assert!(page.act("scroll", &api, Some("reveal")).is_err());
@@ -5987,16 +5998,17 @@ mod tests {
             page.eval(
                 r#"(() => {
                 document.body.innerHTML = '<div style="height:180vh"></div>' +
-                    '<a href="/guide">Guide</a><a href="/intro">Café</a>' +
+                    '<a href="/guide">Guide</a><a href="/intro">Café</a><a href="/api">API</a>' +
                     '<a href="/earlier">Earlier link</a> '.repeat(800) +
                     '<a href="/later">Later chapter</a>';
                 return true;
             })()"#,
             )?;
-            page.set_navigation_goal("Read Later chapter");
+            page.set_navigation_goal("Read Later chapter and API");
             let late = page.snapshot()?;
             assert_eq!(late["oversized"], false);
             assert!(offered_control(&late, "Later chapter")?.is_some());
+            assert!(offered_control(&late, "API")?.is_some());
             page.set_navigation_goal("Read Cafe\u{301}, q\u{301}Guide and Guide\u{203f}book");
             let unicode = page.snapshot()?;
             assert!(offered_control(&unicode, "Café")?.is_some());

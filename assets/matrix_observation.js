@@ -199,6 +199,13 @@
       || readableText(element) || element.getAttribute('title') || element.name || element.id).slice(0, MAX_NAME + 1);
   };
   const role = element => (element.getAttribute('role') || '').slice(0, 256).trim().split(/\s+/).find(value => roles.has(value)) || '';
+  // Navigation hints must have a public name, never a DOM id or URL fallback.
+  const navigationName = element => {
+    if (!publicElement(element)) return '';
+    const aria = element.getAttribute('aria-label');
+    if (aria && aria.length > MAX_NAME) return '';
+    return referencedName(element) || clean(aria) || readableText(element, 129);
+  };
   // Bind the label's checkbox and navigation panel across approval refreshes.
   const disclosure = element => {
     if (!(element instanceof HTMLLabelElement) || !element.htmlFor
@@ -209,7 +216,7 @@
     if (!(box instanceof HTMLInputElement) || box.type !== 'checkbox' || box.form || box.name
       || box.hasAttribute('form') || box.matches(':disabled') || privateControl(box)
       || box.closest('label,form,a,button,[role],[contenteditable],[hidden],[inert],[aria-disabled="true"],[aria-hidden="true"]')
-      || panel?.tagName !== 'NAV' || !element.getAttribute('aria-label')) return null;
+      || panel?.tagName !== 'NAV' || !navigationName(element)) return null;
     return {box, panel};
   };
   const editable = element => element.hasAttribute('contenteditable') && element.isContentEditable
@@ -479,12 +486,6 @@
   // request a scroll only for a rendered link explicitly named in the goal.
   const matches = new Map();
   const matchText = text => text.normalize('NFC').toLowerCase().normalize('NFC');
-  // Match public names only. Do not use an unseen DOM id or URL as a label.
-  const linkName = element => {
-    const aria = element.getAttribute('aria-label');
-    if (aria && aria.length > MAX_NAME) return '';
-    return referencedName(element) || clean(aria) || readableText(element, 129);
-  };
   const linkKey = (href, name) => JSON.stringify([href, matchText(name)]);
   const visible = new Set();
   if (distant.length) {
@@ -507,8 +508,8 @@
   scanned = 0;
   try {
     for (const element of distant) {
-      const name = linkName(element);
-      if (name.length < 4 || name.length > 128 || !namedInGoal(name)) continue;
+      const name = navigationName(element);
+      if (!name || name.length > 128 || !namedInGoal(name)) continue;
       const key = linkKey(element.href, name);
       if (visible.has(key) || matches.has(key)) continue;
       const chain = lineage(element);
@@ -533,7 +534,7 @@
   globalThis.__matrixReveal = id => {
     const link = reveals.get(id);
     if (location.href !== sourceUrl || !validTarget(link) || link.element.href !== link.href
-      || !distantLink(link.element) || linkName(link.element) !== link.name) return false;
+      || !distantLink(link.element) || navigationName(link.element) !== link.name) return false;
     link.element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
     return true;
   };
