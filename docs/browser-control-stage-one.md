@@ -62,8 +62,9 @@ it can invoke page scripts. Replacing the checkbox, panel or label invalidates
 the approval.
 The runner can also offer up to four scroll choices for rendered same-origin
 links named in the goal, including links to other fragments of the page.
-Matching happens inside the isolated world. The
-scroll choice exports the matching label and an opaque ID. It cannot activate
+The observer matches rendered text or a public accessible name inside the
+isolated world. Links outside either viewport axis can qualify. The scroll
+choice exports the matching label and an opaque ID. It cannot activate
 the link. Clicking requires a fresh visible target, a separate model decision
 and the usual policy and geometry checks. A stale link refused before scrolling
 can use the task's single re-observation. Calls and dispatched steps still count

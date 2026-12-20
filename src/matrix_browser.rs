@@ -5935,6 +5935,51 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_reveals_distinct_accessible_links_on_either_axis() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.set_navigation_goal(
+                "Read Later chapter, API reference, Side panel and Private name",
+            );
+            page.snapshot()?;
+            page.eval(
+                r#"(() => {
+                document.body.innerHTML = `
+                    <a href="/guide">Home</a>
+                    <a href="/side" style="position:absolute;left:150vw;top:10px">Side panel</a>
+                    <div style="height:160vh"></div>
+                    <a href="/guide">Later chapter</a>
+                    <a href="/api" id="api" aria-label="API reference">↗</a>
+                    <span hidden id="secret">Private name</span>
+                    <a href="/private" aria-labelledby="secret">↗</a>`;
+                return true;
+            })()"#,
+            )?;
+            let snapshot = page.snapshot()?;
+            let labels: Vec<_> = snapshot["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["operation"] == "scroll")
+                .map(|c| c["label"].as_str().unwrap())
+                .collect();
+            assert_eq!(labels, ["Later chapter", "API reference", "Side panel"]);
+            assert!(!snapshot.to_string().contains("Private name"));
+            let api = offered_control(&snapshot, "API reference")?.unwrap();
+            page.eval("document.querySelector('#api').setAttribute('aria-label','Changed');true")?;
+            assert!(page.act("scroll", &api, Some("reveal")).is_err());
+            assert!(!page.input_started());
+            let side = offered_control(&page.snapshot()?, "Side panel")?.unwrap();
+            page.act("scroll", &side, Some("reveal"))?;
+            assert_eq!(page.eval("scrollX > 0")?, true);
+            let fresh = page.snapshot()?;
+            assert_ne!(offered_control(&fresh, "Side panel")?.unwrap(), side);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
     fn navigation_finds_late_links_and_matches_complete_unicode_words() -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {

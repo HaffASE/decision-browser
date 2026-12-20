@@ -357,8 +357,7 @@
       || element.username || element.password || element.href === location.href
       || element.closest('form,[contenteditable],[aria-disabled="true"]')) return false;
     const rect = element.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth
-      && (rect.bottom <= 0 || rect.top >= innerHeight);
+    return rect.width > 0 && rect.height > 0 && !intersectsViewport(rect);
   };
   const formOwners = new Map();
   let snapshotSize = 0;
@@ -479,8 +478,20 @@
   // Keep unseen page data local to this isolated world. The provider can
   // request a scroll only for a rendered link explicitly named in the goal.
   const matches = new Map();
-  const visible = new Set(choices.map(choice => choice.href));
   const matchText = text => text.normalize('NFC').toLowerCase().normalize('NFC');
+  // Match public names only. Do not use an unseen DOM id or URL as a label.
+  const linkName = element => {
+    const aria = element.getAttribute('aria-label');
+    if (aria && aria.length > MAX_NAME) return '';
+    return referencedName(element) || clean(aria) || readableText(element, 129);
+  };
+  const linkKey = (href, name) => JSON.stringify([href, matchText(name)]);
+  const visible = new Set();
+  if (distant.length) {
+    for (const choice of choices) {
+      if (choice.href) visible.add(linkKey(choice.href, choice.label));
+    }
+  }
   const query = matchText(clean(goal));
   const namedInGoal = label => {
     const needle = matchText(label);
@@ -496,12 +507,12 @@
   scanned = 0;
   try {
     for (const element of distant) {
-      if (visible.has(element.href)) continue;
-      const name = readableText(element, 129);
+      const name = linkName(element);
       if (name.length < 4 || name.length > 128 || !namedInGoal(name)) continue;
+      const key = linkKey(element.href, name);
+      if (visible.has(key) || matches.has(key)) continue;
       const chain = lineage(element);
-      if (!chain || name.length <= (matches.get(element.href)?.name.length || 0)) continue;
-      matches.set(element.href, {element, document, chain, formOwner: null, href: element.href, name});
+      if (chain) matches.set(key, {element, document, chain, formOwner: null, href: element.href, name});
     }
   } catch (error) {
     if (error !== STOP_SCAN) throw error;
@@ -522,7 +533,7 @@
   globalThis.__matrixReveal = id => {
     const link = reveals.get(id);
     if (location.href !== sourceUrl || !validTarget(link) || link.element.href !== link.href
-      || !distantLink(link.element) || readableText(link.element, 129) !== link.name) return false;
+      || !distantLink(link.element) || linkName(link.element) !== link.name) return false;
     link.element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
     return true;
   };
