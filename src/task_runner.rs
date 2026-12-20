@@ -1,7 +1,7 @@
 use crate::browser::{
     BrowserResult, ExistingTabPresentation, MatrixPage, NetworkGuardCommandError, RecoveryEvidence,
     RouteReconciliation, browser_diagnostics, run_existing_task_scenario_with_presentation,
-    run_extraction_scenario, run_task_scenario,
+    run_extraction_scenario, run_navigation_scenario, run_task_scenario,
 };
 use crate::native_policy::{Classification, classify, validate_url};
 use crate::provider::Provider;
@@ -308,6 +308,12 @@ struct Action {
     value: Option<String>,
     description: String,
     preparation_label: Option<String>,
+}
+
+impl Action {
+    fn is_reveal(&self) -> bool {
+        self.operation == "scroll" && self.value.as_deref() == Some("reveal")
+    }
 }
 
 struct Budget {
@@ -932,6 +938,13 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
         let label = choice["label"].as_str().unwrap_or_default();
         let current = choice["current"].as_str().unwrap_or_default();
         match operation {
+            "scroll" => actions.push(Action {
+                operation: operation.to_owned(),
+                target: target.to_owned(),
+                value: Some("reveal".to_owned()),
+                preparation_label: None,
+                description: format!("Scroll to the link {label:?} to bring it into view"),
+            }),
             "fill" => {
                 let provided = supplied_field_value(choice, values);
                 if let Some(value) = provided.and_then(Value::as_str).filter(|v| *v != current) {
@@ -1018,6 +1031,13 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                     } else {
                         format!("Check {label:?} (currently unchecked)")
                     }
+                } else if choice["effect"]["navigationToggle"].is_object() {
+                    let verb = if choice["effect"]["ariaState"]["expanded"] == "true" {
+                        "Close"
+                    } else {
+                        "Open"
+                    };
+                    format!("{verb} navigation — click {label:?}")
                 } else {
                     let path = choice["effect"]["href"]
                         .as_str()
@@ -1149,7 +1169,11 @@ fn proposal(snapshot: &Value, action: &Action) -> BrowserResult<Value> {
     let mut destination = document_url;
     let mut semantics = json!([action.operation, action.target]);
     if let Some(choice) = choice {
-        signals.push(choice["label"].as_str().unwrap_or_default().to_owned());
+        // Revealing an offscreen link only scrolls the current document.
+        // Activation gets a fresh proposal with the visible link's full effect.
+        if !action.is_reveal() {
+            signals.push(choice["label"].as_str().unwrap_or_default().to_owned());
+        }
         let effect = &choice["effect"];
         if effect["download"] == true {
             return reject("unsupported_operation");
@@ -1504,7 +1528,7 @@ pub(crate) fn execute_with_existing_tab(
                     if checking_route {
                         page.wait_for_route_change(&|| alive(budget.deadline))?;
                     }
-                    let mut snapshot = page.snapshot()?;
+                    let mut snapshot = page.snapshot_guarded(&|| alive(budget.deadline))?;
                     snapshot_sequence += 1;
                     let oversized = snapshot["oversized"] == true;
                     if oversized && !(can_verify_large_destination && unobserved_input) {
@@ -1803,7 +1827,7 @@ pub(crate) fn execute_with_existing_tab(
                         // The provider may have responded after completion or after
                         // the bound form changed. Reobserve before consuming the
                         // single submission opportunity.
-                        let fresh = page.snapshot()?;
+                        let fresh = page.snapshot_guarded(&|| alive(budget.deadline))?;
                         snapshot_sequence += 1;
                         // This is a pre-input observation, so the large-route
                         // exception for an unobserved dispatched input cannot apply.
@@ -2141,7 +2165,12 @@ pub(crate) fn execute_with_existing_tab(
                         proof.driver = page.recovery_evidence();
                         proof.note_error(error.as_ref());
                         active_recovery_proof.set(Some(proof));
-                        if matches!(selected.operation.as_str(), "scroll" | "wait") {
+                        // An explicit refusal before scrolling is a stale target.
+                        // Never retry a wheel event or an uncertain dispatch.
+                        if selected.operation == "wait"
+                            || selected.operation == "scroll"
+                                && (!selected.is_reveal() || page.input_started())
+                        {
                             return Err(error);
                         }
                         let dispatch = if page.input_phase() == "completed" {
@@ -2288,6 +2317,11 @@ pub(crate) fn execute_with_existing_tab(
                     presentation,
                     run_page,
                 )
+            } else if mode == "isolated"
+                && session.is_some()
+                && request["require_confirmation"] != true
+            {
+                run_navigation_scenario(url, timeout, &guard, goal, run_page)
             } else {
                 run_task_scenario(url, timeout, &guard, run_page)
             }
@@ -3473,6 +3507,47 @@ mod tests {
             assert_eq!(seen.len(), 500);
         }
     }
+    #[test]
+    fn navigation_proposals_keep_reveal_and_activation_separate() {
+        let mut page = json!({"url":"https://example.org/", "choices":[
+            {"id":"scroll-e1","operation":"scroll","label":"Delete account"},
+            {"id":"e2","operation":"click","tag":"LABEL","label":"Toggle contents",
+                "effect":{"navigationToggle":{"checkbox":"box","panel":"index","checked":false},
+                    "ariaState":{"expanded":"false"}}}
+        ]});
+        let offered = actions(&page, &json!({}), false).unwrap();
+        let reveal = proposal(&page, &offered[0]).unwrap();
+        assert_eq!(reveal["operation"], "scroll");
+        assert_eq!(reveal["input_value"], "reveal");
+        assert_eq!(reveal["destination_url"], page["url"]);
+        assert_eq!(reveal["classification"], "ordinary");
+        let visible = json!({"url": page["url"], "choices":[
+            {"id":"e1","operation":"click","tag":"A","label":"Delete account",
+              "effect":{"href":"https://example.org/guide"}}
+        ]});
+        let clicks = actions(&visible, &json!({}), false).unwrap();
+        assert_eq!(
+            proposal(&visible, &clicks[0]).unwrap_err().to_string(),
+            "consequential_action_blocked"
+        );
+        let toggle = &offered[1];
+        assert!(toggle.description.starts_with("Open navigation"));
+        assert_eq!(
+            proposal(&page, toggle).unwrap()["classification"],
+            "unresolved"
+        );
+        page["choices"][1]["effect"]["signals"] = json!(["Delete account"]);
+        assert_eq!(
+            proposal(&page, toggle).unwrap_err().to_string(),
+            "consequential_action_blocked"
+        );
+        page["choices"][1]["effect"] = json!({});
+        assert_eq!(
+            proposal(&page, toggle).unwrap()["classification"],
+            "unresolved"
+        );
+    }
+
     #[test]
     fn opaque_clicks_are_explicitly_unresolved_and_link_paths_disambiguate_labels() {
         let snapshot = json!({"url":"https://example.org/", "choices":[

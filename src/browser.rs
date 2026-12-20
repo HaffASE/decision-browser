@@ -20,7 +20,7 @@ pub(crate) use matrix_browser::RouteReconciliationPrerequisite;
 pub(crate) use matrix_browser::{
     ActionPrecondition, BrowserDiagnostic, ExistingTabPresentation, FormActionPrecondition,
     RecoveryEvidence, RouteReconciliation, browser_diagnostics, explicit_existing_chrome_available,
-    run_existing_task_scenario_with_presentation, run_extraction_scenario,
+    run_existing_task_scenario_with_presentation, run_extraction_scenario, run_navigation_scenario,
 };
 pub use matrix_browser::{
     MatrixPage, MatrixPhaseTimings, existing_chrome_available, run_existing_task_scenario,
@@ -1427,7 +1427,9 @@ impl Cdp {
     /// Drain request-stage pauses and wait for their network completions before
     /// observing the next action. Pending commands are never replayed.
     fn settle_network(&mut self) -> BrowserResult<()> {
-        self.settle_network_with_limits(None)
+        // Use the same bounded poll as guarded observations. A blocking read
+        // would extend the 150 ms quiet window to the socket's receive timeout.
+        self.settle_network_guarded(&|| Ok(()))
     }
 
     fn settle_network_guarded(
@@ -1453,7 +1455,7 @@ impl Cdp {
         };
         self.socket.get_ref().set_nonblocking(true)?;
         self.socket.get_mut().deadline = Some(limits.deadline);
-        let result = self.settle_network_with_limits(Some(limits));
+        let result = self.settle_network_with_limits(limits);
         self.socket.get_mut().deadline = None;
         self.socket.get_ref().set_nonblocking(false)?;
         result
@@ -1490,19 +1492,11 @@ impl Cdp {
             && self.pending_network.is_empty()
     }
 
-    fn settle_network_with_limits(&mut self, limits: Option<ProbeLimits<'_>>) -> BrowserResult<()> {
-        if self.origin_filter.is_none() {
-            return Ok(());
-        }
-        let deadline = limits.map_or_else(
-            || self.deadline.min(Instant::now() + NETWORK_SETTLE_TIMEOUT),
-            |limits| limits.deadline,
-        );
+    fn settle_network_with_limits(&mut self, limits: ProbeLimits<'_>) -> BrowserResult<()> {
+        let deadline = limits.deadline;
         let mut quiet_since = Instant::now();
         loop {
-            if let Some(limits) = limits {
-                (limits.guard)()?;
-            }
+            (limits.guard)()?;
             if Instant::now() >= deadline {
                 return Err(NetworkSettlementTimeout.into());
             }
@@ -1520,13 +1514,11 @@ impl Cdp {
                     {
                         return Ok(());
                     }
-                    if limits.is_some() {
-                        thread::sleep(
-                            deadline
-                                .saturating_duration_since(Instant::now())
-                                .min(Duration::from_millis(2)),
-                        );
-                    }
+                    thread::sleep(
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(Duration::from_millis(2)),
+                    );
                     continue;
                 }
                 Err(error) => return Err(error.into()),
@@ -1542,7 +1534,7 @@ impl Cdp {
                             event["params"]["request"]["method"].as_str(),
                             Some("GET" | "HEAD" | "OPTIONS")
                         ));
-                self.process_network_event(&event, limits)?;
+                self.process_network_event(&event, Some(limits))?;
                 if completing || pausing_effect {
                     quiet_since = Instant::now();
                 }
@@ -1883,15 +1875,15 @@ pub(crate) fn combine_owned_cleanup<T>(
 
 impl OwnedChrome {
     fn launch() -> BrowserResult<Self> {
-        Self::launch_with_headless(true)
+        Self::launch_with_window(true, (900, 700))
     }
 
     #[cfg(all(test, target_os = "linux"))]
     fn launch_headed() -> BrowserResult<Self> {
-        Self::launch_with_headless(false)
+        Self::launch_with_window(false, (900, 700))
     }
 
-    fn launch_with_headless(headless: bool) -> BrowserResult<Self> {
+    fn launch_with_window(headless: bool, (width, height): (u16, u16)) -> BrowserResult<Self> {
         let executable = chrome_executable()?;
         let profile = unique_profile()?;
         let mut command = Command::new(executable);
@@ -1907,6 +1899,7 @@ impl OwnedChrome {
             .arg("--remote-debugging-port=0")
             .arg("--remote-debugging-address=127.0.0.1")
             .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(format!("--window-size={width},{height}"))
             .args([
                 "--no-first-run",
                 "--no-default-browser-check",
@@ -1914,7 +1907,6 @@ impl OwnedChrome {
                 "--disable-component-update",
                 "--disable-sync",
                 "--metrics-recording-only",
-                "--window-size=900,700",
                 "about:blank",
             ])
             .stdin(Stdio::null())
@@ -2346,6 +2338,39 @@ fn failure(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
 #[cfg(test)]
 mod cdp_connection_tests {
     use super::*;
+
+    #[test]
+    fn quiet_network_settlement_uses_its_quiet_window_not_socket_timeout() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (finished, wait_finished) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            let _socket = tungstenite::accept(stream)?;
+            wait_finished.recv_timeout(Duration::from_secs(5))?;
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        cdp.socket
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(2)))?;
+        let started = Instant::now();
+        let result = cdp.settle_network();
+        let elapsed = started.elapsed();
+        finished.send(())?;
+        peer.join().expect("test WebSocket peer panicked")?;
+        result?;
+        assert!(
+            elapsed >= Duration::from_millis(150),
+            "quiet window was shortened"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "settlement waited for the socket timeout: {elapsed:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn cdp_connect_waits_for_a_slow_websocket_upgrade() -> BrowserResult<()> {

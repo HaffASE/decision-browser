@@ -322,6 +322,7 @@ pub struct MatrixPage {
     world_loader: Option<String>,
     observed_url: String,
     observed_choices: Vec<Value>,
+    navigation_goal: String,
     task_scope: bool,
     background_focus_emulation_unavailable: bool,
     timings: MatrixPhaseTimings,
@@ -353,6 +354,24 @@ pub fn run_task_scenario<T>(
     run_page(url, timeout, true, guard, run)
 }
 
+pub(crate) fn run_navigation_scenario<T>(
+    url: &str,
+    timeout: Duration,
+    guard: &dyn Fn() -> BrowserResult<()>,
+    goal: &str,
+    run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
+) -> BrowserResult<T> {
+    run_page_with_access(
+        url,
+        timeout,
+        true,
+        guard,
+        PageAccess::Interactive,
+        Some(goal),
+        run,
+    )
+}
+
 pub(crate) fn run_extraction_scenario<T>(
     url: &str,
     timeout: Duration,
@@ -372,7 +391,7 @@ pub(crate) fn run_extraction_scenario<T>(
             run,
         )
     } else {
-        run_page_with_access(url, timeout, true, guard, PageAccess::Extraction, run)
+        run_page_with_access(url, timeout, true, guard, PageAccess::Extraction, None, run)
     };
     result.map_err(MatrixPage::extraction_error)
 }
@@ -741,6 +760,7 @@ fn run_existing_endpoint_with_access<T>(
             world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
+            navigation_goal: String::new(),
             task_scope: true,
             background_focus_emulation_unavailable,
             timings: MatrixPhaseTimings::default(),
@@ -785,6 +805,7 @@ fn run_page<T>(
         task_scope,
         guard,
         PageAccess::Interactive,
+        None,
         run,
     )
 }
@@ -807,6 +828,7 @@ fn run_page_with_access<T>(
     task_scope: bool,
     guard: &dyn Fn() -> BrowserResult<()>,
     access: PageAccess,
+    navigation_goal: Option<&str>,
     run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
 ) -> BrowserResult<T> {
     guard()?;
@@ -819,8 +841,14 @@ fn run_page_with_access<T>(
         return Err(failure("invalid_start_url"));
     }
     let deadline = Instant::now() + timeout;
-    let mut chrome = OwnedChrome::launch()
-        .map_err(|error| at_browser_stage("chrome_launch", "launch_failed", error))?;
+    // Prefer visible desktop navigation to opening a scripted menu. Choose
+    // the window before loading the page, without resizing existing Chrome.
+    let mut chrome = if navigation_goal.is_some() {
+        OwnedChrome::launch_with_window(true, (1280, 900))
+    } else {
+        OwnedChrome::launch()
+    }
+    .map_err(|error| at_browser_stage("chrome_launch", "launch_failed", error))?;
     let mut retained_page = None;
     let outcome = (|| {
         let endpoint = chrome
@@ -880,6 +908,7 @@ fn run_page_with_access<T>(
             world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
+            navigation_goal: navigation_goal.unwrap_or_default().to_owned(),
             task_scope,
             background_focus_emulation_unavailable: false,
             timings: MatrixPhaseTimings::default(),
@@ -938,7 +967,15 @@ impl MatrixPage {
             let deadline = if extracting {
                 self.cdp.deadline
             } else {
-                self.cdp.deadline.min(Instant::now() + COMMAND_TIMEOUT)
+                // First HTTPS navigation can include a cold connection and redirects.
+                self.cdp.deadline.min(
+                    Instant::now()
+                        + if self.task_scope {
+                            Duration::from_secs(10)
+                        } else {
+                            COMMAND_TIMEOUT
+                        },
+                )
             };
             let navigate = |cdp: &mut Cdp| {
                 cdp.call_until(
@@ -1640,12 +1677,24 @@ impl MatrixPage {
         .map_err(|error| at_browser_stage("action_observation", "route_unconfirmed", error))
     }
 
+    #[cfg(test)]
+    fn set_navigation_goal(&mut self, goal: &str) {
+        self.navigation_goal = goal.to_owned();
+    }
+
     pub fn snapshot(&mut self) -> BrowserResult<Value> {
+        self.snapshot_guarded(&|| Ok(()))
+    }
+
+    pub(crate) fn snapshot_guarded(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
         let stage = self.observation_stage();
         (|| {
-            self.settle_network(None, None)?;
+            self.settle_network(Some(guard), None)?;
             let started = Instant::now();
-            let result = self.observe();
+            let result = self.observe_with_guard(guard);
             self.timings.observe += started.elapsed();
             result
         })()
@@ -1878,17 +1927,31 @@ impl MatrixPage {
         result
     }
 
-    fn observe(&mut self) -> BrowserResult<Value> {
-        self.observe_with_guard(&|| Ok(()))
-    }
-
     fn observe_with_guard(
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
         self.ready_with_guard(guard)?;
+        let previous_loader = self.world_loader.clone();
         self.enter_world_with_guard(Some(guard))?;
-        let state = self.eval_until(OBSERVE, self.cdp.deadline, guard)?;
+        if !self.navigation_goal.is_empty() && self.world_loader != previous_loader {
+            // A parsed document can still be an unstyled stack of desktop and
+            // mobile menus. Only consider applicable sheets while loading.
+            let until = Instant::now() + Duration::from_secs(2);
+            let pending = r#"document.readyState === 'interactive'
+                && Array.prototype.some.call(document.querySelectorAll('link[rel~="stylesheet"]'),
+                    link => !link.sheet && !link.disabled && (!link.media || matchMedia(link.media).matches))"#;
+            while Instant::now() < until
+                && self.eval_until(pending, self.cdp.deadline, guard)? == true
+            {
+                thread::sleep(Duration::from_millis(40));
+            }
+        }
+        let expression = format!(
+            "{OBSERVE}({})",
+            serde_json::to_string(&self.navigation_goal)?
+        );
+        let state = self.eval_until(&expression, self.cdp.deadline, guard)?;
         let url = string_field(&state, "url")?;
         self.check_url(&url)?;
         self.observed_url = url;
@@ -2563,6 +2626,27 @@ impl MatrixPage {
                         thread::sleep(left.min(STATE_POLL));
                     }
                 }
+                "scroll" if value == Some("reveal") => {
+                    if !self
+                        .observed_choices
+                        .iter()
+                        .any(|choice| choice["id"] == target && choice["operation"] == "scroll")
+                    {
+                        return Err(failure("target was not offered in the snapshot"));
+                    }
+                    let id = serde_json::to_string(target)?;
+                    self.begin_input("before_scroll", guard)?;
+                    match self.eval(&format!("globalThis.__matrixReveal({id})"))? {
+                        Value::Bool(true) => {}
+                        Value::Bool(false) => {
+                            // Explicit refusal from the isolated world precedes scrolling.
+                            self.input_started = false;
+                            self.input_phase = "before_input";
+                            return Err(failure("target semantics changed after snapshot"));
+                        }
+                        _ => return Err(failure("scroll outcome unknown")),
+                    }
+                }
                 "scroll" => {
                     let delta = if value == Some("up") || target == "up" {
                         -500
@@ -2879,8 +2963,17 @@ impl MatrixPage {
     /// Evaluate the entire public check list in one synchronous document observation.
     pub fn read_public_checks(&mut self, checks: &[Value]) -> BrowserResult<bool> {
         let stage = self.observation_stage();
-        self.settle_network(None, None)
-            .map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
+        // A model observation already waited for quiet. With no predicates to
+        // evaluate, still confirm the same live URL and execution context.
+        if !checks.is_empty()
+            || self.navigation_goal.is_empty()
+            || !self.cdp.pending_network.is_empty()
+            || !self.cdp.filter_commands.is_empty()
+            || !self.cdp.document_responses.is_empty()
+        {
+            self.settle_network(None, None)
+                .map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
+        }
         let started = Instant::now();
         let result = self.verify_public_checks(checks);
         self.timings.verify += started.elapsed();
@@ -3166,6 +3259,7 @@ mod tests {
                 world_loader: None,
                 observed_url: String::new(),
                 observed_choices: Vec::new(),
+                navigation_goal: String::new(),
                 task_scope: true,
                 background_focus_emulation_unavailable: false,
                 timings: MatrixPhaseTimings::default(),
@@ -3519,6 +3613,7 @@ mod tests {
             world_loader: None,
             observed_url: format!("{ORIGIN}/"),
             observed_choices: Vec::new(),
+            navigation_goal: String::new(),
             task_scope: true,
             background_focus_emulation_unavailable: false,
             timings: MatrixPhaseTimings::default(),
@@ -5620,7 +5715,10 @@ mod tests {
                                 }
                                 continue;
                             }
-                            let response = if request.starts_with("GET /extract-redirect ") {
+                            let response = if request.starts_with("GET /delayed.css ") {
+                                thread::sleep(Duration::from_millis(550));
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nConnection: close\r\n\r\n.mobile { display: none }".to_owned()
+                            } else if request.starts_with("GET /extract-redirect ") {
                                 "HTTP/1.1 302 Found\r\nLocation: /extract\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
                             } else if request.starts_with("GET /redirect ") {
                                 format!(
@@ -5628,7 +5726,9 @@ mod tests {
                                     foreign.as_deref().unwrap()
                                 )
                             } else {
-                                let body = if request.starts_with("GET /route-start ") {
+                                let body = if request.starts_with("GET /unstyled ") {
+                                    "<!doctype html><style>body { padding: 0 }</style><link rel=stylesheet href=/delayed.css><button class=mobile>Menu</button><a href='/guide'>Guide</a>".to_owned()
+                                } else if request.starts_with("GET /route-start ") {
                                     "<!doctype html><a id=details href='/route-destination'>Details</a><script>sessionStorage.press=0;sessionStorage.release=0;document.addEventListener('mousedown',()=>sessionStorage.press=Number(sessionStorage.press)+1);document.addEventListener('mouseup',()=>sessionStorage.release=Number(sessionStorage.release)+1);</script>".to_owned()
                                 } else if request.starts_with("GET /route-destination ") {
                                     navigated.fetch_add(1, Ordering::AcqRel);
@@ -5694,6 +5794,303 @@ mod tests {
                 let _ = worker.join();
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_snapshot_waits_for_pending_styles_and_checks_live_url() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(
+            &format!("{}/unstyled", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            |page| {
+                page.set_navigation_goal("Open Guide");
+                let snapshot = page.snapshot()?;
+                assert!(offered_control(&snapshot, "Menu")?.is_none());
+                assert!(offered_control(&snapshot, "Guide")?.is_some());
+                assert!(!page.read_public_checks(&[])?);
+                page.eval("history.pushState({}, '', '/changed'); true")?;
+                assert!(page.read_public_checks(&[]).is_err());
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_reveal_rechecks_the_link_and_requires_a_new_click_decision() -> BrowserResult<()>
+    {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.snapshot()?;
+            page.eval(
+                r#"(() => {
+                document.body.innerHTML = `
+                    <div style="height:180vh"></div>
+                    <a href="/outside" hidden>Hidden guide</a>
+                    <a href="https://example.net/">External guide</a>
+                    <a href="/download" download>Download guide</a>
+                    <a href="/">This page</a>
+                    <a href='#installation'>Installation</a>
+                    <a href="/unused">Private canary</a>
+                    <a href="/route-destination" id="guide"><code>Widget.map()</code></a>
+                    <div style="height:150vh"></div>`;
+                return true;
+            })()"#,
+            )?;
+            assert!(offered_control(&page.snapshot()?, "Widget.map()")?.is_none());
+            page.set_navigation_goal("Compare 𐐀Widget.map() with Widget.map()𐐀");
+            assert!(offered_control(&page.snapshot()?, "Widget.map()")?.is_none());
+            page.set_navigation_goal("This page and Installation");
+            let fragments = page.snapshot()?;
+            assert!(offered_control(&fragments, "This page")?.is_none());
+            assert!(offered_control(&fragments, "Installation")?.is_some());
+            page.set_navigation_goal(
+                "Compare MyWidget.map() with Widget.map(), Hidden guide, External guide, Download guide",
+            );
+            let snapshot = page.snapshot()?;
+            let target = offered_control(&snapshot, "Widget.map()")?.unwrap();
+            assert_eq!(
+                snapshot["choices"],
+                json!([{"id":target,"operation":"scroll","label":"Widget.map()"}])
+            );
+            assert!(!snapshot.to_string().contains("canary"));
+            assert!(!snapshot.to_string().contains("route-destination"));
+            assert_eq!(snapshot, page.snapshot()?);
+            page.eval("document.querySelector('#guide').href='/changed';true")?;
+            assert!(page.act("scroll", &target, Some("reveal")).is_err());
+            assert!(!page.input_started());
+            assert_eq!(page.eval("scrollY")?, 0);
+            page.eval("document.querySelector('#guide').href='/route-destination';true")?;
+            page.snapshot()?;
+            page.act("scroll", &target, Some("reveal"))?;
+            assert_eq!(server.route_hits.load(Ordering::Acquire), 0);
+            assert_eq!(page.eval("location.href")?, snapshot["url"]);
+            let fresh = page.snapshot()?;
+            let visible = offered_control(&fresh, "Widget.map()")?.unwrap();
+            assert_ne!(visible, target);
+            page.act("click", &visible, None)?;
+            assert!(
+                page.snapshot()?["url"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("/route-destination")
+            );
+            assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_toggle_binds_only_the_standalone_checkbox_and_panel() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_navigation_scenario(
+            &server.url,
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Find the chapter",
+            |page| {
+                page.snapshot()?;
+                assert_eq!(page.eval("innerWidth >= 1200")?, true);
+                page.eval(r#"(() => {
+                document.body.innerHTML = `
+                    <label for="box" aria-expanded="false" aria-label="Contents" aria-controls="panel">Open</label>
+                    <input id="box" type="checkbox" style="display:none">
+                    <nav id="panel" hidden><a href="/guide">Chapter</a></nav>
+                    <label for="other" aria-expanded="false" aria-label="Form setting" aria-controls="panel">Other</label>
+                    <form><input type="checkbox" id="other" style="display:none"></form>`;
+                return true;
+            })()"#)?;
+                let snapshot = page.snapshot()?;
+                let id = offered_control(&snapshot, "Contents")?.unwrap();
+                assert!(offered_control(&snapshot, "Form setting")?.is_none());
+                assert!(offered_control(&snapshot, "Chapter")?.is_none());
+                page.eval("document.querySelector('label').removeAttribute('aria-label');true")?;
+                assert_eq!(
+                    offered_control(&page.snapshot()?, "Open")?,
+                    Some(id.clone())
+                );
+                page.eval(
+                    "document.querySelector('label').setAttribute('aria-label','Contents');true",
+                )?;
+                page.snapshot()?;
+                page.eval("document.querySelector('#box').replaceWith(document.querySelector('#box').cloneNode());true")?;
+                assert!(page.act("click", &id, None).is_err());
+                assert!(!page.input_started());
+                page.snapshot()?;
+                let approval = page
+                    .capture_action_approval("click", &id, None, &|| Ok(()))?
+                    .unwrap();
+                page.eval("document.querySelector('#panel').replaceWith(document.querySelector('#panel').cloneNode(true));true")?;
+                assert!(
+                    page.revalidate_action_approval(&approval, &|| Ok(()))
+                        .is_err()
+                );
+                assert!(!page.input_started());
+                page.eval("document.querySelector('#box').onchange=()=>document.querySelector('#panel').hidden=false;true")?;
+                page.snapshot()?;
+                let approval = page
+                    .capture_action_approval("click", &id, None, &|| Ok(()))?
+                    .unwrap();
+                page.revalidate_action_approval(&approval, &|| Ok(()))?;
+                page.act("click", &id, None)?;
+                assert!(offered_control(&page.snapshot()?, "Chapter")?.is_some());
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_reveals_distinct_accessible_links_on_either_axis() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.set_navigation_goal(
+                "Read Later chapter, API reference, Side panel, Private guide and Private name",
+            );
+            page.snapshot()?;
+            page.eval(
+                r#"(() => {
+                document.body.innerHTML = `
+                    <a href="/guide">Home</a>
+                    <a href="/side" style="position:absolute;left:150vw;top:10px">Side panel</a>
+                    <div style="height:160vh"></div>
+                    <a href="/guide">Later chapter</a>
+                    <a href="/api" id="api" aria-label="API reference">↗</a>
+                    <span hidden id="secret">Private name</span>
+                    <div aria-hidden="true"><a href="/hidden" aria-label="Private guide">↗</a></div>
+                    <a href="/private" aria-labelledby="secret">↗</a>`;
+                return true;
+            })()"#,
+            )?;
+            let snapshot = page.snapshot()?;
+            let labels: Vec<_> = snapshot["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["operation"] == "scroll")
+                .map(|c| c["label"].as_str().unwrap())
+                .collect();
+            assert_eq!(labels, ["Later chapter", "API reference", "Side panel"]);
+            assert!(!snapshot.to_string().contains("Private name"));
+            assert!(!snapshot.to_string().contains("Private guide"));
+            let api = offered_control(&snapshot, "API reference")?.unwrap();
+            page.eval("document.querySelector('#api').setAttribute('aria-label','Changed');true")?;
+            assert!(page.act("scroll", &api, Some("reveal")).is_err());
+            assert!(!page.input_started());
+            let side = offered_control(&page.snapshot()?, "Side panel")?.unwrap();
+            page.act("scroll", &side, Some("reveal"))?;
+            assert_eq!(page.eval("scrollX > 0")?, true);
+            let fresh = page.snapshot()?;
+            assert_ne!(offered_control(&fresh, "Side panel")?.unwrap(), side);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_finds_late_links_and_matches_complete_unicode_words() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.snapshot()?;
+            page.eval(
+                r#"(() => {
+                document.body.innerHTML = '<div style="height:180vh"></div>' +
+                    '<a href="/guide">Guide</a><a href="/intro">Café</a><a href="/api">API</a>' +
+                    '<a href="/earlier">Earlier link</a> '.repeat(800) +
+                    '<a href="/later">Later chapter</a>';
+                return true;
+            })()"#,
+            )?;
+            page.set_navigation_goal("Read Later chapter and API");
+            let late = page.snapshot()?;
+            assert_eq!(late["oversized"], false);
+            assert!(offered_control(&late, "Later chapter")?.is_some());
+            assert!(offered_control(&late, "API")?.is_some());
+            page.set_navigation_goal("Read Cafe\u{301}, q\u{301}Guide and Guide\u{203f}book");
+            let unicode = page.snapshot()?;
+            assert!(offered_control(&unicode, "Café")?.is_some());
+            assert!(offered_control(&unicode, "Guide")?.is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_defers_large_offscreen_components_but_keeps_fixed_controls() -> BrowserResult<()>
+    {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.set_navigation_goal("Open the index");
+            page.snapshot()?;
+            page.eval(r#"(() => {
+                document.body.innerHTML = '<div style="margin-top:180vh" id="example"></div><div id="bar"></div>';
+                const example = document.querySelector('#example').attachShadow({mode:'open'});
+                example.innerHTML = '<div></div><pre>' + '<span>token</span>'.repeat(10001) + '</pre>';
+                example.firstChild.attachShadow({mode:'open'}).innerHTML = '<button>Copy code</button>';
+                document.querySelector('#bar').attachShadow({mode:'open'}).innerHTML =
+                    '<p>Below</p><button style="position:fixed;top:10px;left:10px">Index</button>';
+                const outer = document.body.appendChild(document.createElement('div')).attachShadow({mode:'open'});
+                const inner = outer.appendChild(document.createElement('div'));
+                inner.style.height = '100px';
+                inner.attachShadow({mode:'open'}).innerHTML =
+                    '<button style="position:fixed;top:60px;left:10px">Contents</button>';
+                const icons = document.body.appendChild(document.createElement('div')).attachShadow({mode:'open'});
+                icons.innerHTML = '<div style="height:100px"><button aria-label="Bookmarks" ' +
+                    'style="position:fixed;top:100px;left:10px;width:40px;height:40px"></button></div>';
+                return true;
+            })()"#)?;
+            let snapshot = page.snapshot()?;
+            assert_eq!(snapshot["oversized"], false);
+            assert_eq!(snapshot["depthTruncated"], true);
+            assert!(offered_control(&snapshot, "Index")?.is_some());
+            assert!(offered_control(&snapshot, "Contents")?.is_some());
+            assert!(offered_control(&snapshot, "Bookmarks")?.is_some());
+            page.eval("document.querySelector('#example').style.cssText='position:absolute;left:150vw;top:0';true")?;
+            let horizontal = page.snapshot()?;
+            assert_eq!(horizontal["oversized"], false);
+            assert!(offered_control(&horizontal, "Bookmarks")?.is_some());
+            page.eval("document.body.innerHTML='<span></span>'.repeat(10001);true")?;
+            assert_eq!(page.snapshot()?["oversized"], true);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn same_document_anchor_observation_keeps_exact_fragment() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.cdp.evaluate("document.body.innerHTML='<a href=\"#section\">Section</a><h2 id=section>Section</h2>';true", &page.session)?;
+            page.cdp.evaluate("document.body.dataset.clicks=0;document.querySelector('a').addEventListener('click',()=>document.body.dataset.clicks=String(Number(document.body.dataset.clicks)+1));true", &page.session)?;
+            let snapshot = page.snapshot()?;
+            let context = page
+                .observation_context()
+                .map(|(world, loader)| (world, loader.to_owned()));
+            let target = offered_control(&snapshot, "Section")?.unwrap();
+            let choice = snapshot["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|choice| choice["id"] == target)
+                .unwrap();
+            let destination = choice["effect"]["href"].as_str().unwrap().to_owned();
+            assert_eq!(destination, format!("{}/#section", server.url));
+            page.act("click", &target, None)?;
+            let after = page.snapshot()?;
+            assert_eq!(after["url"], destination);
+            assert_eq!(
+                page.observation_context(),
+                context
+                    .as_ref()
+                    .map(|(world, loader)| (*world, loader.as_str()))
+            );
+            assert_eq!(page.eval("document.body.dataset.clicks")?, "1");
+            assert!(page.read_public_checks(&[json!({"kind":"route","expected":destination})])?);
+            Ok(())
+        })
     }
 
     #[test]
