@@ -411,7 +411,8 @@ struct Cdp {
     document_responses: std::collections::HashMap<u64, Value>,
     pending_network: std::collections::HashMap<String, PendingNetwork>,
     track_announcements: bool,
-    probe_needs_quiet: bool,
+    navigation_activity: u64,
+    settled_activity: u64,
     initial_navigation: Option<InitialNavigation>,
     extraction: Option<ExtractionDocument>,
     route_navigation: Option<RouteNavigation>,
@@ -991,7 +992,8 @@ impl Cdp {
             document_responses: std::collections::HashMap::new(),
             pending_network: std::collections::HashMap::new(),
             track_announcements: false,
-            probe_needs_quiet: false,
+            navigation_activity: 0,
+            settled_activity: 0,
             initial_navigation: None,
             extraction: None,
             route_navigation: None,
@@ -1351,11 +1353,37 @@ impl Cdp {
         Ok(())
     }
 
+    fn starts_activity(&self, event: &Value) -> bool {
+        let kind = match event["method"].as_str() {
+            Some("Fetch.requestPaused") => "resourceType",
+            Some("Network.requestWillBeSent") if self.track_announcements => "type",
+            Some(
+                "Page.frameNavigated" | "Page.navigatedWithinDocument" | "Page.documentOpened",
+            ) if self.track_announcements => return true,
+            _ => return false,
+        };
+        PendingNetwork::needs_settlement(
+            event["params"][kind].as_str(),
+            event["params"]["request"]["method"].as_str(),
+        )
+    }
+
     fn process_network_event(
         &mut self,
         event: &Value,
         limits: Option<ProbeLimits<'_>>,
     ) -> BrowserResult<bool> {
+        // Keep evidence even when a write starts and finishes inside one
+        // observation or a Fetch pause has no Network ID.
+        if self.track_announcements
+            && self
+                .origin_filter
+                .as_ref()
+                .is_some_and(|(session, _)| event["sessionId"] == *session)
+            && self.starts_activity(event)
+        {
+            self.navigation_activity = self.navigation_activity.wrapping_add(1);
+        }
         // Chrome can share a Network ID across redirect hops. Keep a matching
         // cancellation as diagnostic evidence for the network chain.
         if event["method"] == "Network.loadingFailed"
@@ -1607,7 +1635,7 @@ impl Cdp {
         self.socket.get_mut().deadline = Some(limits.deadline);
         let result = self.settle_network_with_limits(limits, resume);
         if result.is_ok() {
-            self.probe_needs_quiet = false;
+            self.settled_activity = self.navigation_activity;
         }
         self.socket.get_mut().deadline = None;
         self.socket.get_ref().set_nonblocking(false)?;
@@ -1685,7 +1713,7 @@ impl Cdp {
     }
 
     fn still_settled(&self) -> bool {
-        !self.probe_needs_quiet && self.network_idle()
+        self.settled_activity == self.navigation_activity && self.network_idle()
     }
 
     fn network_idle(&self) -> bool {
@@ -1775,17 +1803,7 @@ impl Cdp {
                 let completing = event["params"]["requestId"]
                     .as_str()
                     .is_some_and(|id| self.pending_network.contains_key(id));
-                let effect = match event["method"].as_str() {
-                    Some("Fetch.requestPaused") => Some("resourceType"),
-                    Some("Network.requestWillBeSent") if self.track_announcements => Some("type"),
-                    _ => None,
-                }
-                .is_some_and(|field| {
-                    PendingNetwork::needs_settlement(
-                        event["params"][field].as_str(),
-                        event["params"]["request"]["method"].as_str(),
-                    )
-                });
+                let effect = self.starts_activity(&event);
                 self.process_network_event(&event, Some(limits))?;
                 if completing || effect {
                     quiet_since = Some(Instant::now());
@@ -1916,11 +1934,6 @@ impl Cdp {
             limits.map(|limits| limits.deadline),
         );
         let result = self.process_network_event(event, limits);
-        // A write or document request can start AND finish before the reply
-        // to a read. Its result may already be stale even with empty queues.
-        if self.track_announcements && !self.pending_network.is_empty() {
-            self.probe_needs_quiet = true;
-        }
         self.socket.get_mut().deadline = previous;
         result
     }

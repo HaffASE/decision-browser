@@ -1593,7 +1593,9 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     previous_url = observed;
                     outcome.last_url = snapshot["url"].as_str().map(str::to_owned);
-                    let verified = checks(page, requested)?;
+                    // Simple snapshots already revalidate the document with
+                    // the cancellation guard. They have no checks to verify.
+                    let verified = !simple && checks(page, requested)?;
                     alive(budget.deadline)?;
                     if oversized && !verified {
                         outcome.note_browser_diagnostic("action_observation", "observation_limit");

@@ -1749,10 +1749,28 @@ impl MatrixPage {
             } else {
                 self.settle_network(Some(guard), None)?;
             }
-            let started = Instant::now();
-            let result = self.observe_with_guard(guard);
-            self.timings.observe += started.elapsed();
-            result
+            // The simple path has no predicates. Validate its snapshot under
+            // the task guard before exposing it to the provider. A write that
+            // raced the read can change the page without changing the URL.
+            let mut retried = false;
+            loop {
+                let revision = self.cdp.navigation_activity;
+                let started = Instant::now();
+                let state = self.observe_with_guard(guard);
+                self.timings.observe += started.elapsed();
+                let state = state?;
+                if !self.cdp.track_announcements {
+                    return Ok(state);
+                }
+                self.revalidate_navigation_guarded(guard)?;
+                if revision == self.cdp.navigation_activity {
+                    return Ok(state);
+                }
+                if retried {
+                    return Err(failure("document changed during observation"));
+                }
+                retried = true;
+            }
         })()
         .map_err(|error| at_browser_stage(stage, "snapshot_failed", error))
     }
@@ -3117,25 +3135,46 @@ impl MatrixPage {
             self.timings.settle += started.elapsed();
             drained.map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
             let started = Instant::now();
-            let live = self.eval_until(
-                "document.readyState !== 'loading' && location.href",
-                deadline,
-                guard,
-            );
+            let live = self.check_navigation_document(deadline, guard);
             self.timings.verify += started.elapsed();
-            let url =
-                live.map_err(|error| at_browser_stage(stage, "public_checks_failed", error))?;
-            if url.as_str() != Some(&self.observed_url) {
-                return Err(at_browser_stage(
-                    stage,
-                    "public_checks_failed",
-                    failure("document changed before final checks"),
-                ));
-            }
+            live.map_err(|error| at_browser_stage(stage, "public_checks_failed", error))?;
             if self.cdp.still_settled() {
                 return guard();
             }
         }
+    }
+
+    fn check_navigation_document(
+        &mut self,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let url = self.eval_until(
+            "document.readyState !== 'loading' && location.href",
+            deadline,
+            guard,
+        )?;
+        if url.as_str() != Some(&self.observed_url) {
+            return Err(failure("document changed before final checks"));
+        }
+        if self.cdp.still_settled() {
+            // Numeric execution context IDs can be reused on a renderer swap.
+            let tree = self.cdp.call_until(
+                "Page.getFrameTree",
+                json!({}),
+                Some(&self.session),
+                deadline,
+                guard,
+            )?;
+            let frame = &tree["frameTree"]["frame"];
+            if self.world_loader.is_none()
+                || frame["loaderId"].as_str() != self.world_loader.as_deref()
+                || Cdp::frame_document_url(frame).as_deref() != Some(self.observed_url.as_str())
+            {
+                return Err(failure("document changed before final checks"));
+            }
+        }
+        Ok(())
     }
 
     /// Evaluate the entire public check list in one synchronous document observation.
@@ -6086,10 +6125,127 @@ mod tests {
     }
 
     #[test]
+    fn navigation_snapshot_reobserves_a_write_completed_during_the_read() -> BrowserResult<()> {
+        const URL: &str = "http://127.0.0.1:8080/counter/";
+        for cancel in [false, true] {
+            let mut first = true;
+            let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let signal = cancelled.clone();
+            let (result, requests) = stub_navigation_with_events(
+                ExistingTabPresentation::Foreground,
+                None,
+                json!({}),
+                move |request| {
+                    let reply = |result: Value| json!({"id":request["id"],"result":result});
+                    let expression = request["params"]["expression"].as_str().unwrap_or_default();
+                    let result = match request["method"].as_str()? {
+                        "Page.getFrameTree" => {
+                            json!({"frameTree":{"frame":{"id":"main","loaderId":"old","url":URL}}})
+                        }
+                        "Page.createIsolatedWorld" => json!({"executionContextId":17}),
+                        "Runtime.evaluate" if expression.starts_with(OBSERVE) => {
+                            let state = |text: &str| {
+                                reply(
+                                    json!({"result":{"value":{"url":URL,"text":text,"choices":[]}}}),
+                                )
+                            };
+                            if !std::mem::take(&mut first) {
+                                return Some(vec![state("updated")]);
+                            }
+                            let mut messages = vec![
+                                json!({"method":"Network.requestWillBeSent","sessionId":"owned-session",
+                                "params":{"requestId":"post","type":"XHR","request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
+                            ];
+                            if cancel {
+                                signal.store(true, Ordering::Release);
+                                messages.push(state("old"));
+                                messages.push(json!({"method":"Fetch.requestPaused","sessionId":"owned-session","params":{
+                                    "requestId":"pause","networkId":"post","resourceType":"XHR",
+                                    "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}));
+                            } else {
+                                messages.push(json!({"method":"Network.loadingFinished","sessionId":"owned-session","params":{"requestId":"post"}}));
+                                messages.push(state("old"));
+                            }
+                            return Some(messages);
+                        }
+                        "Runtime.evaluate"
+                            if expression.contains("&& location.href")
+                                && request["params"]["contextId"] == 17 =>
+                        {
+                            json!({"result":{"value":URL}})
+                        }
+                        "Runtime.evaluate" => json!({"result":{"value":true}}),
+                        _ => return None,
+                    };
+                    Some(vec![reply(result)])
+                },
+                |page| {
+                    page.track_navigation_announcements();
+                    page.world_loader = Some("old".into());
+                    page.set_navigation_goal("Read status");
+                    let guard = || {
+                        if cancelled.load(Ordering::Acquire) {
+                            Err(failure("cancelled"))
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    page.snapshot_guarded(&guard)
+                },
+            )?;
+            if cancel {
+                assert!(
+                    !requests
+                        .iter()
+                        .any(|req| req["method"] == "Fetch.continueRequest")
+                );
+                assert_eq!(result.unwrap_err().to_string(), "cancelled");
+            } else {
+                assert_eq!(result?["text"], "updated");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn navigation_final_probe_rejects_reused_context_on_another_loader() -> BrowserResult<()> {
+        const URL: &str = "http://127.0.0.1:8080/counter/";
+        let (result, _) = stub_navigation_with_events(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            |request| {
+                let result = match request["method"].as_str()? {
+                    "Page.getFrameTree" => {
+                        json!({"frameTree":{"frame":{"id":"main","loaderId":"replacement","url":URL}}})
+                    }
+                    "Runtime.evaluate" if request["params"]["contextId"] == 17 => {
+                        json!({"result":{"value":URL}})
+                    }
+                    _ => return None,
+                };
+                Some(vec![json!({"id":request["id"],"result":result})])
+            },
+            |page| {
+                page.track_navigation_announcements();
+                page.world = Some(17);
+                page.world_loader = Some("old".to_owned());
+                page.observed_url = URL.to_owned();
+                page.revalidate_navigation_guarded(&|| Ok(()))
+            },
+        )?;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "document changed before final checks"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn navigation_final_probe_rechecks_after_an_announcement_during_evaluation() -> BrowserResult<()>
     {
         const URL: &str = "http://127.0.0.1:8080/counter/";
-        for finished_before_reply in [false, true] {
+        for order in ["pending", "finished", "same_document", "fetch_only"] {
             let mut first = true;
             let (result, _) = stub_navigation_with_events(
                 ExistingTabPresentation::Foreground,
@@ -6114,8 +6270,21 @@ mod tests {
                         json!({"method":"Network.loadingFailed","sessionId":"owned-session",
                            "params":{"requestId":"post","canceled":true,"errorText":"net::ERR_ABORTED"}}),
                     ];
-                    if finished_before_reply {
-                        events.swap(1, 2);
+                    match order {
+                        "finished" => events.swap(1, 2),
+                        "same_document" => {
+                            events[0] = json!({"method":"Page.navigatedWithinDocument","sessionId":"owned-session",
+                                         "params":{"frameId":"main","url":"http://127.0.0.1:8080/changed"}});
+                            events.pop();
+                        }
+                        "fetch_only" => {
+                            events[0] = json!({"method":"Fetch.requestPaused","sessionId":"owned-session",
+                                "params":{"requestId":"pause","resourceType":"XHR",
+                                          "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}});
+                            events[2] = json!({"id":request["id"].as_u64().unwrap()+1,"sessionId":"owned-session","result":{}});
+                            events.swap(1, 2);
+                        }
+                        _ => {}
                     }
                     Some(events)
                 },
@@ -6613,10 +6782,12 @@ mod tests {
                 )?;
                 let deadline = Instant::now() + Duration::from_secs(2);
                 // Even a write that completed between polls invalidates the old quiet window.
-                while !page.cdp.probe_needs_quiet && Instant::now() < deadline {
+                while page.cdp.navigation_activity == page.cdp.settled_activity
+                    && Instant::now() < deadline
+                {
                     page.eval("true")?;
                 }
-                assert!(page.cdp.probe_needs_quiet);
+                assert_ne!(page.cdp.navigation_activity, page.cdp.settled_activity);
                 page.act_guarded_with_precondition(
                     "click",
                     &target,
