@@ -1802,6 +1802,12 @@ pub(crate) fn execute_with_existing_tab(
                                     <= remaining_input / calls_left)
                             },
                         )?;
+                        if labels != base_labels
+                            && session.decision_request_bytes(goal, &state, &labels)?.len()
+                                > remaining_input / calls_left
+                        {
+                            labels = base_labels;
+                        }
                         if reconsidering_ordered_unable
                             && (private_text(&state, &blocked).is_err()
                                 || session.decision_request_bytes(goal, &state, &labels)?.len()
@@ -1809,12 +1815,6 @@ pub(crate) fn execute_with_existing_tab(
                         {
                             finish(&mut outcome, true, true);
                             return Ok(());
-                        }
-                        if labels != base_labels
-                            && session.decision_request_bytes(goal, &state, &labels)?.len()
-                                > remaining_input / calls_left
-                        {
-                            labels = base_labels;
                         }
                         if done_recovery == DoneRecovery::Pending {
                             if private_text(&state, &blocked).is_err()
@@ -2228,14 +2228,6 @@ pub(crate) fn execute_with_existing_tab(
                         proof.driver = page.recovery_evidence();
                         proof.note_error(error.as_ref());
                         active_recovery_proof.set(Some(proof));
-                        // An explicit refusal before scrolling is a stale target.
-                        // Never retry a wheel event or an uncertain dispatch.
-                        if selected.operation == "wait"
-                            || selected.operation == "scroll"
-                                && (!selected.is_reveal() || page.input_started())
-                        {
-                            return Err(error);
-                        }
                         let dispatch = if page.input_phase() == "completed" {
                             RecoveryDispatch::Completed
                         } else if page.input_started() {
@@ -2244,6 +2236,13 @@ pub(crate) fn execute_with_existing_tab(
                             RecoveryDispatch::NotDispatched
                         };
                         last_dispatch.set(dispatch);
+                        // Reobserve a stale scroll target only before input.
+                        // Never replay a wheel event or an uncertain dispatch.
+                        if selected.operation == "wait"
+                            || selected.operation == "scroll" && page.input_started()
+                        {
+                            return Err(error);
+                        }
                         if let Some(trace) = &action_trace {
                             if dispatch == RecoveryDispatch::NotDispatched
                                 && recoverable_undispatched_target(error.as_ref())

@@ -2622,23 +2622,12 @@ impl MatrixPage {
                 self.validate_action_identity(approval, guard)?;
             }
             let navigation = matches!(link, Some(super::LinkWait::Navigation(_)));
-            // Avoid probing the old renderer while a link destination loads.
-            // A wheel handler can defer scrolling without any network event,
-            // so scrolls still need their ordinary UI probe.
-            let probe = if navigation
-                && operation == "click"
-                && self.cdp.track_announcements
-                && self.cdp.origin_filter.is_some()
-            {
-                if self.eval_until("location.href", Instant::now() + COMMAND_TIMEOUT, guard)?
-                    != self.observed_url
-                {
-                    return Err(failure("document changed before input"));
-                }
-                None
-            } else {
-                self.prepare_ui_probe(operation, target, guard)?
-            };
+            // A pending write can move the viewport. Sample the initial
+            // position only after it settles, then check the loader at input.
+            if operation == "scroll" && self.cdp.track_announcements {
+                self.cdp.resume_network_settlement(guard)?;
+            }
+            let probe = self.prepare_ui_probe(operation, target, guard)?;
             // The page can enqueue effects while the model is deciding.
             // Finish those with the source document still alive, before
             // installing the click witness or sending any input.
@@ -2680,7 +2669,9 @@ impl MatrixPage {
             self.input_phase = "completed";
             self.completed_route = self.cdp.route_navigation.is_some();
 
-            Ok(probe)
+            // Only skip the old renderer once a navigation is witnessed.
+            // A cancelled click may still schedule a delayed History API update.
+            Ok(probe.filter(|_| !self.native_navigation() && !self.same_document_destination()))
         })();
         self.timings.dispatch += started.elapsed();
         if let Some(probe) =
@@ -2772,9 +2763,11 @@ impl MatrixPage {
             Instant::now() + COMMAND_TIMEOUT,
             guard,
         )?;
-        if operation == "scroll" && self.cdp.track_announcements {
-            // The same URL and numeric world ID can refer to a new loader.
-            self.revalidate_navigation_guarded(guard)?;
+        if operation == "scroll"
+            && self.cdp.track_announcements
+            && !self.navigation_frame_matches(Instant::now() + COMMAND_TIMEOUT, guard)?
+        {
+            return Err(failure("document changed before input"));
         }
         let native_submit_guard =
             self.install_native_submit_guard(operation, target, action_precondition.as_deref())?;
@@ -3188,24 +3181,29 @@ impl MatrixPage {
         if url.as_str() != Some(&self.observed_url) {
             return Err(failure("document changed before final checks"));
         }
-        if self.cdp.still_settled() {
-            // Numeric execution context IDs can be reused on a renderer swap.
-            let tree = self.cdp.call_until(
-                "Page.getFrameTree",
-                json!({}),
-                Some(&self.session),
-                deadline,
-                guard,
-            )?;
-            let frame = &tree["frameTree"]["frame"];
-            if self.world_loader.is_none()
-                || frame["loaderId"].as_str() != self.world_loader.as_deref()
-                || Cdp::frame_document_url(frame).as_deref() != Some(self.observed_url.as_str())
-            {
-                return Err(failure("document changed before final checks"));
-            }
+        if self.cdp.still_settled() && !self.navigation_frame_matches(deadline, guard)? {
+            return Err(failure("document changed before final checks"));
         }
         Ok(())
+    }
+
+    // Numeric execution context IDs can be reused on a renderer swap.
+    fn navigation_frame_matches(
+        &mut self,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
+        let tree = self.cdp.call_until(
+            "Page.getFrameTree",
+            json!({}),
+            Some(&self.session),
+            deadline,
+            guard,
+        )?;
+        let frame = &tree["frameTree"]["frame"];
+        Ok(self.world_loader.is_some()
+            && frame["loaderId"].as_str() == self.world_loader.as_deref()
+            && Cdp::frame_document_url(frame).as_deref() == Some(self.observed_url.as_str()))
     }
 
     /// Evaluate the entire public check list in one synchronous document observation.
@@ -6291,9 +6289,12 @@ mod tests {
                 result
             },
         )?;
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "document changed before final checks"
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "document changed before input");
+        assert!(
+            super::browser_diagnostics(error.as_ref())
+                .iter()
+                .any(|d| d.stage == "action_dispatch" && d.code == "document_changed")
         );
         assert!(
             !requests
@@ -6718,19 +6719,22 @@ mod tests {
                     document.body.style.height = '3000px';
                     addEventListener('wheel', event => {
                         event.preventDefault();
+                        document.title = String(scrollY);
                         setTimeout(() => scrollTo(0, 500), 100);
                     }, {passive: false});
                     return true;
                 })()"#,
                 )?;
                 page.snapshot()?;
+                page.eval(
+                    "fetch('/before-link', {method:'POST'}).then(() => scrollTo(0, 50)); true",
+                )?;
                 let before = page.phase_timings();
                 page.act("scroll", "down", None)?;
                 let after = page.phase_timings();
-                assert!(
-                    after.ui_ready + after.ui_window_elapsed
-                        > before.ui_ready + before.ui_window_elapsed
-                );
+                // The earlier move to 50 must not satisfy the wheel probe.
+                assert_eq!(page.eval("document.title")?, "50");
+                assert_eq!(after.ui_window_elapsed, before.ui_window_elapsed + 1);
                 let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
                 assert_eq!(state["scroll"]["y"], 500);
                 Ok(())
@@ -6741,6 +6745,13 @@ mod tests {
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn simple_links_wait_for_deferred_scripted_content() -> BrowserResult<()> {
+        for delayed in [false, true] {
+            scripted_link_with_deferred_content(delayed)?;
+        }
+        Ok(())
+    }
+
+    fn scripted_link_with_deferred_content(delayed: bool) -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_navigation_scenario(
             &format!("{}/route-start", server.url),
@@ -6750,13 +6761,22 @@ mod tests {
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
+                page.eval(if delayed {
+                    "globalThis.delayed = true"
+                } else {
+                    "globalThis.delayed = false"
+                })?;
                 page.eval(
                     r#"(() => {
                     document.querySelector('a').onclick = event => {
                         event.preventDefault();
-                        history.pushState({}, '', '/route-destination');
-                        document.body.textContent = 'Loading';
-                        setTimeout(() => { document.body.textContent = 'Details loaded'; }, 220);
+                        const render = () => {
+                            history.pushState({}, '', '/route-destination');
+                            document.body.textContent = 'Loading';
+                            setTimeout(() => { document.body.textContent = 'Details loaded'; }, 220);
+                        };
+                        if (globalThis.delayed) setTimeout(render, 170);
+                        else render();
                     };
                     return true;
                 })()"#,
@@ -6773,8 +6793,9 @@ mod tests {
                     &|| Ok(()),
                 )?;
                 let after = page.phase_timings();
-                assert_eq!(after.ui_window_elapsed, before.ui_window_elapsed);
-                assert_eq!(after.ui_ready, before.ui_ready);
+                if delayed {
+                    assert_eq!(after.ui_window_elapsed, before.ui_window_elapsed + 1);
+                }
                 assert!(after.settle - before.settle >= super::super::NETWORK_QUIET_WINDOW);
                 assert!(page.same_document_destination());
                 assert!(!page.navigation_committed());
