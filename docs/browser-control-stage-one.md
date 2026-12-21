@@ -78,11 +78,12 @@ another click. The next decision requires a matching navigation and a fresh
 snapshot. A finished or failed network request ends the transport wait.
 If Chrome omits that terminal event for a source-page beacon, a correlated
 2xx response can unblock observation only after the destination document
-commits. If a write or navigation overlaps a simple snapshot, the runner
-waits and reads the page once more before asking the model. It stops if
-the second observation is also unstable. Before the next decision and
-before accepting a finish decision after input, the runner checks the URL
-and document loader under the task's cancellation and time limits.
+commits. Before asking the model for a decision, the runner checks the
+snapshot URL and document loader. A mismatch stops the task. If a write
+or navigation overlapped the read and the document still matches, the
+runner waits and reads the page once more. It stops if that read is also
+unstable. After input, a finish decision requires another live document
+check. These checks respect cancellation and the task deadline.
 Transport events never verify the goal or an external effect.
 
 Open shadow roots and assigned slots participate in observation. Before input,

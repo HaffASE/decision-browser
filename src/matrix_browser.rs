@@ -6127,7 +6127,8 @@ mod tests {
     #[test]
     fn navigation_snapshot_reobserves_a_write_completed_during_the_read() -> BrowserResult<()> {
         const URL: &str = "http://127.0.0.1:8080/counter/";
-        for cancel in [false, true] {
+        for scenario in ["updated", "cancelled", "unstable"] {
+            let cancel = scenario == "cancelled";
             let mut first = true;
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let signal = cancelled.clone();
@@ -6149,7 +6150,7 @@ mod tests {
                                     json!({"result":{"value":{"url":URL,"text":text,"choices":[]}}}),
                                 )
                             };
-                            if !std::mem::take(&mut first) {
+                            if !std::mem::take(&mut first) && scenario != "unstable" {
                                 return Some(vec![state("updated")]);
                             }
                             let mut messages = vec![
@@ -6200,6 +6201,20 @@ mod tests {
                         .any(|req| req["method"] == "Fetch.continueRequest")
                 );
                 assert_eq!(result.unwrap_err().to_string(), "cancelled");
+            } else if scenario == "unstable" {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "document changed during observation"
+                );
+                assert_eq!(
+                    requests
+                        .iter()
+                        .filter(|r| r["params"]["expression"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with(OBSERVE)))
+                        .count(),
+                    2
+                );
             } else {
                 assert_eq!(result?["text"], "updated");
             }
@@ -6247,11 +6262,15 @@ mod tests {
         const URL: &str = "http://127.0.0.1:8080/counter/";
         for order in ["pending", "finished", "same_document", "fetch_only"] {
             let mut first = true;
-            let (result, _) = stub_navigation_with_events(
+            let (result, requests) = stub_navigation_with_events(
                 ExistingTabPresentation::Foreground,
                 None,
                 json!({}),
                 move |request| {
+                    if request["method"] == "Page.getFrameTree" {
+                        return Some(vec![json!({"id":request["id"],"result":{
+                            "frameTree":{"frame":{"id":"main","loaderId":"old","url":URL}}}})]);
+                    }
                     if request["method"] != "Runtime.evaluate"
                         || request["params"]["contextId"] != 17
                     {
@@ -6291,10 +6310,19 @@ mod tests {
                 |page| {
                     page.track_navigation_announcements();
                     page.world = Some(17);
+                    page.world_loader = Some("old".into());
                     page.observed_url = URL.to_owned();
                     page.revalidate_navigation_guarded(&|| Ok(()))
                 },
             )?;
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|r| r["method"] == "Runtime.evaluate" && r["params"]["contextId"] == 17)
+                    .count(),
+                2,
+                "{order}"
+            );
             assert_eq!(
                 result.unwrap_err().to_string(),
                 "document changed before final checks"
