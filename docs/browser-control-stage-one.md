@@ -70,6 +70,22 @@ and the usual policy and geometry checks. A stale link refused before scrolling
 can use the task's single re-observation. Calls and dispatched steps still count
 against the task budget.
 
+For an ordinary link in a simple isolated task, the browser can wait once
+more for a slow, direct document request. If the destination committed
+just before the timeout, the browser can take up to 200 ms to finish the
+150 ms quiet interval. Both paths respect the task deadline. Neither sends
+another click. The next decision requires a matching navigation and a fresh
+snapshot. A finished or failed network request ends the transport wait.
+If Chrome omits that terminal event for a source-page beacon, a correlated
+2xx response can unblock observation only after the destination document
+commits. Before asking the model for a decision, the runner checks the
+snapshot URL and document loader. A mismatch stops the task. If a write
+or navigation overlapped the read and the document still matches, the
+runner waits and reads the page once more. It stops if that read is also
+unstable. After input, a finish decision requires another live document
+check. These checks respect cancellation and the task deadline.
+Transport events never verify the goal or an external effect.
+
 Open shadow roots and assigned slots participate in observation. Before input,
 the runner verifies the original element and its host, root and slot chain, then
 hit-tests the visible target through the open roots. Removing a host, moving a

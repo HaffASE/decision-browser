@@ -1,0 +1,193 @@
+series,model,task,repeat,tool,final_url,final_title,execution_error
+matched,jev-1.16.0,Python,1,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,jev-1.16.0,Python,1,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,jev-1.16.0,Rust,1,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,jev-1.16.0,Rust,1,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,jev-1.16.0,Books,1,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,jev-1.16.0,Books,1,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,jev-1.16.0,MDN,1,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array,Array - JavaScript | MDN,0
+matched,jev-1.16.0,MDN,1,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#return_value,Array.prototype.map() - JavaScript | MDN,0
+matched,jev-1.16.0,GitHub,1,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,jev-1.16.0,GitHub,1,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,jev-1.16.0,W3C,1,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,jev-1.16.0,W3C,1,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,jev-1.16.0,Python,2,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,jev-1.16.0,Python,2,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,jev-1.16.0,Rust,2,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,jev-1.16.0,Rust,2,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,jev-1.16.0,Books,2,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,jev-1.16.0,Books,2,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,jev-1.16.0,MDN,2,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#syntax,Array.prototype.map() - JavaScript | MDN,0
+matched,jev-1.16.0,MDN,2,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array,Array - JavaScript | MDN,0
+matched,jev-1.16.0,GitHub,2,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,jev-1.16.0,GitHub,2,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,jev-1.16.0,W3C,2,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,jev-1.16.0,W3C,2,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,jev-1.16.0,Python,3,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,jev-1.16.0,Python,3,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,jev-1.16.0,Rust,3,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,jev-1.16.0,Rust,3,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,jev-1.16.0,Books,3,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,jev-1.16.0,Books,3,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,jev-1.16.0,MDN,3,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array,Array - JavaScript | MDN,0
+matched,jev-1.16.0,MDN,3,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#syntax,Array.prototype.map() - JavaScript | MDN,0
+matched,jev-1.16.0,GitHub,3,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,jev-1.16.0,GitHub,3,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,jev-1.16.0,W3C,3,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,jev-1.16.0,W3C,3,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,jev-1.16.0,Python,4,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,jev-1.16.0,Python,4,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,jev-1.16.0,Rust,4,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,jev-1.16.0,Rust,4,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,jev-1.16.0,Books,4,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,jev-1.16.0,Books,4,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,jev-1.16.0,MDN,4,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array,Array - JavaScript | MDN,0
+matched,jev-1.16.0,MDN,4,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array,Array - JavaScript | MDN,0
+matched,jev-1.16.0,GitHub,4,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,jev-1.16.0,GitHub,4,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,jev-1.16.0,W3C,4,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,jev-1.16.0,W3C,4,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gpt-6-luna,Python,1,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gpt-6-luna,Python,1,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gpt-6-luna,Rust,1,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gpt-6-luna,Rust,1,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gpt-6-luna,Books,1,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gpt-6-luna,Books,1,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gpt-6-luna,MDN,1,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map,Array.prototype.map() - JavaScript | MDN,0
+matched,gpt-6-luna,MDN,1,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map,Array.prototype.map() - JavaScript | MDN,0
+matched,gpt-6-luna,GitHub,1,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gpt-6-luna,GitHub,1,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gpt-6-luna,W3C,1,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gpt-6-luna,W3C,1,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gpt-6-luna,Python,2,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gpt-6-luna,Python,2,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gpt-6-luna,Rust,2,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gpt-6-luna,Rust,2,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gpt-6-luna,Books,2,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gpt-6-luna,Books,2,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gpt-6-luna,MDN,2,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map,Array.prototype.map() - JavaScript | MDN,0
+matched,gpt-6-luna,MDN,2,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map,Array.prototype.map() - JavaScript | MDN,0
+matched,gpt-6-luna,GitHub,2,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gpt-6-luna,GitHub,2,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gpt-6-luna,W3C,2,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gpt-6-luna,W3C,2,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gpt-6-luna,Python,3,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gpt-6-luna,Python,3,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gpt-6-luna,Rust,3,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gpt-6-luna,Rust,3,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gpt-6-luna,Books,3,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gpt-6-luna,Books,3,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gpt-6-luna,MDN,3,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map,Array.prototype.map() - JavaScript | MDN,0
+matched,gpt-6-luna,MDN,3,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#syntax,Array.prototype.map() - JavaScript | MDN,0
+matched,gpt-6-luna,GitHub,3,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gpt-6-luna,GitHub,3,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gpt-6-luna,W3C,3,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gpt-6-luna,W3C,3,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gpt-6-luna,Python,4,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gpt-6-luna,Python,4,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gpt-6-luna,Rust,4,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gpt-6-luna,Rust,4,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gpt-6-luna,Books,4,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gpt-6-luna,Books,4,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gpt-6-luna,MDN,4,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map,Array.prototype.map() - JavaScript | MDN,0
+matched,gpt-6-luna,MDN,4,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map,Array.prototype.map() - JavaScript | MDN,0
+matched,gpt-6-luna,GitHub,4,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gpt-6-luna,GitHub,4,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gpt-6-luna,W3C,4,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gpt-6-luna,W3C,4,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gemini-decision-2,Python,1,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gemini-decision-2,Python,1,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gemini-decision-2,Rust,1,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html#what-is-ownership,What is Ownership? - The Rust Programming Language,0
+matched,gemini-decision-2,Rust,1,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gemini-decision-2,Books,1,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gemini-decision-2,Books,1,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gemini-decision-2,MDN,1,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array,Array - JavaScript | MDN,0
+matched,gemini-decision-2,MDN,1,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#syntax,Array.prototype.map() - JavaScript | MDN,0
+matched,gemini-decision-2,GitHub,1,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gemini-decision-2,GitHub,1,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gemini-decision-2,W3C,1,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gemini-decision-2,W3C,1,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gemini-decision-2,Python,2,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gemini-decision-2,Python,2,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gemini-decision-2,Rust,2,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gemini-decision-2,Rust,2,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html#what-is-ownership,What is Ownership? - The Rust Programming Language,0
+matched,gemini-decision-2,Books,2,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gemini-decision-2,Books,2,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gemini-decision-2,MDN,2,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#return_value,Array.prototype.map() - JavaScript | MDN,0
+matched,gemini-decision-2,MDN,2,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array,Array - JavaScript | MDN,0
+matched,gemini-decision-2,GitHub,2,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gemini-decision-2,GitHub,2,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gemini-decision-2,W3C,2,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gemini-decision-2,W3C,2,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gemini-decision-2,Python,3,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gemini-decision-2,Python,3,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gemini-decision-2,Rust,3,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html#what-is-ownership,What is Ownership? - The Rust Programming Language,0
+matched,gemini-decision-2,Rust,3,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gemini-decision-2,Books,3,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gemini-decision-2,Books,3,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gemini-decision-2,MDN,3,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array,Array - JavaScript | MDN,0
+matched,gemini-decision-2,MDN,3,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#syntax,Array.prototype.map() - JavaScript | MDN,0
+matched,gemini-decision-2,GitHub,3,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gemini-decision-2,GitHub,3,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gemini-decision-2,W3C,3,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gemini-decision-2,W3C,3,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gemini-decision-2,Python,4,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gemini-decision-2,Python,4,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+matched,gemini-decision-2,Rust,4,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+matched,gemini-decision-2,Rust,4,ra,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html#what-is-ownership,What is Ownership? - The Rust Programming Language,0
+matched,gemini-decision-2,Books,4,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gemini-decision-2,Books,4,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+matched,gemini-decision-2,MDN,4,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#syntax,Array.prototype.map() - JavaScript | MDN,0
+matched,gemini-decision-2,MDN,4,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array,Array - JavaScript | MDN,0
+matched,gemini-decision-2,GitHub,4,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gemini-decision-2,GitHub,4,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+matched,gemini-decision-2,W3C,4,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+matched,gemini-decision-2,W3C,4,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+legacy,jev-1.16.0,Python,1,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+legacy,jev-1.16.0,Python,1,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+legacy,jev-1.16.0,Rust,1,ra,https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html,Understanding Ownership - The Rust Programming Language,0
+legacy,jev-1.16.0,Rust,1,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+legacy,jev-1.16.0,Books,1,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+legacy,jev-1.16.0,Books,1,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+legacy,jev-1.16.0,MDN,1,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array#instance_methods,Array - JavaScript | MDN,0
+legacy,jev-1.16.0,MDN,1,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#return_value,Array.prototype.map() - JavaScript | MDN,0
+legacy,jev-1.16.0,GitHub,1,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+legacy,jev-1.16.0,GitHub,1,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+legacy,jev-1.16.0,W3C,1,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+legacy,jev-1.16.0,W3C,1,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+legacy,jev-1.16.0,Python,2,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+legacy,jev-1.16.0,Python,2,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+legacy,jev-1.16.0,Rust,2,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+legacy,jev-1.16.0,Rust,2,ra,https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html,Understanding Ownership - The Rust Programming Language,0
+legacy,jev-1.16.0,Books,2,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+legacy,jev-1.16.0,Books,2,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+legacy,jev-1.16.0,MDN,2,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#return_value,Array.prototype.map() - JavaScript | MDN,0
+legacy,jev-1.16.0,MDN,2,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array#instance_methods,Array - JavaScript | MDN,0
+legacy,jev-1.16.0,GitHub,2,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+legacy,jev-1.16.0,GitHub,2,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+legacy,jev-1.16.0,W3C,2,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+legacy,jev-1.16.0,W3C,2,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+legacy,jev-1.16.0,Python,3,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+legacy,jev-1.16.0,Python,3,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+legacy,jev-1.16.0,Rust,3,ra,https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html,Understanding Ownership - The Rust Programming Language,0
+legacy,jev-1.16.0,Rust,3,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+legacy,jev-1.16.0,Books,3,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+legacy,jev-1.16.0,Books,3,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+legacy,jev-1.16.0,MDN,3,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array#instance_methods,Array - JavaScript | MDN,0
+legacy,jev-1.16.0,MDN,3,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#return_value,Array.prototype.map() - JavaScript | MDN,0
+legacy,jev-1.16.0,GitHub,3,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+legacy,jev-1.16.0,GitHub,3,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+legacy,jev-1.16.0,W3C,3,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+legacy,jev-1.16.0,W3C,3,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+legacy,jev-1.16.0,Python,4,ra,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+legacy,jev-1.16.0,Python,4,db,https://docs.python.org/3/tutorial/index.html,The Python Tutorial — Python 3.15.3 documentation,0
+legacy,jev-1.16.0,Rust,4,db,https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html,What is Ownership? - The Rust Programming Language,0
+legacy,jev-1.16.0,Rust,4,ra,https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html,Understanding Ownership - The Rust Programming Language,0
+legacy,jev-1.16.0,Books,4,ra,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+legacy,jev-1.16.0,Books,4,db,https://books.toscrape.com/catalogue/its-only-the-himalayas_981/index.html,It&#39;s Only the Himalayas | Books to Scrape - Sandbox,0
+legacy,jev-1.16.0,MDN,4,db,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#return_value,Array.prototype.map() - JavaScript | MDN,0
+legacy,jev-1.16.0,MDN,4,ra,https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array#instance_methods,Array - JavaScript | MDN,0
+legacy,jev-1.16.0,GitHub,4,ra,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+legacy,jev-1.16.0,GitHub,4,db,https://docs.github.com/en/get-started/using-github/hello-world,Hello World - GitHub Docs,0
+legacy,jev-1.16.0,W3C,4,db,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0
+legacy,jev-1.16.0,W3C,4,ra,https://www.w3.org/WAI/fundamentals/accessibility-intro/,Introduction to Web Accessibility | Web Accessibility Initiative (WAI) | W3C,0

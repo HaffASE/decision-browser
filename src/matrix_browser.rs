@@ -314,6 +314,13 @@ pub(crate) struct ActionApproval {
     targets_token: Option<String>,
 }
 
+#[derive(Default)]
+struct DispatchChecks<'a> {
+    approval: Option<&'a ActionApproval>,
+    precondition: Option<&'a ActionPrecondition>,
+    navigation: bool,
+}
+
 pub struct MatrixPage {
     cdp: Cdp,
     session: String,
@@ -1640,6 +1647,24 @@ impl MatrixPage {
         }
     }
 
+    pub(crate) fn track_navigation_announcements(&mut self) {
+        self.cdp.track_announcements = true;
+    }
+
+    pub(crate) fn native_navigation(&self) -> bool {
+        self.cdp
+            .route_navigation
+            .as_ref()
+            .is_some_and(super::RouteNavigation::native_navigation)
+    }
+
+    pub(crate) fn navigation_committed(&self) -> bool {
+        self.cdp
+            .route_navigation
+            .as_ref()
+            .is_some_and(super::RouteNavigation::left_source_document)
+    }
+
     // A script can acknowledge an input and finish its fetch before pushState.
     // Poll only the main frame. A change still needs a fresh snapshot and checks.
     pub(crate) fn wait_for_route_change(
@@ -1690,13 +1715,62 @@ impl MatrixPage {
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
+        self.snapshot_with_settlement(guard, false)
+    }
+
+    // The caller uses this once, immediately after a successful ordinary action
+    // in the isolated navigation workflow. CDP still drains queued network work.
+    pub(crate) fn snapshot_after_action_guarded(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        self.snapshot_with_settlement(guard, self.can_resume_navigation_settlement())
+    }
+
+    fn can_resume_navigation_settlement(&self) -> bool {
+        self.task_scope
+            && !self.navigation_goal.is_empty()
+            && !self.observed_url.is_empty()
+            && self.input_phase == "completed"
+    }
+
+    fn snapshot_with_settlement(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+        resume: bool,
+    ) -> BrowserResult<Value> {
         let stage = self.observation_stage();
         (|| {
-            self.settle_network(Some(guard), None)?;
-            let started = Instant::now();
-            let result = self.observe_with_guard(guard);
-            self.timings.observe += started.elapsed();
-            result
+            if resume {
+                let started = Instant::now();
+                let result = self.cdp.resume_network_settlement(guard);
+                self.timings.settle += started.elapsed();
+                result?;
+            } else {
+                self.settle_network(Some(guard), None)?;
+            }
+            // The simple path has no predicates. Validate its snapshot under
+            // the task guard before exposing it to the provider. A write that
+            // raced the read can change the page without changing the URL.
+            let mut retried = false;
+            loop {
+                let revision = self.cdp.navigation_activity;
+                let started = Instant::now();
+                let state = self.observe_with_guard(guard);
+                self.timings.observe += started.elapsed();
+                let state = state?;
+                if !self.cdp.track_announcements {
+                    return Ok(state);
+                }
+                self.revalidate_navigation_guarded(guard)?;
+                if revision == self.cdp.navigation_activity {
+                    return Ok(state);
+                }
+                if retried {
+                    return Err(failure("document changed during observation"));
+                }
+                retried = true;
+            }
         })()
         .map_err(|error| at_browser_stage(stage, "snapshot_failed", error))
     }
@@ -1916,11 +1990,11 @@ impl MatrixPage {
     fn settle_network(
         &mut self,
         guard: Option<&dyn Fn() -> BrowserResult<()>>,
-        expected_route: Option<&str>,
+        link: Option<super::LinkWait<'_>>,
     ) -> BrowserResult<()> {
         let started = Instant::now();
         let result = match guard {
-            Some(guard) => self.cdp.settle_network_for_route(expected_route, guard),
+            Some(guard) => self.cdp.settle_network_for_route(link, guard),
             None => self.cdp.settle_network(),
         };
         self.timings.settle += started.elapsed();
@@ -2159,9 +2233,14 @@ impl MatrixPage {
         ))
     }
 
-    fn check_action_precondition(&mut self, expression: Option<&str>) -> BrowserResult<()> {
+    fn check_action_precondition(
+        &mut self,
+        expression: Option<&str>,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         if let Some(expression) = expression
-            && self.eval(expression)? != true
+            && self.eval_until(expression, deadline, guard)? != true
         {
             return Err(failure("target semantics changed after snapshot"));
         }
@@ -2370,6 +2449,7 @@ impl MatrixPage {
         &mut self,
         target: &str,
         expected: &str,
+        unchecked: bool,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         let (frame, loader) = self.main_frame_identity(guard)?;
@@ -2393,6 +2473,7 @@ impl MatrixPage {
             Ok(_) => {}
         }
         self.cdp.route_navigation = Some(super::RouteNavigation {
+            unchecked,
             frame,
             initial_loader: loader,
             expected: expected.to_owned(),
@@ -2479,7 +2560,14 @@ impl MatrixPage {
         expected_route: Option<&str>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
-        self.act_guarded_with_precondition(operation, target, value, expected_route, None, guard)
+        self.act_guarded_with_precondition(
+            operation,
+            target,
+            value,
+            expected_route.map(super::LinkWait::Checked),
+            None,
+            guard,
+        )
     }
 
     pub(crate) fn act_guarded_with_precondition(
@@ -2487,10 +2575,13 @@ impl MatrixPage {
         operation: &str,
         target: &str,
         value: Option<&str>,
-        expected_route: Option<&str>,
+        link: Option<super::LinkWait<'_>>,
         precondition: Option<&ActionPrecondition>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        let expected_route = link.map(|route| match route {
+            super::LinkWait::Checked(url) | super::LinkWait::Navigation(url) => url,
+        });
         self.input_started = false;
         self.input_phase = "before_input";
         self.completed_route = false;
@@ -2520,6 +2611,13 @@ impl MatrixPage {
                 self.validate_action_identity(approval, guard)?;
             }
             let probe = self.prepare_ui_probe(operation, target, guard)?;
+            let navigation = matches!(link, Some(super::LinkWait::Navigation(_)));
+            // The page can enqueue effects while the model is deciding.
+            // Finish those with the source document still alive, before
+            // installing the click witness or sending any input.
+            if navigation {
+                self.cdp.resume_network_settlement(guard)?;
+            }
             if operation == "click"
                 && let Some(expected) = expected_route.filter(|route| *route != self.observed_url)
                 && self.observed_choices.iter().any(|choice| {
@@ -2537,18 +2635,19 @@ impl MatrixPage {
                             == crate::native_policy::Classification::Ordinary
                 })
                 && !self.background_focus_emulation_unavailable
-                && self.cdp.pending_network.is_empty()
-                && self.cdp.filter_commands.is_empty()
-                && self.cdp.document_responses.is_empty()
+                && self.cdp.network_idle()
             {
-                self.watch_route_click(target, expected, guard)?;
+                self.watch_route_click(target, expected, navigation, guard)?;
             }
             self.dispatch_guarded(
                 operation,
                 target,
                 value,
-                approval.as_ref(),
-                precondition,
+                DispatchChecks {
+                    approval: approval.as_ref(),
+                    precondition,
+                    navigation,
+                },
                 guard,
             )?;
             self.input_phase = "completed";
@@ -2577,12 +2676,42 @@ impl MatrixPage {
         }
         (|| {
             guard()?;
-            let expected_route =
-                expected_route.filter(|route| operation == "click" && *route != self.observed_url);
-            self.settle_network(Some(guard), expected_route)?;
+            let link = link.filter(|_| {
+                operation == "click" && expected_route != Some(self.observed_url.as_str())
+            });
+            self.settle_network(Some(guard), link)?;
             guard()
         })()
         .map_err(|error| at_browser_stage("action_settlement", "network_settlement_failed", error))
+    }
+
+    // A probe or hover can reveal a write after the initial drain. Wait
+    // before input, then recheck the target because the page could have changed.
+    fn settle_before_pointer(
+        &mut self,
+        expression: &str,
+        geometry: &Value,
+        precondition: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let deadline = self
+            .cdp
+            .deadline
+            .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
+        loop {
+            self.cdp.wait_for_network(deadline, guard, true)?;
+            if self.eval_until(expression, deadline, guard)? != *geometry {
+                return Err(failure("target semantics changed after snapshot"));
+            }
+            self.check_action_precondition(precondition, deadline, guard)?;
+            guard()?;
+            if Instant::now() >= deadline {
+                return Err(NetworkSettlementTimeout.into());
+            }
+            if self.cdp.still_settled() {
+                return Ok(());
+            }
+        }
     }
 
     fn dispatch_guarded(
@@ -2590,10 +2719,14 @@ impl MatrixPage {
         operation: &str,
         target: &str,
         value: Option<&str>,
-        approval: Option<&ActionApproval>,
-        precondition: Option<&ActionPrecondition>,
+        checks: DispatchChecks<'_>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        let DispatchChecks {
+            approval,
+            precondition,
+            navigation,
+        } = checks;
         guard()?;
         let url = self.cdp.evaluate("location.href", &self.session)?;
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
@@ -2607,7 +2740,11 @@ impl MatrixPage {
                 ),
             })
             .transpose()?;
-        self.check_action_precondition(action_precondition.as_deref())?;
+        self.check_action_precondition(
+            action_precondition.as_deref(),
+            Instant::now() + COMMAND_TIMEOUT,
+            guard,
+        )?;
         let native_submit_guard =
             self.install_native_submit_guard(operation, target, action_precondition.as_deref())?;
         let result = (|| {
@@ -2804,7 +2941,11 @@ impl MatrixPage {
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
-                            self.check_action_precondition(action_precondition.as_deref())?;
+                            self.check_action_precondition(
+                                action_precondition.as_deref(),
+                                Instant::now() + COMMAND_TIMEOUT,
+                                guard,
+                            )?;
                             for kind in ["keyDown", "keyUp"] {
                                 self.begin_input(
                                     if kind == "keyDown" {
@@ -2841,7 +2982,23 @@ impl MatrixPage {
                         _ => {
                             let x = number_field(&geometry, "x")?;
                             let y = number_field(&geometry, "y")?;
-                            self.check_action_precondition(action_precondition.as_deref())?;
+                            let check_pointer = |page: &mut Self| {
+                                if navigation {
+                                    page.settle_before_pointer(
+                                        &geometry_expression,
+                                        &geometry,
+                                        action_precondition.as_deref(),
+                                        guard,
+                                    )
+                                } else {
+                                    page.check_action_precondition(
+                                        action_precondition.as_deref(),
+                                        Instant::now() + COMMAND_TIMEOUT,
+                                        guard,
+                                    )
+                                }
+                            };
+                            check_pointer(self)?;
                             self.begin_input("before_mouse_move", guard)?;
                             self.cdp.call(
                                 "Input.dispatchMouseEvent",
@@ -2854,7 +3011,7 @@ impl MatrixPage {
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
-                            self.check_action_precondition(action_precondition.as_deref())?;
+                            check_pointer(self)?;
                             for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
                                 self.begin_input(
                                     if kind == "mousePressed" {
@@ -2960,17 +3117,72 @@ impl MatrixPage {
         Ok(png)
     }
 
+    // A pending write or navigation can surface while the provider decides,
+    // or while we read the live URL. Reuse the snapshot's isolated world and
+    // bound the whole drain/probe loop by one settlement budget.
+    pub(crate) fn revalidate_navigation_guarded(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let deadline = self
+            .cdp
+            .deadline
+            .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
+        let stage = self.observation_stage();
+        loop {
+            let started = Instant::now();
+            let drained = self.cdp.wait_for_network(deadline, guard, true);
+            self.timings.settle += started.elapsed();
+            drained.map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
+            let started = Instant::now();
+            let live = self.check_navigation_document(deadline, guard);
+            self.timings.verify += started.elapsed();
+            live.map_err(|error| at_browser_stage(stage, "public_checks_failed", error))?;
+            if self.cdp.still_settled() {
+                return guard();
+            }
+        }
+    }
+
+    fn check_navigation_document(
+        &mut self,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let url = self.eval_until(
+            "document.readyState !== 'loading' && location.href",
+            deadline,
+            guard,
+        )?;
+        if url.as_str() != Some(&self.observed_url) {
+            return Err(failure("document changed before final checks"));
+        }
+        if self.cdp.still_settled() {
+            // Numeric execution context IDs can be reused on a renderer swap.
+            let tree = self.cdp.call_until(
+                "Page.getFrameTree",
+                json!({}),
+                Some(&self.session),
+                deadline,
+                guard,
+            )?;
+            let frame = &tree["frameTree"]["frame"];
+            if self.world_loader.is_none()
+                || frame["loaderId"].as_str() != self.world_loader.as_deref()
+                || Cdp::frame_document_url(frame).as_deref() != Some(self.observed_url.as_str())
+            {
+                return Err(failure("document changed before final checks"));
+            }
+        }
+        Ok(())
+    }
+
     /// Evaluate the entire public check list in one synchronous document observation.
     pub fn read_public_checks(&mut self, checks: &[Value]) -> BrowserResult<bool> {
         let stage = self.observation_stage();
         // A model observation already waited for quiet. With no predicates to
         // evaluate, still confirm the same live URL and execution context.
-        if !checks.is_empty()
-            || self.navigation_goal.is_empty()
-            || !self.cdp.pending_network.is_empty()
-            || !self.cdp.filter_commands.is_empty()
-            || !self.cdp.document_responses.is_empty()
-        {
+        if !checks.is_empty() || self.navigation_goal.is_empty() || !self.cdp.network_idle() {
             self.settle_network(None, None)
                 .map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
         }
@@ -3057,6 +3269,16 @@ mod tests {
         navigation: Value,
         run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
     ) -> BrowserResult<(BrowserResult<T>, Vec<Value>)> {
+        stub_navigation_with_events(presentation, focus_error, navigation, |_| None, run)
+    }
+
+    fn stub_navigation_with_events<T>(
+        presentation: ExistingTabPresentation,
+        focus_error: Option<Value>,
+        navigation: Value,
+        mut events: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static,
+        run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
+    ) -> BrowserResult<(BrowserResult<T>, Vec<Value>)> {
         use std::net::TcpListener;
         use tungstenite::Message;
 
@@ -3077,6 +3299,12 @@ mod tests {
                     let request: Value = serde_json::from_str(&message)?;
                     let method = request["method"].as_str().unwrap();
                     requests.push(request.clone());
+                    if let Some(messages) = events(&request) {
+                        for message in messages {
+                            socket.send(Message::Text(message.to_string().into()))?;
+                        }
+                        continue;
+                    }
                     let mut reply = json!({"id":request["id"]});
                     if method == "Emulation.setFocusEmulationEnabled"
                         && let Some(error) = focus_error.as_ref()
@@ -3576,6 +3804,7 @@ mod tests {
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
         cdp.origin_filter = Some(("owned".to_owned(), ORIGIN.to_owned()));
         cdp.route_navigation = Some(super::super::RouteNavigation {
+            unchecked: false,
             frame: "main".to_owned(),
             initial_loader: "initial".to_owned(),
             expected: EXPECTED.to_owned(),
@@ -5534,7 +5763,7 @@ mod tests {
                             let witness = std::cell::RefCell::new(&mut witness);
                             let before_validation = std::cell::Cell::new(true);
                             let error = page
-                                .dispatch_guarded("click", &button_id, None, None, None, &|| {
+                                .dispatch_guarded("click", &button_id, None, DispatchChecks::default(), &|| {
                                     if !before_validation.replace(false) {
                                         witness.borrow_mut().evaluate(
                                             "document.querySelector('#increment').textContent='Changed'",
@@ -5694,6 +5923,9 @@ mod tests {
                             if request.starts_with("POST ") {
                                 posted.fetch_add(1, Ordering::AcqRel);
                             }
+                            if request.starts_with("POST /before-link ") {
+                                thread::sleep(Duration::from_millis(400));
+                            }
                             if request.starts_with("GET /events ")
                                 || request.starts_with("GET /slow-image ")
                             {
@@ -5715,7 +5947,11 @@ mod tests {
                                 }
                                 continue;
                             }
-                            let response = if request.starts_with("GET /delayed.css ") {
+                            let response = if request.starts_with("GET /empty-route ") {
+                                navigated.fetch_add(1, Ordering::AcqRel);
+                                thread::sleep(route_delay);
+                                "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
+                            } else if request.starts_with("GET /delayed.css ") {
                                 thread::sleep(Duration::from_millis(550));
                                 "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nConnection: close\r\n\r\n.mobile { display: none }".to_owned()
                             } else if request.starts_with("GET /extract-redirect ") {
@@ -5794,6 +6030,332 @@ mod tests {
                 let _ = worker.join();
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_snapshot_resumes_settlement_only_after_a_completed_action() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_navigation_scenario(
+            &server.url,
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Read this page",
+            |page| {
+                assert!(!page.can_resume_navigation_settlement());
+                let before = page.phase_timings().settle;
+                let initial = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_eq!(initial["url"], format!("{}/", server.url));
+                assert!(page.phase_timings().settle - before >= Duration::from_millis(150));
+
+                page.act_guarded("wait", "", None, &|| Ok(()))?;
+                assert!(page.can_resume_navigation_settlement());
+                let resumed = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_eq!(resumed["url"], initial["url"]);
+
+                let before = page.phase_timings().settle;
+                page.snapshot_guarded(&|| Ok(()))?;
+                let fresh_settlement = page.phase_timings().settle - before;
+                assert!(fresh_settlement >= Duration::from_millis(150));
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn navigation_probes_do_not_continue_a_write_after_cancellation() -> BrowserResult<()> {
+        for pointer in [true, false] {
+            use std::sync::{Arc, atomic::AtomicBool};
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let signal = cancelled.clone();
+            let (result, requests) = stub_navigation_with_events(
+                ExistingTabPresentation::Foreground,
+                None,
+                json!({}),
+                move |request| {
+                    if request["method"] != "Runtime.evaluate"
+                        || request["params"]["contextId"] != 17
+                    {
+                        return None;
+                    }
+                    if request["params"]["expression"] == "geometry" {
+                        return Some(vec![
+                            json!({"id":request["id"],"result":{"result":{"value":true}}}),
+                        ]);
+                    }
+                    signal.store(true, Ordering::Release);
+                    Some(vec![json!({
+                        "method":"Fetch.requestPaused", "sessionId":"owned-session",
+                        "params":{"requestId":"late","networkId":"post","resourceType":"XHR",
+                                  "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}
+                    })])
+                },
+                |page| {
+                    page.track_navigation_announcements();
+                    page.set_navigation_goal("Open Details");
+                    page.world = Some(17);
+                    page.observed_url = "http://127.0.0.1:8080/counter/".to_owned();
+                    let guard = || {
+                        if cancelled.load(Ordering::Acquire) {
+                            return Err(failure("cancelled"));
+                        }
+                        Ok(())
+                    };
+                    if pointer {
+                        page.settle_before_pointer(
+                            "geometry",
+                            &Value::Bool(true),
+                            Some("precondition"),
+                            &guard,
+                        )
+                    } else {
+                        page.revalidate_navigation_guarded(&guard)
+                    }
+                },
+            )?;
+            assert!(cancelled.load(Ordering::Acquire));
+            assert!(
+                !requests
+                    .iter()
+                    .any(|r| r["method"] == "Fetch.continueRequest")
+            );
+            assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn navigation_snapshot_reobserves_a_write_completed_during_the_read() -> BrowserResult<()> {
+        const URL: &str = "http://127.0.0.1:8080/counter/";
+        for scenario in ["updated", "cancelled", "unstable"] {
+            let cancel = scenario == "cancelled";
+            let mut first = true;
+            let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let signal = cancelled.clone();
+            let (result, requests) = stub_navigation_with_events(
+                ExistingTabPresentation::Foreground,
+                None,
+                json!({}),
+                move |request| {
+                    let reply = |result: Value| json!({"id":request["id"],"result":result});
+                    let expression = request["params"]["expression"].as_str().unwrap_or_default();
+                    let result = match request["method"].as_str()? {
+                        "Page.getFrameTree" => {
+                            json!({"frameTree":{"frame":{"id":"main","loaderId":"old","url":URL}}})
+                        }
+                        "Page.createIsolatedWorld" => json!({"executionContextId":17}),
+                        "Runtime.evaluate" if expression.starts_with(OBSERVE) => {
+                            let state = |text: &str| {
+                                reply(
+                                    json!({"result":{"value":{"url":URL,"text":text,"choices":[]}}}),
+                                )
+                            };
+                            if !std::mem::take(&mut first) && scenario != "unstable" {
+                                return Some(vec![state("updated")]);
+                            }
+                            let mut messages = vec![
+                                json!({"method":"Network.requestWillBeSent","sessionId":"owned-session",
+                                "params":{"requestId":"post","type":"XHR","request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
+                            ];
+                            if cancel {
+                                signal.store(true, Ordering::Release);
+                                messages.push(state("old"));
+                                messages.push(json!({"method":"Fetch.requestPaused","sessionId":"owned-session","params":{
+                                    "requestId":"pause","networkId":"post","resourceType":"XHR",
+                                    "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}));
+                            } else {
+                                messages.push(json!({"method":"Network.loadingFinished","sessionId":"owned-session","params":{"requestId":"post"}}));
+                                messages.push(state("old"));
+                            }
+                            return Some(messages);
+                        }
+                        "Runtime.evaluate"
+                            if expression.contains("&& location.href")
+                                && request["params"]["contextId"] == 17 =>
+                        {
+                            json!({"result":{"value":URL}})
+                        }
+                        "Runtime.evaluate" => json!({"result":{"value":true}}),
+                        _ => return None,
+                    };
+                    Some(vec![reply(result)])
+                },
+                |page| {
+                    page.track_navigation_announcements();
+                    page.world_loader = Some("old".into());
+                    page.set_navigation_goal("Read status");
+                    let guard = || {
+                        if cancelled.load(Ordering::Acquire) {
+                            Err(failure("cancelled"))
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    page.snapshot_guarded(&guard)
+                },
+            )?;
+            if cancel {
+                assert!(
+                    !requests
+                        .iter()
+                        .any(|req| req["method"] == "Fetch.continueRequest")
+                );
+                assert_eq!(result.unwrap_err().to_string(), "cancelled");
+            } else if scenario == "unstable" {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "document changed during observation"
+                );
+                assert_eq!(
+                    requests
+                        .iter()
+                        .filter(|r| r["params"]["expression"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with(OBSERVE)))
+                        .count(),
+                    2
+                );
+            } else {
+                assert_eq!(result?["text"], "updated");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn navigation_final_probe_rejects_reused_context_on_another_loader() -> BrowserResult<()> {
+        const URL: &str = "http://127.0.0.1:8080/counter/";
+        let (result, _) = stub_navigation_with_events(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            |request| {
+                let result = match request["method"].as_str()? {
+                    "Page.getFrameTree" => {
+                        json!({"frameTree":{"frame":{"id":"main","loaderId":"replacement","url":URL}}})
+                    }
+                    "Runtime.evaluate" if request["params"]["contextId"] == 17 => {
+                        json!({"result":{"value":URL}})
+                    }
+                    _ => return None,
+                };
+                Some(vec![json!({"id":request["id"],"result":result})])
+            },
+            |page| {
+                page.track_navigation_announcements();
+                page.world = Some(17);
+                page.world_loader = Some("old".to_owned());
+                page.observed_url = URL.to_owned();
+                page.revalidate_navigation_guarded(&|| Ok(()))
+            },
+        )?;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "document changed before final checks"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn navigation_final_probe_rechecks_after_an_announcement_during_evaluation() -> BrowserResult<()>
+    {
+        const URL: &str = "http://127.0.0.1:8080/counter/";
+        for order in ["pending", "finished", "same_document", "fetch_only"] {
+            let mut first = true;
+            let (result, requests) = stub_navigation_with_events(
+                ExistingTabPresentation::Foreground,
+                None,
+                json!({}),
+                move |request| {
+                    if request["method"] == "Page.getFrameTree" {
+                        return Some(vec![json!({"id":request["id"],"result":{
+                            "frameTree":{"frame":{"id":"main","loaderId":"old","url":URL}}}})]);
+                    }
+                    if request["method"] != "Runtime.evaluate"
+                        || request["params"]["contextId"] != 17
+                    {
+                        return None;
+                    }
+                    let reply =
+                        |url: &str| json!({"id":request["id"],"result":{"result":{"value":url}}});
+                    if !std::mem::take(&mut first) {
+                        return Some(vec![reply("http://127.0.0.1:8080/changed")]);
+                    }
+                    let mut events = vec![
+                        json!({"method":"Network.requestWillBeSent", "sessionId":"owned-session",
+                           "params":{"requestId":"post","type":"XHR",
+                                     "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
+                        reply(URL),
+                        json!({"method":"Network.loadingFailed","sessionId":"owned-session",
+                           "params":{"requestId":"post","canceled":true,"errorText":"net::ERR_ABORTED"}}),
+                    ];
+                    match order {
+                        "finished" => events.swap(1, 2),
+                        "same_document" => {
+                            events[0] = json!({"method":"Page.navigatedWithinDocument","sessionId":"owned-session",
+                                         "params":{"frameId":"main","url":"http://127.0.0.1:8080/changed"}});
+                            events.pop();
+                        }
+                        "fetch_only" => {
+                            events[0] = json!({"method":"Fetch.requestPaused","sessionId":"owned-session",
+                                "params":{"requestId":"pause","resourceType":"XHR",
+                                          "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}});
+                            events[2] = json!({"id":request["id"].as_u64().unwrap()+1,"sessionId":"owned-session","result":{}});
+                            events.swap(1, 2);
+                        }
+                        _ => {}
+                    }
+                    Some(events)
+                },
+                |page| {
+                    page.track_navigation_announcements();
+                    page.world = Some(17);
+                    page.world_loader = Some("old".into());
+                    page.observed_url = URL.to_owned();
+                    page.revalidate_navigation_guarded(&|| Ok(()))
+                },
+            )?;
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|r| r["method"] == "Runtime.evaluate" && r["params"]["contextId"] == 17)
+                    .count(),
+                2,
+                "{order}"
+            );
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "document changed before final checks"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_final_probe_drains_a_queued_write_before_checking_the_url() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                page.track_navigation_announcements();
+                page.snapshot()?;
+                page.revalidate_navigation_guarded(&|| Ok(()))?;
+                page.eval(r#"setTimeout(() => {
+                    fetch('/before-link', {method:'POST'}).then(() => history.replaceState({}, '', '/other'));
+                }, 20); true"#)?;
+                // The provider is deciding. Chrome queues the pause on the unread socket.
+                thread::sleep(Duration::from_millis(150));
+                assert!(page.cdp.network_idle());
+                let error = page.revalidate_navigation_guarded(&|| Ok(())).unwrap_err();
+                assert_eq!(error.to_string(), "document changed before final checks");
+                assert_eq!(server.posts.load(Ordering::Acquire), 1);
+                Ok(())
+            },
+        )
     }
 
     #[test]
@@ -6091,6 +6653,186 @@ mod tests {
             assert!(page.read_public_checks(&[json!({"kind":"route","expected":destination})])?);
             Ok(())
         })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_waits_for_one_slow_direct_get_and_observes_the_destination() -> BrowserResult<()>
+    {
+        use std::sync::atomic::Ordering;
+        let server = HttpProbe::start_with_route_delay(None, Duration::from_millis(3400))?;
+        let expected = format!("{}/route-destination", server.url);
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                page.track_navigation_announcements();
+                let initial = page.snapshot()?;
+                let target = offered_control(&initial, "Details")?
+                    .ok_or_else(|| failure("route control missing"))?;
+                page.act_guarded_with_precondition(
+                    "click",
+                    &target,
+                    None,
+                    Some(super::super::LinkWait::Navigation(&expected)),
+                    None,
+                    &|| Ok(()),
+                )?;
+                assert_eq!(page.input_phase(), "completed");
+                // Settlement alone never supplies route verification evidence.
+                assert_eq!(page.recovery_evidence().effect_correlation, "unknown");
+                assert_eq!(page.recovery_evidence().route_basis, "none");
+                let destination = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_ne!(destination["url"], initial["url"]);
+                assert_eq!(destination["url"], expected);
+                assert!(destination.to_string().contains("Exact destination"));
+                assert_eq!(
+                    page.eval("({press:Number(sessionStorage.press),release:Number(sessionStorage.release)})")?,
+                    json!({"press":1,"release":1})
+                );
+                Ok(())
+            },
+        )?;
+        assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
+        assert_eq!(server.posts.load(Ordering::Acquire), 0);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_cannot_resume_on_the_source_after_a_slow_204() -> BrowserResult<()> {
+        use std::sync::atomic::Ordering;
+        let server = HttpProbe::start_with_route_delay(None, Duration::from_millis(3500))?;
+        let expected = format!("{}/empty-route", server.url);
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(20),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                page.track_navigation_announcements();
+                page.snapshot()?;
+                page.eval("document.querySelector('#details').href='/empty-route';true")?;
+                let target = offered_control(&page.snapshot()?, "Details")?
+                    .ok_or_else(|| failure("route control missing"))?;
+                let error = page
+                    .act_guarded_with_precondition(
+                        "click",
+                        &target,
+                        None,
+                        Some(super::super::LinkWait::Navigation(&expected)),
+                        None,
+                        &|| Ok(()),
+                    )
+                    .expect_err("a drained 204 does not establish a navigation");
+                assert_eq!(page.input_phase(), "completed");
+                assert!(
+                    browser_diagnostics(error.as_ref())
+                        .iter()
+                        .any(|d| d.stage == "action_settlement")
+                );
+                assert_eq!(page.eval("Number(sessionStorage.press)")?, 1);
+                Ok(())
+            },
+        )?;
+        assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_waits_for_a_write_started_on_hover_before_press() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        let expected = format!("{}/route-destination", server.url);
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                page.track_navigation_announcements();
+                let target = offered_control(&page.snapshot()?, "Details")?
+                    .ok_or_else(|| failure("route control missing"))?;
+                page.eval(
+                    r#"(() => {
+                    let ready = false;
+                    document.querySelector('#details').addEventListener('mouseenter', () => {
+                        fetch('/before-link', {method:'POST'}).then(() => {ready = true;});
+                        const end = performance.now() + 75;
+                        while (performance.now() < end) {}
+                    }, {once: true});
+                    document.addEventListener('mousedown', () => {sessionStorage.ready = ready;});
+                    return true;
+                })()"#,
+                )?;
+                page.act_guarded_with_precondition(
+                    "click",
+                    &target,
+                    None,
+                    Some(super::super::LinkWait::Navigation(&expected)),
+                    None,
+                    &|| Ok(()),
+                )?;
+                assert_eq!(
+                    page.snapshot_after_action_guarded(&|| Ok(()))?["url"],
+                    expected
+                );
+                assert_eq!(page.eval("sessionStorage.ready")?, "true");
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_drains_a_write_queued_during_the_decision_before_input() -> BrowserResult<()> {
+        use std::sync::atomic::Ordering;
+        let server = HttpProbe::start(None)?;
+        let expected = format!("{}/route-destination", server.url);
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                page.track_navigation_announcements();
+                let target = offered_control(&page.snapshot()?, "Details")?
+                    .ok_or_else(|| failure("route control missing"))?;
+                page.eval(
+                    r#"(() => {
+                    let ready = false;
+                    fetch('/before-link',{method:'POST'}).then(() => { ready = true; });
+                    document.addEventListener('mousedown', () => {sessionStorage.ready = ready;});
+                    return true;
+                })()"#,
+                )?;
+                let deadline = Instant::now() + Duration::from_secs(2);
+                // Even a write that completed between polls invalidates the old quiet window.
+                while page.cdp.navigation_activity == page.cdp.settled_activity
+                    && Instant::now() < deadline
+                {
+                    page.eval("true")?;
+                }
+                assert_ne!(page.cdp.navigation_activity, page.cdp.settled_activity);
+                page.act_guarded_with_precondition(
+                    "click",
+                    &target,
+                    None,
+                    Some(super::super::LinkWait::Navigation(&expected)),
+                    None,
+                    &|| Ok(()),
+                )?;
+                let snapshot = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_eq!(snapshot["url"], expected);
+                assert_eq!(page.eval("sessionStorage.ready")?, "true");
+                Ok(())
+            },
+        )?;
+        assert_eq!(server.posts.load(Ordering::Acquire), 1);
+        assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
+        Ok(())
     }
 
     #[test]

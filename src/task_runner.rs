@@ -1,7 +1,8 @@
 use crate::browser::{
-    BrowserResult, ExistingTabPresentation, MatrixPage, NetworkGuardCommandError, RecoveryEvidence,
-    RouteReconciliation, browser_diagnostics, run_existing_task_scenario_with_presentation,
-    run_extraction_scenario, run_navigation_scenario, run_task_scenario,
+    BrowserResult, ExistingTabPresentation, LinkWait, MatrixPage, NetworkGuardCommandError,
+    RecoveryEvidence, RouteReconciliation, browser_diagnostics,
+    run_existing_task_scenario_with_presentation, run_extraction_scenario, run_navigation_scenario,
+    run_task_scenario,
 };
 use crate::native_policy::{Classification, classify, validate_url};
 use crate::provider::Provider;
@@ -1513,6 +1514,16 @@ pub(crate) fn execute_with_existing_tab(
                 let mut ordered_unable_pending = None;
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
+                let simple = mode == "isolated"
+                    && session.is_some()
+                    && requested.is_empty()
+                    && request["visual"] != true
+                    && request["require_confirmation"] != true
+                    && blocked.is_empty();
+                if simple {
+                    page.track_navigation_announcements();
+                }
+                let mut after_action = false;
                 let mut awaiting_route = false;
                 let mut activated_link: Option<(i64, String, String)> = None;
                 let mut control_offset = 0usize;
@@ -1525,10 +1536,14 @@ pub(crate) fn execute_with_existing_tab(
                 loop {
                     alive(budget.deadline)?;
                     let checking_route = std::mem::take(&mut awaiting_route);
-                    if checking_route {
+                    if checking_route && !after_action {
                         page.wait_for_route_change(&|| alive(budget.deadline))?;
                     }
-                    let mut snapshot = page.snapshot_guarded(&|| alive(budget.deadline))?;
+                    let mut snapshot = if std::mem::take(&mut after_action) {
+                        page.snapshot_after_action_guarded(&|| alive(budget.deadline))?
+                    } else {
+                        page.snapshot_guarded(&|| alive(budget.deadline))?
+                    };
                     snapshot_sequence += 1;
                     let oversized = snapshot["oversized"] == true;
                     if oversized && !(can_verify_large_destination && unobserved_input) {
@@ -1578,7 +1593,9 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     previous_url = observed;
                     outcome.last_url = snapshot["url"].as_str().map(str::to_owned);
-                    let verified = checks(page, requested)?;
+                    // Simple snapshots already revalidate the document with
+                    // the cancellation guard. They have no checks to verify.
+                    let verified = !simple && checks(page, requested)?;
                     alive(budget.deadline)?;
                     if oversized && !verified {
                         outcome.note_browser_diagnostic("action_observation", "observation_limit");
@@ -1918,6 +1935,17 @@ pub(crate) fn execute_with_existing_tab(
                                 continue;
                             }
                         }
+                        // An undispatched stale proposal resets last_dispatch,
+                        // but it cannot undo an earlier successful browser step.
+                        if simple && !history.is_empty() && selected.operation == "done" {
+                            let live =
+                                page.revalidate_navigation_guarded(&|| alive(budget.deadline));
+                            alive(budget.deadline)?;
+                            if let Err(error) = live {
+                                outcome.note_browser_error(error.as_ref());
+                                return reject("action_outcome_unknown");
+                            }
+                        }
                         finish(
                             &mut outcome,
                             !requested.is_empty(),
@@ -2125,12 +2153,13 @@ pub(crate) fn execute_with_existing_tab(
                             query_allowed,
                         );
                         let destination = approved_destination.0.as_str();
-                        exact_route_click = selected.operation == "click"
+                        let ordinary_link = selected.operation == "click"
                             && scope["classification"] == "ordinary"
                             && approved_destination.0 != previous_url
                             && choice.is_some_and(|choice| {
                                 choice["tag"] == "A" && choice["effect"]["href"] == destination
-                            })
+                            });
+                        exact_route_click = ordinary_link
                             && requested.iter().any(|check| {
                                 check["kind"] == "route" && check["expected"] == destination
                             });
@@ -2146,7 +2175,11 @@ pub(crate) fn execute_with_existing_tab(
                                 .iter()
                                 .all(|check| check["expected"] == destination)
                         {
-                            settlement_route = Some(destination);
+                            settlement_route = Some(LinkWait::Checked(destination));
+                        } else if simple && action_expires.is_none() && ordinary_link {
+                            // Watch the link for settlement only. The model still
+                            // needs a fresh observation and must decide to finish.
+                            settlement_route = Some(LinkWait::Navigation(destination));
                         }
                     }
                     budget.steps += 1;
@@ -2244,7 +2277,7 @@ pub(crate) fn execute_with_existing_tab(
                             return Err(error);
                         }
                         if dispatch == RecoveryDispatch::Completed
-                            && let Some(expected) = settlement_route
+                            && let Some(LinkWait::Checked(expected)) = settlement_route
                             && page.can_reconcile_completed_route(error.as_ref())
                         {
                             outcome
@@ -2289,13 +2322,18 @@ pub(crate) fn execute_with_existing_tab(
                         }
                         return reject("action_outcome_unknown");
                     }
+                    after_action = simple
+                        && action_expires.is_none()
+                        && scope["classification"] == "ordinary"
+                        && (page.navigation_committed()
+                            || matches!(selected.operation.as_str(), "scroll" | "wait"));
                     last_dispatch.set(RecoveryDispatch::Completed);
                     // A stale proposal can be retried only when no input was
                     // sent. Commit the original binding after dispatch succeeds.
                     if let Some(link) = pending_link {
                         activated_link = Some(link);
                     }
-                    awaiting_route = exact_route_click;
+                    awaiting_route = exact_route_click || page.native_navigation();
                     proof.driver = page.recovery_evidence();
                     active_recovery_proof.set(Some(proof));
                     if let Some(trace) = action_trace {
