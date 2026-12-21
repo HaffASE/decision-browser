@@ -71,8 +71,10 @@ can use the task's single re-observation. Calls and dispatched steps still count
 against the task budget.
 
 For an ordinary link in a simple isolated task, the browser can wait once
-more for a slow, direct document request. It sends no extra click. After
-that wait the next decision requires a matching navigation and a fresh
+more for a slow, direct document request. If the destination committed
+just before the timeout, the browser can take up to 200 ms to finish the
+150 ms quiet interval. Both paths respect the task deadline. Neither sends
+another click. The next decision requires a matching navigation and a fresh
 snapshot. A finished or failed network request ends the transport wait.
 If Chrome omits that terminal event for a source-page beacon, a correlated
 2xx response can unblock observation only after the destination document

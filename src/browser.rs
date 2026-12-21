@@ -238,6 +238,10 @@ impl Write for CdpSocket {
 const COUNTER_HTML: &str = include_str!("../examples/browser-control/counter.html");
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const NETWORK_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
+const NETWORK_QUIET_WINDOW: Duration = Duration::from_millis(150);
+// Allow a final poll after a full quiet window at the edge of the first timeout.
+const COMMITTED_ROUTE_GRACE: Duration =
+    NETWORK_QUIET_WINDOW.saturating_add(Duration::from_millis(50));
 const CDP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 const OBSERVE_COUNTER: &str = "(() => { const count = document.getElementById('count'); const button = document.getElementById('inc'); if (!count || !button || document.readyState !== 'complete') return null; const r = button.getBoundingClientRect(); return {url: location.href, count: Number(count.textContent), label: button.textContent, x: r.x + r.width / 2, y: r.y + r.height / 2, width: r.width, height: r.height}; })()";
@@ -1624,8 +1628,11 @@ impl Cdp {
                 LinkWait::Checked(url) if self.has_only_pending_route(url) => {
                     return self.settle_network_guarded(guard);
                 }
-                LinkWait::Navigation(url) if self.pending_navigation(url) => {
-                    self.settle_network_guarded(guard)?;
+                LinkWait::Navigation(url) => {
+                    let Some(extension) = self.navigation_wait_extension(url) else {
+                        return result;
+                    };
+                    self.settle_network_until(Instant::now() + extension, guard)?;
                     // A 204 or a cancelled request also drains the queue. Do not
                     // offer the original link again after an uncertain timeout.
                     if self
@@ -1644,23 +1651,28 @@ impl Cdp {
 
     // Acknowledged beacons can coexist with a slow GET. Keep them pending
     // until the matching main-frame commit and the full quiet window.
-    fn pending_navigation(&self, expected: &str) -> bool {
-        let Some(route) = self.route_navigation.as_ref() else {
-            return false;
-        };
-        route.native_navigation()
-            && route.expected == expected
-            && route.committed_loader.is_none()
-            && self.filter_commands.is_empty()
-            && self.document_responses.is_empty()
-            && self.pending_network.iter().any(|(id, request)| {
-                Some(id) == route.network_id.as_ref()
-                    && matches!(request, PendingNetwork::ReadOnlyDocument(url) if url == expected)
-            })
+    fn navigation_wait_extension(&self, expected: &str) -> Option<Duration> {
+        let route = self.route_navigation.as_ref()?;
+        if !route.native_navigation()
+            || route.expected != expected
+            || !self.filter_commands.is_empty()
+            || !self.document_responses.is_empty()
+        {
+            return None;
+        }
+        if route.left_source_document() {
+            return self
+                .pending_network
+                .values()
+                .all(|request| matches!(request, PendingNetwork::AnsweredPing))
+                .then_some(COMMITTED_ROUTE_GRACE);
+        }
+        let document = route.network_id.as_ref()?;
+        (route.committed_loader.is_none()
+            && matches!(self.pending_network.get(document), Some(PendingNetwork::ReadOnlyDocument(url)) if url == expected)
             && self.pending_network.iter().all(|(id, request)| {
-                Some(id) == route.network_id.as_ref()
-                    || matches!(request, PendingNetwork::AnsweredPing)
-            })
+                id == document || matches!(request, PendingNetwork::AnsweredPing)
+            })).then_some(NETWORK_SETTLE_TIMEOUT)
     }
 
     fn awaiting_interception(&self) -> bool {
@@ -1744,7 +1756,7 @@ impl Cdp {
                         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
                     ) =>
                 {
-                    if quiet_since.is_none_or(|time| time.elapsed() >= Duration::from_millis(150))
+                    if quiet_since.is_none_or(|time| time.elapsed() >= NETWORK_QUIET_WINDOW)
                         && self.drained_after_quiet_window()
                     {
                         return Ok(());
@@ -1779,7 +1791,7 @@ impl Cdp {
                     quiet_since = Some(Instant::now());
                 }
                 if self.network_idle()
-                    && quiet_since.is_some_and(|time| time.elapsed() >= Duration::from_millis(150))
+                    && quiet_since.is_some_and(|time| time.elapsed() >= NETWORK_QUIET_WINDOW)
                 {
                     return Ok(());
                 }
@@ -3841,17 +3853,23 @@ mod cdp_probe_tests {
                 None,
             )?;
             if case == "before_commit" {
-                assert!(!cdp.pending_navigation(expected));
+                assert!(cdp.navigation_wait_extension(expected).is_none());
                 cdp.pending_network.insert(
                     "dest".into(),
                     PendingNetwork::ReadOnlyDocument(expected.into()),
                 );
-                assert!(cdp.pending_navigation(expected));
+                assert_eq!(
+                    cdp.navigation_wait_extension(expected),
+                    Some(NETWORK_SETTLE_TIMEOUT)
+                );
                 assert!(!cdp.has_only_pending_route(expected));
-                assert!(!cdp.pending_navigation("https://example.test/other"));
+                assert!(
+                    cdp.navigation_wait_extension("https://example.test/other")
+                        .is_none()
+                );
                 cdp.pending_network
                     .insert("write".into(), PendingNetwork::SourcePing);
-                assert!(!cdp.pending_navigation(expected));
+                assert!(cdp.navigation_wait_extension(expected).is_none());
                 cdp.pending_network.remove("write");
                 cdp.pending_network.remove("dest");
             }
@@ -3864,6 +3882,7 @@ mod cdp_probe_tests {
             }
             cdp.pending_network
                 .insert("other".into(), PendingNetwork::Loading);
+            assert!(cdp.navigation_wait_extension(expected).is_none());
             assert!(!cdp.drained_after_quiet_window());
             assert!(cdp.pending_network.contains_key("ping"));
             cdp.pending_network.remove("other");
@@ -3874,14 +3893,30 @@ mod cdp_probe_tests {
                 );
                 cdp.process_network_event(&json!({"sessionId":"owned","method":"Network.loadingFinished","params":{"requestId":"second"}}), None)?;
             }
+            let eligible = matches!(
+                case,
+                "before_commit" | "after_commit" | "early" | "early_interleaved"
+            );
+            // A matching commit can land too late for a full quiet window.
+            // Permit time to drain, without skipping the window or consuming evidence.
             assert_eq!(
-                cdp.drained_after_quiet_window(),
-                matches!(
-                    case,
-                    "before_commit" | "after_commit" | "early" | "early_interleaved"
-                ),
+                cdp.navigation_wait_extension(expected),
+                eligible.then_some(COMMITTED_ROUTE_GRACE),
                 "{case}"
             );
+            assert!(
+                cdp.navigation_wait_extension("https://example.test/other")
+                    .is_none()
+            );
+            assert!(cdp.pending_network.contains_key("ping"));
+            assert_eq!(cdp.drained_after_quiet_window(), eligible, "{case}");
+            if eligible {
+                assert_eq!(
+                    cdp.navigation_wait_extension(expected),
+                    Some(COMMITTED_ROUTE_GRACE),
+                    "completed GET with an empty queue"
+                );
+            }
             cdp.pending_network.clear();
         }
         let route = cdp.route_navigation.as_mut().unwrap();
