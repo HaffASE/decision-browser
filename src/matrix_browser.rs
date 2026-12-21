@@ -3079,6 +3079,45 @@ impl MatrixPage {
         Ok(png)
     }
 
+    // A pending write or navigation can surface while the provider decides,
+    // or while we read the live URL. Reuse the snapshot's isolated world and
+    // bound the whole drain/probe loop by one settlement budget.
+    pub(crate) fn revalidate_navigation_guarded(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let deadline = self
+            .cdp
+            .deadline
+            .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
+        let stage = self.observation_stage();
+        loop {
+            let started = Instant::now();
+            let drained = self.cdp.wait_for_network(deadline, guard, true);
+            self.timings.settle += started.elapsed();
+            drained.map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
+            let started = Instant::now();
+            let live = self.eval_until(
+                "document.readyState !== 'loading' && location.href",
+                deadline,
+                guard,
+            );
+            self.timings.verify += started.elapsed();
+            let url =
+                live.map_err(|error| at_browser_stage(stage, "public_checks_failed", error))?;
+            if url.as_str() != Some(&self.observed_url) {
+                return Err(at_browser_stage(
+                    stage,
+                    "public_checks_failed",
+                    failure("document changed before final checks"),
+                ));
+            }
+            if self.cdp.network_idle() {
+                return guard();
+            }
+        }
+    }
+
     /// Evaluate the entire public check list in one synchronous document observation.
     pub fn read_public_checks(&mut self, checks: &[Value]) -> BrowserResult<bool> {
         let stage = self.observation_stage();
@@ -3171,6 +3210,16 @@ mod tests {
         navigation: Value,
         run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
     ) -> BrowserResult<(BrowserResult<T>, Vec<Value>)> {
+        stub_navigation_with_events(presentation, focus_error, navigation, |_| None, run)
+    }
+
+    fn stub_navigation_with_events<T>(
+        presentation: ExistingTabPresentation,
+        focus_error: Option<Value>,
+        navigation: Value,
+        mut events: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static,
+        run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
+    ) -> BrowserResult<(BrowserResult<T>, Vec<Value>)> {
         use std::net::TcpListener;
         use tungstenite::Message;
 
@@ -3191,6 +3240,12 @@ mod tests {
                     let request: Value = serde_json::from_str(&message)?;
                     let method = request["method"].as_str().unwrap();
                     requests.push(request.clone());
+                    if let Some(messages) = events(&request) {
+                        for message in messages {
+                            socket.send(Message::Text(message.to_string().into()))?;
+                        }
+                        continue;
+                    }
                     let mut reply = json!({"id":request["id"]});
                     if method == "Emulation.setFocusEmulationEnabled"
                         && let Some(error) = focus_error.as_ref()
@@ -5953,6 +6008,117 @@ mod tests {
     }
 
     #[test]
+    fn navigation_final_probe_does_not_continue_a_write_after_cancellation() -> BrowserResult<()> {
+        use std::sync::{Arc, atomic::AtomicBool};
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let signal = cancelled.clone();
+        let (result, requests) = stub_navigation_with_events(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            move |request| {
+                if request["method"] != "Runtime.evaluate" || request["params"]["contextId"] != 17 {
+                    return None;
+                }
+                signal.store(true, Ordering::Release);
+                Some(vec![json!({
+                    "method":"Fetch.requestPaused", "sessionId":"owned-session",
+                    "params":{"requestId":"late","networkId":"post","resourceType":"XHR",
+                              "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}
+                })])
+            },
+            |page| {
+                page.track_navigation_announcements();
+                page.set_navigation_goal("Open Details");
+                page.world = Some(17);
+                page.observed_url = "http://127.0.0.1:8080/counter/".to_owned();
+                page.revalidate_navigation_guarded(&|| {
+                    if cancelled.load(Ordering::Acquire) {
+                        return Err(failure("cancelled"));
+                    }
+                    Ok(())
+                })
+            },
+        )?;
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(
+            !requests
+                .iter()
+                .any(|r| r["method"] == "Fetch.continueRequest")
+        );
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        Ok(())
+    }
+
+    #[test]
+    fn navigation_final_probe_rechecks_after_an_announcement_during_evaluation() -> BrowserResult<()>
+    {
+        const URL: &str = "http://127.0.0.1:8080/counter/";
+        let mut first = true;
+        let (result, _) = stub_navigation_with_events(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            move |request| {
+                if request["method"] != "Runtime.evaluate" || request["params"]["contextId"] != 17 {
+                    return None;
+                }
+                let reply =
+                    |url: &str| json!({"id":request["id"],"result":{"result":{"value":url}}});
+                if !std::mem::take(&mut first) {
+                    return Some(vec![reply("http://127.0.0.1:8080/changed")]);
+                }
+                Some(vec![
+                    json!({"method":"Network.requestWillBeSent", "sessionId":"owned-session",
+                           "params":{"requestId":"post","type":"XHR",
+                                     "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
+                    reply(URL),
+                    json!({"method":"Network.loadingFailed","sessionId":"owned-session",
+                           "params":{"requestId":"post","canceled":true,"errorText":"net::ERR_ABORTED"}}),
+                ])
+            },
+            |page| {
+                page.track_navigation_announcements();
+                page.world = Some(17);
+                page.observed_url = URL.to_owned();
+                page.revalidate_navigation_guarded(&|| Ok(()))
+            },
+        )?;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "document changed before final checks"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_final_probe_drains_a_queued_write_before_checking_the_url() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                page.track_navigation_announcements();
+                page.snapshot()?;
+                page.revalidate_navigation_guarded(&|| Ok(()))?;
+                page.eval(r#"setTimeout(() => {
+                    fetch('/before-link', {method:'POST'}).then(() => history.replaceState({}, '', '/other'));
+                }, 20); true"#)?;
+                // The provider is deciding. Chrome queues the pause on the unread socket.
+                thread::sleep(Duration::from_millis(150));
+                assert!(page.cdp.network_idle());
+                let error = page.revalidate_navigation_guarded(&|| Ok(())).unwrap_err();
+                assert_eq!(error.to_string(), "document changed before final checks");
+                assert_eq!(server.posts.load(Ordering::Acquire), 1);
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn navigation_snapshot_waits_for_pending_styles_and_checks_live_url() -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
@@ -6262,6 +6428,7 @@ mod tests {
             &|| Ok(()),
             "Open Details",
             |page| {
+                page.track_navigation_announcements();
                 let initial = page.snapshot()?;
                 let target = offered_control(&initial, "Details")?
                     .ok_or_else(|| failure("route control missing"))?;
@@ -6305,6 +6472,7 @@ mod tests {
             &|| Ok(()),
             "Open Details",
             |page| {
+                page.track_navigation_announcements();
                 page.snapshot()?;
                 page.eval("document.querySelector('#details').href='/empty-route';true")?;
                 let target = offered_control(&page.snapshot()?, "Details")?
@@ -6344,6 +6512,7 @@ mod tests {
             &|| Ok(()),
             "Open Details",
             |page| {
+                page.track_navigation_announcements();
                 let target = offered_control(&page.snapshot()?, "Details")?
                     .ok_or_else(|| failure("route control missing"))?;
                 page.eval(
@@ -6388,6 +6557,7 @@ mod tests {
             &|| Ok(()),
             "Open Details",
             |page| {
+                page.track_navigation_announcements();
                 let target = offered_control(&page.snapshot()?, "Details")?
                     .ok_or_else(|| failure("route control missing"))?;
                 page.eval(

@@ -76,7 +76,10 @@ that wait the next decision requires a matching navigation and a fresh
 snapshot. A finished or failed network request ends the transport wait.
 If Chrome omits that terminal event for a source-page beacon, a correlated
 2xx response can unblock observation only after the destination document
-commits. Transport events never verify the goal or an external effect.
+commits. Before accepting a simple finish decision after input, the runner
+drains queued requests and checks the URL in the observed document under
+the task's cancellation and time limits. Transport events never verify the
+goal or an external effect.
 
 Open shadow roots and assigned slots participate in observation. Before input,
 the runner verifies the original element and its host, root and slot chain, then

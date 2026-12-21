@@ -1937,9 +1937,8 @@ pub(crate) fn execute_with_existing_tab(
                             && last_dispatch.get() == RecoveryDispatch::Completed
                             && selected.operation == "done"
                         {
-                            // A timer may change the URL while the model decides.
-                            // Empty checks revalidate the live document and never verify it.
-                            let live = checks(page, requested);
+                            let live =
+                                page.revalidate_navigation_guarded(&|| alive(budget.deadline));
                             alive(budget.deadline)?;
                             if let Err(error) = live {
                                 outcome.note_browser_error(error.as_ref());
