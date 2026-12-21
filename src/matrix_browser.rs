@@ -3348,7 +3348,7 @@ mod tests {
         presentation: ExistingTabPresentation,
         focus_error: Option<Value>,
         navigation: Value,
-        events_sent: Option<std::sync::mpsc::Sender<()>>,
+        paused_batch_sent: Option<std::sync::mpsc::Sender<()>>,
         mut events: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static,
         run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
     ) -> BrowserResult<(BrowserResult<T>, Vec<Value>)> {
@@ -3373,10 +3373,15 @@ mod tests {
                     let method = request["method"].as_str().unwrap();
                     requests.push(request.clone());
                     if let Some(messages) = events(&request) {
+                        // Earlier replies (geometry, frame tree, etc.) must not
+                        // unblock a client waiting for the cancellation batch.
+                        let paused = messages
+                            .iter()
+                            .any(|m| m["method"] == "Fetch.requestPaused");
                         for message in messages {
                             socket.send(Message::Text(message.to_string().into()))?;
                         }
-                        if let Some(sent) = &events_sent {
+                        if paused && let Some(sent) = &paused_batch_sent {
                             sent.send(())?;
                         }
                         continue;
@@ -6145,11 +6150,12 @@ mod tests {
             use std::sync::{Arc, atomic::AtomicBool};
             let cancelled = Arc::new(AtomicBool::new(false));
             let signal = cancelled.clone();
+            let (sent, received) = std::sync::mpsc::channel();
             let (result, requests) = stub_navigation_with_events(
                 ExistingTabPresentation::Foreground,
                 None,
                 json!({}),
-                None,
+                Some(sent),
                 move |request| {
                     if request["method"] != "Runtime.evaluate"
                         || request["params"]["contextId"] != 17
@@ -6179,7 +6185,7 @@ mod tests {
                         }
                         Ok(())
                     };
-                    if pointer {
+                    let result = if pointer {
                         page.settle_before_pointer(
                             "geometry",
                             &Value::Bool(true),
@@ -6188,7 +6194,9 @@ mod tests {
                         )
                     } else {
                         page.revalidate_navigation_guarded(&guard)
-                    }
+                    };
+                    received.recv_timeout(Duration::from_secs(2))?;
+                    result
                 },
             )?;
             assert!(cancelled.load(Ordering::Acquire));
@@ -6210,11 +6218,12 @@ mod tests {
             let mut first = true;
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let signal = cancelled.clone();
+            let (sent, received) = std::sync::mpsc::channel();
             let (result, requests) = stub_navigation_with_events(
                 ExistingTabPresentation::Foreground,
                 None,
                 json!({}),
-                None,
+                cancel.then_some(sent),
                 move |request| {
                     let reply = |result: Value| json!({"id":request["id"],"result":result});
                     let expression = request["params"]["expression"].as_str().unwrap_or_default();
@@ -6270,7 +6279,11 @@ mod tests {
                             Ok(())
                         }
                     };
-                    page.snapshot_guarded(&guard)
+                    let result = page.snapshot_guarded(&guard);
+                    if cancel {
+                        received.recv_timeout(Duration::from_secs(2))?;
+                    }
+                    result
                 },
             )?;
             if cancel {
