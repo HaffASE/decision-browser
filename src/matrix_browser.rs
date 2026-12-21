@@ -2779,7 +2779,15 @@ impl MatrixPage {
             navigation,
         } = checks;
         guard()?;
-        let url = self.cdp.evaluate("location.href", &self.session)?;
+        // This can be the first read after a decision. Keep Fetch follow-ups
+        // under the action guard even while the renderer is still replying.
+        let url = Self::eval_result(self.cdp.call_until(
+            "Runtime.evaluate",
+            json!({"expression":"location.href","returnByValue":true}),
+            Some(&self.session),
+            Instant::now() + COMMAND_TIMEOUT,
+            guard,
+        )?)?;
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
         let action_precondition = precondition
             .map(|precondition| match precondition {
@@ -6279,6 +6287,58 @@ mod tests {
                 assert_eq!(result?["text"], "updated");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_a_simple_wheel_during_the_url_read_never_resumes_a_post() -> BrowserResult<()> {
+        use std::sync::{Arc, atomic::AtomicBool};
+        const URL: &str = "http://127.0.0.1:8080/counter/";
+        let armed = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&armed);
+        let cancel = Arc::clone(&cancelled);
+        let (result, requests) = stub_navigation_with_events(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            move |request| {
+                if request["method"] != "Runtime.evaluate" || !trigger.swap(false, Ordering::SeqCst)
+                {
+                    return None;
+                }
+                cancel.store(true, Ordering::SeqCst);
+                Some(vec![
+                    json!({"method":"Fetch.requestPaused","sessionId":"owned-session",
+                        "params":{"requestId":"pause","resourceType":"XHR",
+                        "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
+                    json!({"id":request["id"],"result":{"result":{"value":URL}}}),
+                ])
+            },
+            |page| {
+                page.track_navigation_announcements();
+                page.world = Some(17);
+                page.world_loader = Some("old".to_owned());
+                page.observed_url = URL.to_owned();
+                armed.store(true, Ordering::SeqCst);
+                let result = page.act_guarded("scroll", "down", None, &|| {
+                    if cancelled.load(Ordering::SeqCst) {
+                        Err(failure("cancelled"))
+                    } else {
+                        Ok(())
+                    }
+                });
+                assert!(!page.input_started());
+                result
+            },
+        )?;
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        assert!(
+            !requests
+                .iter()
+                .any(|r| r["method"] == "Fetch.continueRequest"
+                    || r["method"] == "Input.dispatchMouseEvent")
+        );
         Ok(())
     }
 
