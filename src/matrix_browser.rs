@@ -2779,15 +2779,20 @@ impl MatrixPage {
             navigation,
         } = checks;
         guard()?;
-        // This can be the first read after a decision. Keep Fetch follow-ups
-        // under the action guard even while the renderer is still replying.
-        let url = Self::eval_result(self.cdp.call_until(
-            "Runtime.evaluate",
-            json!({"expression":"location.href","returnByValue":true}),
-            Some(&self.session),
-            Instant::now() + COMMAND_TIMEOUT,
-            guard,
-        )?)?;
+        let navigation_scroll = operation == "scroll" && self.cdp.track_announcements;
+        let url = if navigation_scroll {
+            // Only simple isolated scrolls defer their UI probe. Their first
+            // read must still guard Fetch follow-ups while the renderer replies.
+            Self::eval_result(self.cdp.call_until(
+                "Runtime.evaluate",
+                json!({"expression":"location.href","returnByValue":true}),
+                Some(&self.session),
+                Instant::now() + COMMAND_TIMEOUT,
+                guard,
+            )?)?
+        } else {
+            self.cdp.evaluate("location.href", &self.session)?
+        };
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
         let action_precondition = precondition
             .map(|precondition| match precondition {
@@ -2804,7 +2809,7 @@ impl MatrixPage {
             Instant::now() + COMMAND_TIMEOUT,
             guard,
         )?;
-        if operation == "scroll" && self.cdp.track_announcements {
+        if navigation_scroll {
             probe = self.prepare_navigation_scroll(target, guard)?;
         }
         let native_submit_guard =
