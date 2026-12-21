@@ -1658,6 +1658,13 @@ impl MatrixPage {
             .is_some_and(super::RouteNavigation::native_navigation)
     }
 
+    pub(crate) fn same_document_destination(&self) -> bool {
+        self.cdp
+            .route_navigation
+            .as_ref()
+            .is_some_and(|route| route.same_document_destination)
+    }
+
     pub(crate) fn navigation_committed(&self) -> bool {
         self.cdp
             .route_navigation
@@ -2477,6 +2484,7 @@ impl MatrixPage {
             frame,
             initial_loader: loader,
             expected: expected.to_owned(),
+            same_document_destination: false,
             anchor_requested: false,
             native_default_click: false,
             context,
@@ -2610,8 +2618,23 @@ impl MatrixPage {
                 }
                 self.validate_action_identity(approval, guard)?;
             }
-            let probe = self.prepare_ui_probe(operation, target, guard)?;
             let navigation = matches!(link, Some(super::LinkWait::Navigation(_)));
+            // In simple navigation the mandatory network quiet window already
+            // covers the ordinary UI window. Do not wait on the old renderer
+            // while the destination is loading. Retain the pre-input URL check.
+            let probe = if self.cdp.track_announcements
+                && self.cdp.origin_filter.is_some()
+                && (operation == "scroll" || (operation == "click" && navigation))
+            {
+                if self.eval_until("location.href", Instant::now() + COMMAND_TIMEOUT, guard)?
+                    != self.observed_url
+                {
+                    return Err(failure("document changed before input"));
+                }
+                None
+            } else {
+                self.prepare_ui_probe(operation, target, guard)?
+            };
             // The page can enqueue effects while the model is deciding.
             // Finish those with the source document still alive, before
             // installing the click witness or sending any input.
@@ -3808,6 +3831,7 @@ mod tests {
             frame: "main".to_owned(),
             initial_loader: "initial".to_owned(),
             expected: EXPECTED.to_owned(),
+            same_document_destination: false,
             anchor_requested: true,
             native_default_click: true,
             context: 1,
@@ -6618,6 +6642,60 @@ mod tests {
             assert_eq!(page.snapshot()?["oversized"], true);
             Ok(())
         })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_reuse_settlement_for_the_exact_scripted_destination_only() -> BrowserResult<()>
+    {
+        let server = HttpProbe::start(None)?;
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                page.track_navigation_announcements();
+                page.snapshot()?;
+                page.eval(
+                    r#"(() => {
+                    document.querySelector('a').onclick = event => {
+                        event.preventDefault();
+                        history.pushState({}, '', '/route-destination');
+                    };
+                    return true;
+                })()"#,
+                )?;
+                let target = offered_control(&page.snapshot()?, "Details")?.unwrap();
+                let expected = format!("{}/route-destination", server.url);
+                let before = page.phase_timings();
+                page.act_guarded_with_precondition(
+                    "click",
+                    &target,
+                    None,
+                    Some(super::super::LinkWait::Navigation(&expected)),
+                    None,
+                    &|| Ok(()),
+                )?;
+                let after = page.phase_timings();
+                assert_eq!(after.ui_window_elapsed, before.ui_window_elapsed);
+                assert_eq!(after.ui_ready, before.ui_ready);
+                assert!(after.settle - before.settle >= super::super::NETWORK_QUIET_WINDOW);
+                assert!(page.same_document_destination());
+                assert!(!page.navigation_committed());
+                assert!(!page.native_navigation());
+                assert_eq!(page.recovery_evidence().effect_correlation, "unknown");
+                let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_eq!(state["url"], expected);
+                page.eval("history.replaceState({}, '', '/other'); true")?;
+                page.cdp.resume_network_settlement(&|| Ok(()))?;
+                assert!(!page.same_document_destination());
+                // A scroll must still reject a stale URL before any input.
+                assert!(page.act("scroll", "down", None).is_err());
+                assert!(!page.input_started());
+                Ok(())
+            },
+        )
     }
 
     #[test]

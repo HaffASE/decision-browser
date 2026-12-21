@@ -194,6 +194,34 @@ struct CdpSocket {
 }
 
 impl CdpSocket {
+    // A guarded read is nonblocking so cancellation is checked at least as
+    // often as before. Wake immediately for replies and intercepted requests.
+    fn wait_readable(&self, deadline: Instant) -> io::Result<()> {
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(2));
+        #[cfg(unix)]
+        if wait >= Duration::from_millis(1) {
+            use std::os::fd::AsRawFd;
+            let mut descriptor = libc::pollfd {
+                fd: self.stream.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one live descriptor, owned by self throughout the poll.
+            if unsafe { libc::poll(&mut descriptor, 1, wait.as_millis() as libc::c_int) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            // The caller rechecks the guard and deadline before reading.
+            return Ok(());
+        }
+        thread::sleep(wait);
+        Ok(())
+    }
+
     fn check_deadline(&self) -> io::Result<()> {
         if self
             .deadline
@@ -429,6 +457,7 @@ struct RouteNavigation {
     frame: String,
     initial_loader: String,
     expected: String,
+    same_document_destination: bool,
     anchor_requested: bool,
     native_default_click: bool,
     context: i64,
@@ -550,6 +579,7 @@ impl RouteNavigation {
                 }
             }
             Some("Page.frameNavigated") if params["frame"]["id"] == self.frame => {
+                self.same_document_destination = false;
                 let frame = &params["frame"];
                 let loader = frame["loaderId"]
                     .as_str()
@@ -568,6 +598,14 @@ impl RouteNavigation {
             Some("Page.navigatedWithinDocument" | "Page.documentOpened")
                 if params["frameId"] == self.frame || params["frame"]["id"] == self.frame =>
             {
+                // A scripted route can reuse a completed quiet window. It
+                // invalidates native click evidence even on an exact URL match.
+                self.same_document_destination = self.unchecked
+                    && event["method"] == "Page.navigatedWithinDocument"
+                    && params["frameId"] == self.frame
+                    && params["url"] == self.expected
+                    && self.committed_loader.is_none()
+                    && self.network_id.is_none();
                 self.invalidated = true;
             }
             _ => {}
@@ -1789,11 +1827,7 @@ impl Cdp {
                     {
                         return Ok(());
                     }
-                    thread::sleep(
-                        deadline
-                            .saturating_duration_since(Instant::now())
-                            .min(Duration::from_millis(2)),
-                    );
+                    self.socket.get_ref().wait_readable(deadline)?;
                     continue;
                 }
                 Err(error) => return Err(error.into()),
@@ -1882,11 +1916,7 @@ impl Cdp {
                     ) =>
                 {
                     if limits.is_some() {
-                        thread::sleep(
-                            deadline
-                                .saturating_duration_since(Instant::now())
-                                .min(Duration::from_millis(2)),
-                        );
+                        self.socket.get_ref().wait_readable(deadline)?;
                     }
                     continue;
                 }
@@ -3575,6 +3605,7 @@ mod cdp_probe_tests {
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
                 expected: "https://example.test/details".to_owned(),
+                same_document_destination: false,
                 anchor_requested: false,
                 native_default_click: false,
                 context: 7,
@@ -3616,6 +3647,7 @@ mod cdp_probe_tests {
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
                 expected: expected.to_owned(),
+                same_document_destination: false,
                 anchor_requested: false,
                 native_default_click: false,
                 context: 1,
@@ -3679,6 +3711,7 @@ mod cdp_probe_tests {
                 frame: "main".to_owned(),
                 initial_loader: "before".to_owned(),
                 expected: URL.to_owned(),
+                same_document_destination: false,
                 anchor_requested: true,
                 native_default_click: true,
                 context: 1,
@@ -3777,6 +3810,7 @@ mod cdp_probe_tests {
                 initial_loader: "old".into(),
                 expected: expected.into(),
                 native_default_click: case != "no_click",
+                same_document_destination: false,
                 anchor_requested: true,
                 context: 7,
                 binding: "test".into(),

@@ -675,6 +675,28 @@ impl PageHistory {
                 state.as_object_mut().unwrap().remove("form_instruction");
             }
         }
+        // A wheel step can land in whitespace between sections. Keep the model's
+        // view bounded to this viewport while exposing observed remaining scroll.
+        let scroll = &snapshot["scroll"];
+        if text.trim().is_empty()
+            && scroll["x"].is_number()
+            && scroll["y"].is_number()
+            && let (Some(up), Some(down)) = (scroll["up"].as_bool(), scroll["down"].as_bool())
+            && (up || down)
+        {
+            state["viewport_scroll"] = json!({
+                "x": scroll["x"], "y": scroll["y"],
+                "up": up, "down": down,
+            });
+            state["viewport_instruction"] = json!(
+                "The current viewport is blank. If the goal points beyond this view, use an offered scroll action in that direction to look for the target. Each scroll moves only part of the page."
+            );
+            if private_text(&state, blocked).is_err() || !fits(&state)? {
+                let fields = state.as_object_mut().unwrap();
+                fields.remove("viewport_scroll");
+                fields.remove("viewport_instruction");
+            }
+        }
         let excerpt = &text[..text.floor_char_boundary(800)];
         // Revisiting a page replaces its old observation; repeated visible text adds no context.
         self.pages
@@ -2322,10 +2344,12 @@ pub(crate) fn execute_with_existing_tab(
                         }
                         return reject("action_outcome_unknown");
                     }
+                    let scripted_destination = page.same_document_destination();
                     after_action = simple
                         && action_expires.is_none()
                         && scope["classification"] == "ordinary"
                         && (page.navigation_committed()
+                            || scripted_destination
                             || matches!(selected.operation.as_str(), "scroll" | "wait"));
                     last_dispatch.set(RecoveryDispatch::Completed);
                     // A stale proposal can be retried only when no input was
@@ -2333,7 +2357,8 @@ pub(crate) fn execute_with_existing_tab(
                     if let Some(link) = pending_link {
                         activated_link = Some(link);
                     }
-                    awaiting_route = exact_route_click || page.native_navigation();
+                    awaiting_route =
+                        exact_route_click || page.native_navigation() || scripted_destination;
                     proof.driver = page.recovery_evidence();
                     active_recovery_proof.set(Some(proof));
                     if let Some(trace) = action_trace {
@@ -3356,6 +3381,50 @@ mod tests {
         assert!(!recovery.request("done", true, &budget));
         recovery = DoneRecovery::Used;
         assert!(!recovery.request("done", true, &budget));
+    }
+
+    #[test]
+    fn blank_viewport_scroll_context_is_observed_bounded_and_optional() {
+        let mut page = json!({"url":"https://example.org/report","text":"",
+            "scroll":{"x":0,"y":500,"up":true,"down":true,"untrusted":"private-canary"}});
+        let state = |snapshot: &Value, blocked: &[String], fits| {
+            PageHistory::default()
+                .decision_state(snapshot, &[], blocked, false, |_| Ok(fits))
+                .unwrap()
+        };
+        let context = state(&page, &[], true);
+        assert_eq!(
+            context["viewport_scroll"],
+            json!({"x":0,"y":500,"up":true,"down":true})
+        );
+        assert!(
+            context["viewport_instruction"]
+                .as_str()
+                .unwrap()
+                .contains("current viewport")
+        );
+        assert_eq!(context["page"]["text"], "");
+        assert!(!context.to_string().contains("private-canary"));
+        let minimal =
+            json!({"page":{"url":"https://example.org/report","text":""},"recent_actions":[]});
+        assert_eq!(state(&page, &[], false), minimal);
+        for blocked in ["viewport_scroll", "current viewport"] {
+            assert_eq!(state(&page, &[blocked.into()], true), minimal);
+        }
+        for scroll in [
+            json!({"x":0,"y":500,"up":false,"down":false}),
+            json!({"x":0,"y":500,"up":true,"down":"true"}),
+            json!({"x":"0","y":500,"up":true,"down":true}),
+            json!({"x":0,"y":null,"up":true,"down":true}),
+            Value::Null,
+        ] {
+            page["scroll"] = scroll;
+            assert_eq!(state(&page, &[], true), minimal);
+        }
+        page["scroll"] = json!({"x":0,"y":0,"up":false,"down":true});
+        assert_eq!(state(&page, &[], true)["viewport_scroll"]["down"], true);
+        page["text"] = json!("Visible controls");
+        assert!(state(&page, &[], true).get("viewport_scroll").is_none());
     }
 
     #[test]
