@@ -3341,13 +3341,14 @@ mod tests {
         navigation: Value,
         run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
     ) -> BrowserResult<(BrowserResult<T>, Vec<Value>)> {
-        stub_navigation_with_events(presentation, focus_error, navigation, |_| None, run)
+        stub_navigation_with_events(presentation, focus_error, navigation, None, |_| None, run)
     }
 
     fn stub_navigation_with_events<T>(
         presentation: ExistingTabPresentation,
         focus_error: Option<Value>,
         navigation: Value,
+        events_sent: Option<std::sync::mpsc::Sender<()>>,
         mut events: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static,
         run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
     ) -> BrowserResult<(BrowserResult<T>, Vec<Value>)> {
@@ -3374,6 +3375,9 @@ mod tests {
                     if let Some(messages) = events(&request) {
                         for message in messages {
                             socket.send(Message::Text(message.to_string().into()))?;
+                        }
+                        if let Some(sent) = &events_sent {
+                            sent.send(())?;
                         }
                         continue;
                     }
@@ -6145,6 +6149,7 @@ mod tests {
                 ExistingTabPresentation::Foreground,
                 None,
                 json!({}),
+                None,
                 move |request| {
                     if request["method"] != "Runtime.evaluate"
                         || request["params"]["contextId"] != 17
@@ -6209,6 +6214,7 @@ mod tests {
                 ExistingTabPresentation::Foreground,
                 None,
                 json!({}),
+                None,
                 move |request| {
                     let reply = |result: Value| json!({"id":request["id"],"result":result});
                     let expression = request["params"]["expression"].as_str().unwrap_or_default();
@@ -6303,10 +6309,12 @@ mod tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let trigger = Arc::clone(&armed);
         let cancel = Arc::clone(&cancelled);
+        let (sent, received) = std::sync::mpsc::channel();
         let (result, requests) = stub_navigation_with_events(
             ExistingTabPresentation::Foreground,
             None,
             json!({}),
+            Some(sent),
             move |request| {
                 if request["method"] != "Runtime.evaluate" || !trigger.swap(false, Ordering::SeqCst)
                 {
@@ -6333,6 +6341,9 @@ mod tests {
                         Ok(())
                     }
                 });
+                // Cancellation can win before either frame arrives. Keep the
+                // socket open until the peer has sent both, then allow cleanup.
+                received.recv_timeout(Duration::from_secs(2))?;
                 assert!(!page.input_started());
                 result
             },
@@ -6365,6 +6376,7 @@ mod tests {
             ExistingTabPresentation::Foreground,
             None,
             json!({}),
+            None,
             move |request| {
                 let reply = |value: Value| json!({"id":request["id"],"result":value});
                 match request["method"].as_str()? {
@@ -6441,6 +6453,7 @@ mod tests {
             ExistingTabPresentation::Foreground,
             None,
             json!({}),
+            None,
             |request| {
                 let result = match request["method"].as_str()? {
                     "Page.getFrameTree" => {
@@ -6478,6 +6491,7 @@ mod tests {
                 ExistingTabPresentation::Foreground,
                 None,
                 json!({}),
+                None,
                 move |request| {
                     if request["method"] == "Page.getFrameTree" {
                         return Some(vec![json!({"id":request["id"],"result":{
