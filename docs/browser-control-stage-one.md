@@ -70,6 +70,14 @@ and the usual policy and geometry checks. A stale link refused before scrolling
 can use the task's single re-observation. Calls and dispatched steps still count
 against the task budget.
 
+For an ordinary link in a simple isolated task, the browser can wait once
+more for a slow, direct document request. It sends no extra click. After
+that wait the next decision requires a matching navigation and a fresh
+snapshot. A finished or failed network request ends the transport wait.
+If Chrome omits that terminal event for a source-page beacon, a correlated
+2xx response can unblock observation only after the destination document
+commits. Transport events never verify the goal or an external effect.
+
 Open shadow roots and assigned slots participate in observation. Before input,
 the runner verifies the original element and its host, root and slot chain, then
 hit-tests the visible target through the open roots. Removing a host, moving a

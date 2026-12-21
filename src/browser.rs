@@ -406,6 +406,7 @@ struct Cdp {
     filter_commands: std::collections::HashMap<u64, PausedNetworkCommand>,
     document_responses: std::collections::HashMap<u64, Value>,
     pending_network: std::collections::HashMap<String, PendingNetwork>,
+    track_announcements: bool,
     initial_navigation: Option<InitialNavigation>,
     extraction: Option<ExtractionDocument>,
     route_navigation: Option<RouteNavigation>,
@@ -418,9 +419,6 @@ pub(crate) enum LinkWait<'a> {
 }
 
 struct RouteNavigation {
-    // Network and Fetch are independent CDP domains. Keep one early
-    // announcement for this click. Ambiguous or missing matches keep waiting.
-    announced_ping: Option<(String, String)>,
     unchecked: bool,
     frame: String,
     initial_loader: String,
@@ -473,16 +471,19 @@ impl RouteNavigation {
         }
     }
 
-    // A Ping from a discarded loader may never receive loadingFinished.
-    // Only let a response stop blocking observation on a witnessed link
-    // navigation. Neither the ping nor the click proves an external effect.
-    fn left_source_document(&self) -> bool {
+    fn native_navigation(&self) -> bool {
         self.unchecked
             && !self.invalidated
             && self.native_default_click
             && self.anchor_requested
             && self.network_id.is_some()
-            && self.committed_loader == self.network_id
+    }
+
+    // A Ping from a discarded loader may never receive loadingFinished.
+    // Only let a response stop blocking observation on a witnessed link
+    // navigation. Neither the ping nor the click proves an external effect.
+    fn left_source_document(&self) -> bool {
+        self.native_navigation() && self.committed_loader == self.network_id
     }
 
     fn observe(&mut self, event: &Value) {
@@ -803,6 +804,10 @@ impl FilterCommand {
 }
 
 enum PendingNetwork {
+    // Network and Fetch are independent domains. An early announcement
+    // blocks observation until interception or a terminal transport event.
+    // Only a matching source Ping carries a URL for the later Fetch pause.
+    Announced(Option<String>),
     Loading,
     ReadOnlyDocument(String),
     FetchHeaders(String),
@@ -813,6 +818,10 @@ enum PendingNetwork {
 }
 
 impl PendingNetwork {
+    fn needs_settlement(kind: Option<&str>, method: Option<&str>) -> bool {
+        kind == Some("Document") || !matches!(method, Some("GET" | "HEAD" | "OPTIONS"))
+    }
+
     fn correlate_ping(&mut self, params: &Value, route: &RouteNavigation) {
         *self = match self {
             Self::Ping(url) if route.source_ping(params) == Some(url.as_str()) => Self::SourcePing,
@@ -823,7 +832,13 @@ impl PendingNetwork {
 
     fn observes_completion(&mut self, method: &str, params: &Value) -> bool {
         match method {
+            // Both end the browser request. Neither establishes an external effect.
             "Network.loadingFinished" | "Network.loadingFailed" => return true,
+            _ if matches!(self, Self::Announced(_)) => {
+                if method != "Network.requestWillBeSentExtraInfo" {
+                    *self = Self::Announced(None);
+                }
+            }
             "Network.requestWillBeSent" if params["redirectResponse"].is_object() => {
                 *self = Self::Loading;
             }
@@ -970,6 +985,7 @@ impl Cdp {
             filter_commands: std::collections::HashMap::new(),
             document_responses: std::collections::HashMap::new(),
             pending_network: std::collections::HashMap::new(),
+            track_announcements: false,
             initial_navigation: None,
             extraction: None,
             route_navigation: None,
@@ -1191,8 +1207,7 @@ impl Cdp {
         if self.filter_commands.len() >= 4096 {
             return Err(failure("network guard queue limit"));
         }
-        let wait_for_completion =
-            document_request || !matches!(http_method, Some("GET" | "HEAD" | "OPTIONS"));
+        let wait_for_completion = PendingNetwork::needs_settlement(resource_type, http_method);
         let network_id = event["params"]["networkId"].as_str();
         let aborted_initial_document = self.initial_navigation
             == Some(InitialNavigation::BeforeDocumentHeaders)
@@ -1206,10 +1221,10 @@ impl Cdp {
                 |pending| matches!(pending, PendingNetwork::ReadOnlyDocument(initial) if initial == url),
             );
         if let Some(id) = network_id {
-            let announced = self
-                .route_navigation
-                .as_mut()
-                .and_then(|route| route.announced_ping.take_if(|(known, _)| known == id));
+            let announced = match self.pending_network.get(id) {
+                Some(PendingNetwork::Announced(_)) => self.pending_network.remove(id),
+                _ => None,
+            };
             // A second interception for this network ID may be a redirect,
             // a response, or a request with changed semantics. Only the
             // original request stage may qualify for supplemental settlement.
@@ -1246,7 +1261,9 @@ impl Cdp {
                             })
                         {
                             match announced {
-                                Some((_, sent)) if sent == url => PendingNetwork::SourcePing,
+                                Some(PendingNetwork::Announced(Some(sent))) if sent == url => {
+                                    PendingNetwork::SourcePing
+                                }
                                 Some(_) => PendingNetwork::Loading,
                                 None => PendingNetwork::Ping(url.to_owned()),
                             }
@@ -1361,27 +1378,6 @@ impl Cdp {
             && let Some(route) = self.route_navigation.as_mut()
         {
             route.observe(event);
-            if route.unchecked
-                && let Some(id) = event["params"]["requestId"].as_str()
-                && event["method"]
-                    .as_str()
-                    .is_some_and(|m| m.starts_with("Network."))
-            {
-                if route
-                    .announced_ping
-                    .as_ref()
-                    .is_some_and(|(known, _)| known == id)
-                {
-                    if event["method"] != "Network.requestWillBeSentExtraInfo" {
-                        route.announced_ping = None;
-                    }
-                } else if event["method"] == "Network.requestWillBeSent"
-                    && !self.pending_network.contains_key(id)
-                    && let Some(url) = route.source_ping(&event["params"])
-                {
-                    route.announced_ping = Some((id.to_owned(), url.to_owned()));
-                }
-            }
         }
         if let Some(document) = self.extraction.as_mut()
             && event["sessionId"] == document.session
@@ -1495,17 +1491,38 @@ impl Cdp {
             .is_some_and(|(session, _)| event["sessionId"] == *session)
             && let Some(method) = event["method"].as_str()
             && let Some(id) = event["params"]["requestId"].as_str()
-            && let Some(pending) = self.pending_network.get_mut(id)
+            && method.starts_with("Network.")
         {
-            if method == "Network.requestWillBeSent"
-                && let Some(route) = &self.route_navigation
+            if let Some(pending) = self.pending_network.get_mut(id) {
+                if method == "Network.requestWillBeSent"
+                    && let Some(route) = &self.route_navigation
+                {
+                    pending.correlate_ping(&event["params"], route);
+                }
+                if pending.observes_completion(method, &event["params"]) {
+                    self.pending_network.remove(id);
+                }
+                return Ok(true);
+            }
+            if self.track_announcements
+                && method == "Network.requestWillBeSent"
+                && PendingNetwork::needs_settlement(
+                    event["params"]["type"].as_str(),
+                    event["params"]["request"]["method"].as_str(),
+                )
             {
-                pending.correlate_ping(&event["params"], route);
+                if self.pending_network.len() >= 4096 {
+                    return Err(failure("network guard queue limit"));
+                }
+                let ping = self
+                    .route_navigation
+                    .as_ref()
+                    .and_then(|route| route.source_ping(&event["params"]))
+                    .map(str::to_owned);
+                self.pending_network
+                    .insert(id.to_owned(), PendingNetwork::Announced(ping));
+                return Ok(true);
             }
-            if pending.observes_completion(method, &event["params"]) {
-                self.pending_network.remove(id);
-            }
-            return Ok(true);
         }
         if let Some(command) = event["id"]
             .as_u64()
@@ -1590,18 +1607,71 @@ impl Cdp {
 
     fn settle_network_for_route(
         &mut self,
-        expected_route: Option<&str>,
+        link: Option<LinkWait<'_>>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         let result = self.settle_network_guarded(guard);
-        if let (Err(error), Some(expected)) = (&result, expected_route)
+        if let (Err(error), Some(link)) = (&result, link)
             && error.is::<NetworkSettlementTimeout>()
             && Instant::now() < self.deadline
-            && self.has_only_pending_route(expected)
         {
-            return self.settle_network_guarded(guard);
+            match link {
+                LinkWait::Checked(url) if self.has_only_pending_route(url) => {
+                    return self.settle_network_guarded(guard);
+                }
+                LinkWait::Navigation(url) if self.pending_navigation(url) => {
+                    self.settle_network_guarded(guard)?;
+                    // A 204 or a cancelled request also drains the queue. Do not
+                    // offer the original link again after an uncertain timeout.
+                    if self
+                        .route_navigation
+                        .as_ref()
+                        .is_some_and(RouteNavigation::left_source_document)
+                    {
+                        return Ok(());
+                    }
+                }
+                _ => {}
+            }
         }
         result
+    }
+
+    // Acknowledged beacons can coexist with a slow GET. Keep them pending
+    // until the matching main-frame commit and the full quiet window.
+    fn pending_navigation(&self, expected: &str) -> bool {
+        let Some(route) = self.route_navigation.as_ref() else {
+            return false;
+        };
+        route.native_navigation()
+            && route.expected == expected
+            && route.committed_loader.is_none()
+            && self.filter_commands.is_empty()
+            && self.document_responses.is_empty()
+            && self.pending_network.iter().any(|(id, request)| {
+                Some(id) == route.network_id.as_ref()
+                    && matches!(request, PendingNetwork::ReadOnlyDocument(url) if url == expected)
+            })
+            && self.pending_network.iter().all(|(id, request)| {
+                Some(id) == route.network_id.as_ref()
+                    || matches!(request, PendingNetwork::AnsweredPing)
+            })
+    }
+
+    fn awaiting_interception(&self) -> bool {
+        self.route_navigation.as_ref().is_some_and(|route| {
+            route.unchecked
+                && !route.invalidated
+                && route.anchor_requested
+                && route.network_id.is_none()
+        })
+    }
+
+    fn network_idle(&self) -> bool {
+        self.pending_network.is_empty()
+            && self.filter_commands.is_empty()
+            && self.document_responses.is_empty()
+            && !self.awaiting_interception()
     }
 
     fn has_only_pending_route(&self, expected: &str) -> bool {
@@ -1622,7 +1692,10 @@ impl Cdp {
     // Called only once the socket and quiet window have both drained. Do not
     // discard evidence while another request or command can invalidate it.
     fn drained_after_quiet_window(&mut self) -> bool {
-        if !self.filter_commands.is_empty() || !self.document_responses.is_empty() {
+        if self.awaiting_interception()
+            || !self.filter_commands.is_empty()
+            || !self.document_responses.is_empty()
+        {
             return false;
         }
         if !self.pending_network.is_empty()
@@ -1648,11 +1721,7 @@ impl Cdp {
         let deadline = limits.deadline;
         // Immediately after action settlement, drain queued events before
         // reusing that quiet window. New effects always start a fresh one.
-        let mut quiet_since = (!resume
-            || !self.pending_network.is_empty()
-            || !self.filter_commands.is_empty()
-            || !self.document_responses.is_empty())
-        .then(Instant::now);
+        let mut quiet_since = (!resume || !self.network_idle()).then(Instant::now);
         loop {
             (limits.guard)()?;
             if Instant::now() >= deadline {
@@ -1685,19 +1754,22 @@ impl Cdp {
                 let completing = event["params"]["requestId"]
                     .as_str()
                     .is_some_and(|id| self.pending_network.contains_key(id));
-                let pausing_effect = event["method"] == "Fetch.requestPaused"
-                    && (event["params"]["resourceType"] == "Document"
-                        || !matches!(
-                            event["params"]["request"]["method"].as_str(),
-                            Some("GET" | "HEAD" | "OPTIONS")
-                        ));
+                let effect = match event["method"].as_str() {
+                    Some("Fetch.requestPaused") => Some("resourceType"),
+                    Some("Network.requestWillBeSent") if self.track_announcements => Some("type"),
+                    _ => None,
+                }
+                .is_some_and(|field| {
+                    PendingNetwork::needs_settlement(
+                        event["params"][field].as_str(),
+                        event["params"]["request"]["method"].as_str(),
+                    )
+                });
                 self.process_network_event(&event, Some(limits))?;
-                if completing || pausing_effect {
+                if completing || effect {
                     quiet_since = Some(Instant::now());
                 }
-                if self.pending_network.is_empty()
-                    && self.filter_commands.is_empty()
-                    && self.document_responses.is_empty()
+                if self.network_idle()
                     && quiet_since.is_some_and(|time| time.elapsed() >= Duration::from_millis(150))
                 {
                     return Ok(());
@@ -3460,7 +3532,6 @@ mod cdp_probe_tests {
             (7, "action-binding", "invalid_click", false),
         ] {
             let mut route = RouteNavigation {
-                announced_ping: None,
                 unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
@@ -3502,7 +3573,6 @@ mod cdp_probe_tests {
             ),
         ] {
             let mut route = RouteNavigation {
-                announced_ping: None,
                 unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
@@ -3566,7 +3636,6 @@ mod cdp_probe_tests {
             Some(("abort_reply_error", json!("other error"))),
         ] {
             let mut route = RouteNavigation {
-                announced_ping: None,
                 unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "before".to_owned(),
@@ -3626,6 +3695,9 @@ mod cdp_probe_tests {
             "before_commit",
             "after_commit",
             "early",
+            "early_interleaved",
+            "cancelled",
+            "cancelled_after_receipt",
             "early_wrong_url",
             "early_redirect",
             "early_wrong_loader",
@@ -3656,11 +3728,11 @@ mod cdp_probe_tests {
             Ok(())
         });
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
+        cdp.track_announcements = true;
         cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
         for case in cases {
             let expected = "https://example.test/target";
             cdp.route_navigation = Some(RouteNavigation {
-                announced_ping: None,
                 unchecked: case != "checked",
                 frame: "main".into(),
                 initial_loader: "old".into(),
@@ -3694,6 +3766,11 @@ mod cdp_probe_tests {
                 json!({"sessionId":"owned","method":"Network.requestWillBeSent","params":sent});
             if case.starts_with("early") {
                 cdp.process_network_event(&announcement, None)?;
+                if case == "early_interleaved" {
+                    let mut second = announcement.clone();
+                    second["params"]["requestId"] = json!("second");
+                    cdp.process_network_event(&second, None)?;
+                }
                 if case == "early_finished" {
                     cdp.process_network_event(&json!({"sessionId":"owned","method":"Network.loadingFinished","params":{"requestId":"ping"}}), None)?;
                 }
@@ -3715,8 +3792,28 @@ mod cdp_probe_tests {
             if case == "after_commit" {
                 cdp.process_network_event(&commit, None)?;
             }
-            if case != "no_receipt" {
+            if !matches!(case, "no_receipt" | "cancelled") {
                 cdp.process_network_event(&receipt, None)?;
+            }
+            if case.starts_with("cancelled") {
+                cdp.process_network_event(
+                    &json!({"sessionId":"owned","method":"Network.loadingFailed",
+                    "params":{"requestId":"ping","canceled":true,"errorText":"net::ERR_ABORTED"}}),
+                    None,
+                )?;
+                assert!(cdp.pending_network.is_empty());
+                assert!(
+                    !cdp.route_navigation
+                        .as_ref()
+                        .unwrap()
+                        .left_source_document()
+                );
+                cdp.process_network_event(
+                    &json!({"id":cdp.next_id,"sessionId":"owned","result":{}}),
+                    None,
+                )?;
+                assert!(cdp.drained_after_quiet_window());
+                continue;
             }
             if case == "duplicate" {
                 cdp.process_network_event(&receipt, None)?;
@@ -3729,6 +3826,21 @@ mod cdp_probe_tests {
                 &json!({"id":cdp.next_id,"sessionId":"owned","result":{}}),
                 None,
             )?;
+            if case == "before_commit" {
+                assert!(!cdp.pending_navigation(expected));
+                cdp.pending_network.insert(
+                    "dest".into(),
+                    PendingNetwork::ReadOnlyDocument(expected.into()),
+                );
+                assert!(cdp.pending_navigation(expected));
+                assert!(!cdp.has_only_pending_route(expected));
+                assert!(!cdp.pending_navigation("https://example.test/other"));
+                cdp.pending_network
+                    .insert("write".into(), PendingNetwork::SourcePing);
+                assert!(!cdp.pending_navigation(expected));
+                cdp.pending_network.remove("write");
+                cdp.pending_network.remove("dest");
+            }
             if case != "after_commit" {
                 assert!(
                     !cdp.drained_after_quiet_window(),
@@ -3741,13 +3853,28 @@ mod cdp_probe_tests {
             assert!(!cdp.drained_after_quiet_window());
             assert!(cdp.pending_network.contains_key("ping"));
             cdp.pending_network.remove("other");
+            if case == "early_interleaved" {
+                assert!(
+                    !cdp.drained_after_quiet_window(),
+                    "second beacon has no terminal event"
+                );
+                cdp.process_network_event(&json!({"sessionId":"owned","method":"Network.loadingFinished","params":{"requestId":"second"}}), None)?;
+            }
             assert_eq!(
                 cdp.drained_after_quiet_window(),
-                matches!(case, "before_commit" | "after_commit" | "early"),
+                matches!(
+                    case,
+                    "before_commit" | "after_commit" | "early" | "early_interleaved"
+                ),
                 "{case}"
             );
             cdp.pending_network.clear();
         }
+        let route = cdp.route_navigation.as_mut().unwrap();
+        route.network_id = None;
+        route.committed_loader = None;
+        assert!(!cdp.network_idle());
+        assert!(!cdp.drained_after_quiet_window());
         peer.join().expect("test WebSocket peer panicked")
     }
 
@@ -3762,6 +3889,9 @@ mod cdp_probe_tests {
             stream.set_read_timeout(Some(Duration::from_secs(3)))?;
             let mut socket = tungstenite::accept(stream)?;
             wait_connected.recv_timeout(Duration::from_secs(3))?;
+            socket.send(Message::Text(json!({"sessionId":"owned","method":"Network.requestWillBeSent",
+                "params":{"requestId":"write","type":"XHR","request":{"method":"POST","url":"https://example.test/form"}}}).to_string().into()))?;
+            thread::sleep(Duration::from_millis(60));
             socket.send(Message::Text(
                 json!({"sessionId":"owned","method":"Fetch.requestPaused","params":{
                     "requestId":"interception","networkId":"write","resourceType":"XHR",
@@ -3780,10 +3910,24 @@ mod cdp_probe_tests {
             Ok(())
         });
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
+        cdp.track_announcements = true;
         cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
         cdp.socket
             .get_ref()
             .set_read_timeout(Some(Duration::from_secs(2)))?;
+        for (session, kind, method, pending) in [
+            ("other", "Document", "GET", false),
+            ("owned", "Image", "GET", false),
+            ("owned", "Document", "GET", true),
+            ("owned", "XHR", "POST", true),
+        ] {
+            cdp.process_network_event(&json!({"sessionId":session,"method":"Network.requestWillBeSent",
+                "params":{"requestId":"early","type":kind,"request":{"method":method,"url":"https://example.test/early"}}}),None)?;
+            assert_eq!(!cdp.network_idle(), pending, "{session} {kind}");
+            assert_eq!(!cdp.drained_after_quiet_window(), pending);
+            cdp.process_network_event(&json!({"sessionId":session,"method":"Network.loadingFinished","params":{"requestId":"early"}}),None)?;
+            assert!(cdp.network_idle());
+        }
         connected.send(())?;
         assert_eq!(cdp.socket.get_ref().peek(&mut [0u8; 1])?, 1);
         let started = Instant::now();

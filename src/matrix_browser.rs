@@ -314,6 +314,13 @@ pub(crate) struct ActionApproval {
     targets_token: Option<String>,
 }
 
+#[derive(Default)]
+struct DispatchChecks<'a> {
+    approval: Option<&'a ActionApproval>,
+    precondition: Option<&'a ActionPrecondition>,
+    navigation: bool,
+}
+
 pub struct MatrixPage {
     cdp: Cdp,
     session: String,
@@ -1640,6 +1647,24 @@ impl MatrixPage {
         }
     }
 
+    pub(crate) fn track_navigation_announcements(&mut self) {
+        self.cdp.track_announcements = true;
+    }
+
+    pub(crate) fn native_navigation(&self) -> bool {
+        self.cdp
+            .route_navigation
+            .as_ref()
+            .is_some_and(super::RouteNavigation::native_navigation)
+    }
+
+    pub(crate) fn navigation_committed(&self) -> bool {
+        self.cdp
+            .route_navigation
+            .as_ref()
+            .is_some_and(super::RouteNavigation::left_source_document)
+    }
+
     // A script can acknowledge an input and finish its fetch before pushState.
     // Poll only the main frame. A change still needs a fresh snapshot and checks.
     pub(crate) fn wait_for_route_change(
@@ -1944,11 +1969,11 @@ impl MatrixPage {
     fn settle_network(
         &mut self,
         guard: Option<&dyn Fn() -> BrowserResult<()>>,
-        expected_route: Option<&str>,
+        link: Option<super::LinkWait<'_>>,
     ) -> BrowserResult<()> {
         let started = Instant::now();
         let result = match guard {
-            Some(guard) => self.cdp.settle_network_for_route(expected_route, guard),
+            Some(guard) => self.cdp.settle_network_for_route(link, guard),
             None => self.cdp.settle_network(),
         };
         self.timings.settle += started.elapsed();
@@ -2422,7 +2447,6 @@ impl MatrixPage {
             Ok(_) => {}
         }
         self.cdp.route_navigation = Some(super::RouteNavigation {
-            announced_ping: None,
             unchecked,
             frame,
             initial_loader: loader,
@@ -2560,13 +2584,14 @@ impl MatrixPage {
                 }
                 self.validate_action_identity(approval, guard)?;
             }
+            let probe = self.prepare_ui_probe(operation, target, guard)?;
+            let navigation = matches!(link, Some(super::LinkWait::Navigation(_)));
             // The page can enqueue effects while the model is deciding.
             // Finish those with the source document still alive, before
             // installing the click witness or sending any input.
-            if matches!(link, Some(super::LinkWait::Navigation(_))) {
+            if navigation {
                 self.cdp.resume_network_settlement(guard)?;
             }
-            let probe = self.prepare_ui_probe(operation, target, guard)?;
             if operation == "click"
                 && let Some(expected) = expected_route.filter(|route| *route != self.observed_url)
                 && self.observed_choices.iter().any(|choice| {
@@ -2584,23 +2609,19 @@ impl MatrixPage {
                             == crate::native_policy::Classification::Ordinary
                 })
                 && !self.background_focus_emulation_unavailable
-                && self.cdp.pending_network.is_empty()
-                && self.cdp.filter_commands.is_empty()
-                && self.cdp.document_responses.is_empty()
+                && self.cdp.network_idle()
             {
-                self.watch_route_click(
-                    target,
-                    expected,
-                    matches!(link, Some(super::LinkWait::Navigation(_))),
-                    guard,
-                )?;
+                self.watch_route_click(target, expected, navigation, guard)?;
             }
             self.dispatch_guarded(
                 operation,
                 target,
                 value,
-                approval.as_ref(),
-                precondition,
+                DispatchChecks {
+                    approval: approval.as_ref(),
+                    precondition,
+                    navigation,
+                },
                 guard,
             )?;
             self.input_phase = "completed";
@@ -2629,12 +2650,38 @@ impl MatrixPage {
         }
         (|| {
             guard()?;
-            let expected_route =
-                expected_route.filter(|route| operation == "click" && *route != self.observed_url);
-            self.settle_network(Some(guard), expected_route)?;
+            let link = link.filter(|_| {
+                operation == "click" && expected_route != Some(self.observed_url.as_str())
+            });
+            self.settle_network(Some(guard), link)?;
             guard()
         })()
         .map_err(|error| at_browser_stage("action_settlement", "network_settlement_failed", error))
+    }
+
+    // A probe or hover can reveal a write after the initial drain. Wait
+    // before input, then recheck the target because the page could have changed.
+    fn settle_before_pointer(
+        &mut self,
+        expression: &str,
+        geometry: &Value,
+        precondition: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let deadline = self
+            .cdp
+            .deadline
+            .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
+        loop {
+            self.cdp.wait_for_network(deadline, guard, true)?;
+            if self.eval_until(expression, deadline, guard)? != *geometry {
+                return Err(failure("target semantics changed after snapshot"));
+            }
+            self.check_action_precondition(precondition)?;
+            if self.cdp.network_idle() {
+                return Ok(());
+            }
+        }
     }
 
     fn dispatch_guarded(
@@ -2642,10 +2689,14 @@ impl MatrixPage {
         operation: &str,
         target: &str,
         value: Option<&str>,
-        approval: Option<&ActionApproval>,
-        precondition: Option<&ActionPrecondition>,
+        checks: DispatchChecks<'_>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        let DispatchChecks {
+            approval,
+            precondition,
+            navigation,
+        } = checks;
         guard()?;
         let url = self.cdp.evaluate("location.href", &self.session)?;
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
@@ -2894,6 +2945,14 @@ impl MatrixPage {
                             let x = number_field(&geometry, "x")?;
                             let y = number_field(&geometry, "y")?;
                             self.check_action_precondition(action_precondition.as_deref())?;
+                            if navigation {
+                                self.settle_before_pointer(
+                                    &geometry_expression,
+                                    &geometry,
+                                    action_precondition.as_deref(),
+                                    guard,
+                                )?;
+                            }
                             self.begin_input("before_mouse_move", guard)?;
                             self.cdp.call(
                                 "Input.dispatchMouseEvent",
@@ -2907,6 +2966,14 @@ impl MatrixPage {
                                 self.validate_action_identity(approval, guard)?;
                             }
                             self.check_action_precondition(action_precondition.as_deref())?;
+                            if navigation {
+                                self.settle_before_pointer(
+                                    &geometry_expression,
+                                    &geometry,
+                                    action_precondition.as_deref(),
+                                    guard,
+                                )?;
+                            }
                             for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
                                 self.begin_input(
                                     if kind == "mousePressed" {
@@ -3017,12 +3084,7 @@ impl MatrixPage {
         let stage = self.observation_stage();
         // A model observation already waited for quiet. With no predicates to
         // evaluate, still confirm the same live URL and execution context.
-        if !checks.is_empty()
-            || self.navigation_goal.is_empty()
-            || !self.cdp.pending_network.is_empty()
-            || !self.cdp.filter_commands.is_empty()
-            || !self.cdp.document_responses.is_empty()
-        {
+        if !checks.is_empty() || self.navigation_goal.is_empty() || !self.cdp.network_idle() {
             self.settle_network(None, None)
                 .map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
         }
@@ -3628,7 +3690,6 @@ mod tests {
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
         cdp.origin_filter = Some(("owned".to_owned(), ORIGIN.to_owned()));
         cdp.route_navigation = Some(super::super::RouteNavigation {
-            announced_ping: None,
             unchecked: false,
             frame: "main".to_owned(),
             initial_loader: "initial".to_owned(),
@@ -5588,7 +5649,7 @@ mod tests {
                             let witness = std::cell::RefCell::new(&mut witness);
                             let before_validation = std::cell::Cell::new(true);
                             let error = page
-                                .dispatch_guarded("click", &button_id, None, None, None, &|| {
+                                .dispatch_guarded("click", &button_id, None, DispatchChecks::default(), &|| {
                                     if !before_validation.replace(false) {
                                         witness.borrow_mut().evaluate(
                                             "document.querySelector('#increment').textContent='Changed'",
@@ -5772,7 +5833,11 @@ mod tests {
                                 }
                                 continue;
                             }
-                            let response = if request.starts_with("GET /delayed.css ") {
+                            let response = if request.starts_with("GET /empty-route ") {
+                                navigated.fetch_add(1, Ordering::AcqRel);
+                                thread::sleep(route_delay);
+                                "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
+                            } else if request.starts_with("GET /delayed.css ") {
                                 thread::sleep(Duration::from_millis(550));
                                 "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nConnection: close\r\n\r\n.mobile { display: none }".to_owned()
                             } else if request.starts_with("GET /extract-redirect ") {
@@ -6226,6 +6291,89 @@ mod tests {
         assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
         assert_eq!(server.posts.load(Ordering::Acquire), 0);
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_cannot_resume_on_the_source_after_a_slow_204() -> BrowserResult<()> {
+        use std::sync::atomic::Ordering;
+        let server = HttpProbe::start_with_route_delay(None, Duration::from_millis(3500))?;
+        let expected = format!("{}/empty-route", server.url);
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(20),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                page.snapshot()?;
+                page.eval("document.querySelector('#details').href='/empty-route';true")?;
+                let target = offered_control(&page.snapshot()?, "Details")?
+                    .ok_or_else(|| failure("route control missing"))?;
+                let error = page
+                    .act_guarded_with_precondition(
+                        "click",
+                        &target,
+                        None,
+                        Some(super::super::LinkWait::Navigation(&expected)),
+                        None,
+                        &|| Ok(()),
+                    )
+                    .expect_err("a drained 204 does not establish a navigation");
+                assert_eq!(page.input_phase(), "completed");
+                assert!(
+                    browser_diagnostics(error.as_ref())
+                        .iter()
+                        .any(|d| d.stage == "action_settlement")
+                );
+                assert_eq!(page.eval("Number(sessionStorage.press)")?, 1);
+                Ok(())
+            },
+        )?;
+        assert_eq!(server.route_hits.load(Ordering::Acquire), 1);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_waits_for_a_write_started_on_hover_before_press() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        let expected = format!("{}/route-destination", server.url);
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                let target = offered_control(&page.snapshot()?, "Details")?
+                    .ok_or_else(|| failure("route control missing"))?;
+                page.eval(
+                    r#"(() => {
+                    let ready = false;
+                    document.querySelector('#details').addEventListener('mouseenter', () => {
+                        fetch('/before-link', {method:'POST'}).then(() => {ready = true;});
+                        const end = performance.now() + 75;
+                        while (performance.now() < end) {}
+                    }, {once: true});
+                    document.addEventListener('mousedown', () => {sessionStorage.ready = ready;});
+                    return true;
+                })()"#,
+                )?;
+                page.act_guarded_with_precondition(
+                    "click",
+                    &target,
+                    None,
+                    Some(super::super::LinkWait::Navigation(&expected)),
+                    None,
+                    &|| Ok(()),
+                )?;
+                assert_eq!(
+                    page.snapshot_after_action_guarded(&|| Ok(()))?["url"],
+                    expected
+                );
+                assert_eq!(page.eval("sessionStorage.ready")?, "true");
+                Ok(())
+            },
+        )
     }
 
     #[test]

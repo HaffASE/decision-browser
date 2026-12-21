@@ -1,6 +1,6 @@
 # Public navigation and MCP checks, 20 December 2026
 
-[Attempt data](attempts.csv) · [Public goals and checks](tasks.json) · [MCP cases](../../../fixtures/cases.json)
+[Attempt data](attempts.csv) · [Final page observations](observations.csv) · [Public goals and checks](tasks.json) · [MCP cases](../../../fixtures/cases.json)
 
 The measured source is [`25c270b`](https://github.com/HaffASE/decision-browser/commit/25c270bb0c6d3850c97251cbdc2a814138cb8f13).
 The optimized macOS arm64 executable had SHA-256
@@ -8,6 +8,26 @@ The optimized macOS arm64 executable had SHA-256
 Results cover 276 attempts on this build. The comparison used jev-ra 0.2.8
 with browser-harness 0.1.16, Chrome 159.0.8154.110 and separate temporary
 profiles. Results from exploratory builds are excluded.
+
+## Offline reproduction
+
+Run the following command from the repository root with Node.js 18 or later.
+It needs no packages, browser, credentials or network access.
+
+```sh
+node docs/benchmarks/2026-12-20-navigation/check.mjs
+```
+
+The checker joins 192 navigation attempts to the last sampled public URLs,
+titles and execution-error flags by series, model, task, repetition and tool.
+It recomputes page reach, normal finishes, paired timings, request totals
+and token costs. The output reports `nano` in billionths of a US dollar.
+
+The browser runs, binary identity, provider responses, token counts and
+timing intervals are historical measurements. The checker uses the exported
+observations. For the 84 MCP attempts it checks counts and status consistency.
+The raw traces, metering proxy, provider receipts and fixture artifacts are
+outside this export, so the offline check cannot repeat those audits.
 
 ## Six public goals
 

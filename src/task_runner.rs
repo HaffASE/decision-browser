@@ -1520,6 +1520,9 @@ pub(crate) fn execute_with_existing_tab(
                     && request["visual"] != true
                     && request["require_confirmation"] != true
                     && blocked.is_empty();
+                if simple {
+                    page.track_navigation_announcements();
+                }
                 let mut after_action = false;
                 let mut awaiting_route = false;
                 let mut activated_link: Option<(i64, String, String)> = None;
@@ -1533,7 +1536,7 @@ pub(crate) fn execute_with_existing_tab(
                 loop {
                     alive(budget.deadline)?;
                     let checking_route = std::mem::take(&mut awaiting_route);
-                    if checking_route {
+                    if checking_route && !after_action {
                         page.wait_for_route_change(&|| alive(budget.deadline))?;
                     }
                     let mut snapshot = if std::mem::take(&mut after_action) {
@@ -1930,6 +1933,19 @@ pub(crate) fn execute_with_existing_tab(
                                 continue;
                             }
                         }
+                        if simple
+                            && last_dispatch.get() == RecoveryDispatch::Completed
+                            && selected.operation == "done"
+                        {
+                            // A timer may change the URL while the model decides.
+                            // Empty checks revalidate the live document and never verify it.
+                            let live = checks(page, requested);
+                            alive(budget.deadline)?;
+                            if let Err(error) = live {
+                                outcome.note_browser_error(error.as_ref());
+                                return reject("action_outcome_unknown");
+                            }
+                        }
                         finish(
                             &mut outcome,
                             !requested.is_empty(),
@@ -2309,7 +2325,7 @@ pub(crate) fn execute_with_existing_tab(
                     after_action = simple
                         && action_expires.is_none()
                         && scope["classification"] == "ordinary"
-                        && (matches!(settlement_route, Some(LinkWait::Navigation(_)))
+                        && (page.navigation_committed()
                             || matches!(selected.operation.as_str(), "scroll" | "wait"));
                     last_dispatch.set(RecoveryDispatch::Completed);
                     // A stale proposal can be retried only when no input was
@@ -2317,7 +2333,7 @@ pub(crate) fn execute_with_existing_tab(
                     if let Some(link) = pending_link {
                         activated_link = Some(link);
                     }
-                    awaiting_route = exact_route_click;
+                    awaiting_route = exact_route_click || page.native_navigation();
                     proof.driver = page.recovery_evidence();
                     active_recovery_proof.set(Some(proof));
                     if let Some(trace) = action_trace {
