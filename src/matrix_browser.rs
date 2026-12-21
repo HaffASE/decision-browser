@@ -273,7 +273,7 @@ pub struct MatrixPhaseTimings {
     pub ui_document_changed: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum UiProbe {
     Ordinary,
     Combobox,
@@ -316,6 +316,7 @@ pub(crate) struct ActionApproval {
 
 #[derive(Default)]
 struct DispatchChecks<'a> {
+    probe: Option<UiProbe>,
     approval: Option<&'a ActionApproval>,
     precondition: Option<&'a ActionPrecondition>,
     navigation: bool,
@@ -2622,12 +2623,12 @@ impl MatrixPage {
                 self.validate_action_identity(approval, guard)?;
             }
             let navigation = matches!(link, Some(super::LinkWait::Navigation(_)));
-            // A pending write can move the viewport. Sample the initial
-            // position only after it settles, then check the loader at input.
-            if operation == "scroll" && self.cdp.track_announcements {
-                self.cdp.resume_network_settlement(guard)?;
-            }
-            let probe = self.prepare_ui_probe(operation, target, guard)?;
+            // Navigation scrolls sample their position just before input.
+            let probe = if operation == "scroll" && self.cdp.track_announcements {
+                None
+            } else {
+                self.prepare_ui_probe(operation, target, guard)?
+            };
             // The page can enqueue effects while the model is deciding.
             // Finish those with the source document still alive, before
             // installing the click witness or sending any input.
@@ -2655,11 +2656,12 @@ impl MatrixPage {
             {
                 self.watch_route_click(target, expected, navigation, guard)?;
             }
-            self.dispatch_guarded(
+            let probe = self.dispatch_guarded(
                 operation,
                 target,
                 value,
                 DispatchChecks {
+                    probe,
                     approval: approval.as_ref(),
                     precondition,
                     navigation,
@@ -2732,6 +2734,36 @@ impl MatrixPage {
         }
     }
 
+    fn prepare_navigation_scroll(
+        &mut self,
+        target: &str,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Option<UiProbe>> {
+        let deadline = self
+            .cdp
+            .deadline
+            .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
+        loop {
+            self.cdp.wait_for_network(deadline, guard, true)?;
+            // Check the loader before touching a possibly destroyed world.
+            if !self.navigation_frame_matches(deadline, guard)? {
+                return Err(failure("document changed before input"));
+            }
+            if !self.cdp.still_settled() {
+                continue;
+            }
+            let probe = self.prepare_ui_probe("scroll", target, guard)?;
+            if !self.navigation_frame_matches(deadline, guard)? {
+                return Err(failure("document changed before input"));
+            }
+            // A write observed during either probe may move the page. Drain it
+            // and resample the position within the same deadline, before input.
+            if self.cdp.still_settled() {
+                return Ok(probe);
+            }
+        }
+    }
+
     fn dispatch_guarded(
         &mut self,
         operation: &str,
@@ -2739,8 +2771,9 @@ impl MatrixPage {
         value: Option<&str>,
         checks: DispatchChecks<'_>,
         guard: &dyn Fn() -> BrowserResult<()>,
-    ) -> BrowserResult<()> {
+    ) -> BrowserResult<Option<UiProbe>> {
         let DispatchChecks {
+            mut probe,
             approval,
             precondition,
             navigation,
@@ -2763,11 +2796,8 @@ impl MatrixPage {
             Instant::now() + COMMAND_TIMEOUT,
             guard,
         )?;
-        if operation == "scroll"
-            && self.cdp.track_announcements
-            && !self.navigation_frame_matches(Instant::now() + COMMAND_TIMEOUT, guard)?
-        {
-            return Err(failure("document changed before input"));
+        if operation == "scroll" && self.cdp.track_announcements {
+            probe = self.prepare_navigation_scroll(target, guard)?;
         }
         let native_submit_guard =
             self.install_native_submit_guard(operation, target, action_precondition.as_deref())?;
@@ -3072,7 +3102,7 @@ impl MatrixPage {
         if blocked? {
             return Err(failure("target semantics changed after snapshot"));
         }
-        Ok(())
+        Ok(probe)
     }
 
     /// Record bounded local geometry without sending browser pixels to a model.
@@ -6253,31 +6283,57 @@ mod tests {
     }
 
     #[test]
+    fn simple_wheel_resamples_after_a_write_during_the_frame_check() -> BrowserResult<()> {
+        check_wheel_loader_change(2)
+    }
+
+    #[test]
     fn simple_wheel_rejects_a_reused_context_on_another_loader() -> BrowserResult<()> {
+        check_wheel_loader_change(0)
+    }
+
+    fn check_wheel_loader_change(replace_after_samples: usize) -> BrowserResult<()> {
         const URL: &str = "http://127.0.0.1:8080/counter/";
+        let mut samples = 0;
+        let mut announced = false;
         let (result, requests) = stub_navigation_with_events(
             ExistingTabPresentation::Foreground,
             None,
             json!({}),
-            |request| {
-                let result = match request["method"].as_str()? {
-                    "Page.getFrameTree" => {
-                        json!({"frameTree":{"frame":{"id":"main","loaderId":"replacement","url":URL}}})
-                    }
+            move |request| {
+                let reply = |value: Value| json!({"id":request["id"],"result":value});
+                match request["method"].as_str()? {
                     "Runtime.evaluate" => {
                         let expression = request["params"]["expression"].as_str()?;
                         let value = if expression.contains("__matrixSettle") {
+                            samples += 1;
                             "ordinary"
                         } else if expression.ends_with("location.href") {
                             URL
                         } else {
                             return None;
                         };
-                        json!({"result":{"value":value}})
+                        Some(vec![reply(json!({"result":{"value":value}}))])
                     }
-                    _ => return None,
-                };
-                Some(vec![json!({"id":request["id"],"result":result})])
+                    "Page.getFrameTree" => {
+                        let mut events = Vec::new();
+                        if samples == 1 && !announced {
+                            announced = true;
+                            events.push(json!({"method":"Network.requestWillBeSent","sessionId":"owned-session",
+                                "params":{"requestId":"post","type":"XHR","request":{"url":URL,"method":"POST"}}}));
+                            events.push(json!({"method":"Network.loadingFinished","sessionId":"owned-session",
+                                "params":{"requestId":"post"}}));
+                        }
+                        let loader = if samples >= replace_after_samples {
+                            "replacement"
+                        } else {
+                            "old"
+                        };
+                        events.push(reply(json!({"frameTree":{"frame":{"id":"main","loaderId":loader,"url":URL}}})));
+                        Some(events)
+                    }
+                    _ => None,
+                }
             },
             |page| {
                 page.track_navigation_announcements();
@@ -6289,17 +6345,26 @@ mod tests {
                 result
             },
         )?;
-        let error = result.unwrap_err();
-        assert_eq!(error.to_string(), "document changed before input");
-        assert!(
-            super::browser_diagnostics(error.as_ref())
-                .iter()
-                .any(|d| d.stage == "action_dispatch" && d.code == "document_changed")
-        );
         assert!(
             !requests
                 .iter()
                 .any(|r| r["method"] == "Input.dispatchMouseEvent")
+        );
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "document changed before input");
+        assert!(
+            browser_diagnostics(error.as_ref())
+                .iter()
+                .any(|d| d.stage == "action_dispatch" && d.code == "document_changed")
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r["params"]["expression"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("__matrixSettle")))
+                .count(),
+            replace_after_samples
         );
         Ok(())
     }

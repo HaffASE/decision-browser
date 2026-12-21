@@ -598,8 +598,8 @@ impl RouteNavigation {
             Some("Page.navigatedWithinDocument" | "Page.documentOpened")
                 if params["frameId"] == self.frame || params["frame"]["id"] == self.frame =>
             {
-                // A scripted route can reuse a completed quiet window. It
-                // invalidates native click evidence even on an exact URL match.
+                // The exact URL avoids another route poll. Rendering still
+                // needs a fresh quiet window and is never native click evidence.
                 self.same_document_destination = self.unchecked
                     && event["method"] == "Page.navigatedWithinDocument"
                     && params["frameId"] == self.frame
