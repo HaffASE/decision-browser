@@ -1933,10 +1933,9 @@ pub(crate) fn execute_with_existing_tab(
                                 continue;
                             }
                         }
-                        if simple
-                            && last_dispatch.get() == RecoveryDispatch::Completed
-                            && selected.operation == "done"
-                        {
+                        // An undispatched stale proposal resets last_dispatch,
+                        // but it cannot undo an earlier successful browser step.
+                        if simple && !history.is_empty() && selected.operation == "done" {
                             let live =
                                 page.revalidate_navigation_guarded(&|| alive(budget.deadline));
                             alive(budget.deadline)?;

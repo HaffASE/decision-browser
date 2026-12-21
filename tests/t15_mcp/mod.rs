@@ -1875,6 +1875,59 @@ document.querySelector('#status').textContent='Complete';};</script>"#;
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn simple_done_rechecks_the_document_after_a_stale_undispatched_link() {
+    let page = Page::new(r#"<!doctype html><a id="link" href="/products/">Products</a>"#);
+    let temporary = std::env::temp_dir().join(format!("simple-stale-done-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let profile = temporary.clone();
+    let url = format!("{}/", page.server.url);
+    let mut calls = 0;
+    let adapter = Adapter::new(move |options| {
+        calls += 1;
+        let prefix = match calls {
+            1 => "Wait",
+            2 => {
+                evaluate_owned_chrome(
+                    &profile,
+                    &url,
+                    "document.querySelector('#link').textContent='Open Products';true",
+                );
+                "Click "
+            }
+            3 => {
+                evaluate_owned_chrome(
+                    &profile,
+                    &url,
+                    "history.replaceState({}, '', '/other');true",
+                );
+                "DONE"
+            }
+            _ => panic!("unexpected decision after stale recovery"),
+        };
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with(prefix))
+            .unwrap()
+    });
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let mut request = page.request("Find the products link", json!({}));
+    request["checks"] = json!([]);
+    let result = run(&mut client, request, &[]).result;
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+    assert!(
+        evidence_records(&result)
+            .iter()
+            .any(|line| *line == "recovery:observe_and_repropose"),
+        "{result}"
+    );
+    assert_eq!(result["usage"]["steps"], 1, "{result}");
+    assert_eq!(result["terminal"], "outcome_unknown", "{result}");
+    assert_eq!(result["reason"], "action_outcome_unknown");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn t15_i03_no_guessed_owner() {
     let page = Page::new(OPTIONAL_PAGE);
     let adapter = Adapter::priorities(vec!["Click \"Show result\"", "Fill \"Note\""]);

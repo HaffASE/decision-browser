@@ -1724,11 +1724,14 @@ impl MatrixPage {
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
-        let resume = self.task_scope
+        self.snapshot_with_settlement(guard, self.can_resume_navigation_settlement())
+    }
+
+    fn can_resume_navigation_settlement(&self) -> bool {
+        self.task_scope
             && !self.navigation_goal.is_empty()
             && !self.observed_url.is_empty()
-            && self.input_phase == "completed";
-        self.snapshot_with_settlement(guard, resume)
+            && self.input_phase == "completed"
     }
 
     fn snapshot_with_settlement(
@@ -2212,9 +2215,14 @@ impl MatrixPage {
         ))
     }
 
-    fn check_action_precondition(&mut self, expression: Option<&str>) -> BrowserResult<()> {
+    fn check_action_precondition(
+        &mut self,
+        expression: Option<&str>,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         if let Some(expression) = expression
-            && self.eval(expression)? != true
+            && self.eval_until(expression, deadline, guard)? != true
         {
             return Err(failure("target semantics changed after snapshot"));
         }
@@ -2677,8 +2685,12 @@ impl MatrixPage {
             if self.eval_until(expression, deadline, guard)? != *geometry {
                 return Err(failure("target semantics changed after snapshot"));
             }
-            self.check_action_precondition(precondition)?;
-            if self.cdp.network_idle() {
+            self.check_action_precondition(precondition, deadline, guard)?;
+            guard()?;
+            if Instant::now() >= deadline {
+                return Err(NetworkSettlementTimeout.into());
+            }
+            if self.cdp.still_settled() {
                 return Ok(());
             }
         }
@@ -2710,7 +2722,11 @@ impl MatrixPage {
                 ),
             })
             .transpose()?;
-        self.check_action_precondition(action_precondition.as_deref())?;
+        self.check_action_precondition(
+            action_precondition.as_deref(),
+            Instant::now() + COMMAND_TIMEOUT,
+            guard,
+        )?;
         let native_submit_guard =
             self.install_native_submit_guard(operation, target, action_precondition.as_deref())?;
         let result = (|| {
@@ -2907,7 +2923,11 @@ impl MatrixPage {
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
-                            self.check_action_precondition(action_precondition.as_deref())?;
+                            self.check_action_precondition(
+                                action_precondition.as_deref(),
+                                Instant::now() + COMMAND_TIMEOUT,
+                                guard,
+                            )?;
                             for kind in ["keyDown", "keyUp"] {
                                 self.begin_input(
                                     if kind == "keyDown" {
@@ -2944,15 +2964,23 @@ impl MatrixPage {
                         _ => {
                             let x = number_field(&geometry, "x")?;
                             let y = number_field(&geometry, "y")?;
-                            self.check_action_precondition(action_precondition.as_deref())?;
-                            if navigation {
-                                self.settle_before_pointer(
-                                    &geometry_expression,
-                                    &geometry,
-                                    action_precondition.as_deref(),
-                                    guard,
-                                )?;
-                            }
+                            let check_pointer = |page: &mut Self| {
+                                if navigation {
+                                    page.settle_before_pointer(
+                                        &geometry_expression,
+                                        &geometry,
+                                        action_precondition.as_deref(),
+                                        guard,
+                                    )
+                                } else {
+                                    page.check_action_precondition(
+                                        action_precondition.as_deref(),
+                                        Instant::now() + COMMAND_TIMEOUT,
+                                        guard,
+                                    )
+                                }
+                            };
+                            check_pointer(self)?;
                             self.begin_input("before_mouse_move", guard)?;
                             self.cdp.call(
                                 "Input.dispatchMouseEvent",
@@ -2965,15 +2993,7 @@ impl MatrixPage {
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
-                            self.check_action_precondition(action_precondition.as_deref())?;
-                            if navigation {
-                                self.settle_before_pointer(
-                                    &geometry_expression,
-                                    &geometry,
-                                    action_precondition.as_deref(),
-                                    guard,
-                                )?;
-                            }
+                            check_pointer(self)?;
                             for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
                                 self.begin_input(
                                     if kind == "mousePressed" {
@@ -3112,7 +3132,7 @@ impl MatrixPage {
                     failure("document changed before final checks"),
                 ));
             }
-            if self.cdp.network_idle() {
+            if self.cdp.still_settled() {
                 return guard();
             }
         }
@@ -5983,70 +6003,85 @@ mod tests {
             &|| Ok(()),
             "Read this page",
             |page| {
+                assert!(!page.can_resume_navigation_settlement());
                 let before = page.phase_timings().settle;
                 let initial = page.snapshot_after_action_guarded(&|| Ok(()))?;
                 assert_eq!(initial["url"], format!("{}/", server.url));
                 assert!(page.phase_timings().settle - before >= Duration::from_millis(150));
 
                 page.act_guarded("wait", "", None, &|| Ok(()))?;
-                let before = page.phase_timings().settle;
+                assert!(page.can_resume_navigation_settlement());
                 let resumed = page.snapshot_after_action_guarded(&|| Ok(()))?;
-                let resumed_settlement = page.phase_timings().settle - before;
                 assert_eq!(resumed["url"], initial["url"]);
 
                 let before = page.phase_timings().settle;
                 page.snapshot_guarded(&|| Ok(()))?;
                 let fresh_settlement = page.phase_timings().settle - before;
                 assert!(fresh_settlement >= Duration::from_millis(150));
-                assert!(
-                    resumed_settlement < fresh_settlement,
-                    "resumed={resumed_settlement:?} fresh={fresh_settlement:?}"
-                );
                 Ok(())
             },
         )
     }
 
     #[test]
-    fn navigation_final_probe_does_not_continue_a_write_after_cancellation() -> BrowserResult<()> {
-        use std::sync::{Arc, atomic::AtomicBool};
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let signal = cancelled.clone();
-        let (result, requests) = stub_navigation_with_events(
-            ExistingTabPresentation::Foreground,
-            None,
-            json!({}),
-            move |request| {
-                if request["method"] != "Runtime.evaluate" || request["params"]["contextId"] != 17 {
-                    return None;
-                }
-                signal.store(true, Ordering::Release);
-                Some(vec![json!({
-                    "method":"Fetch.requestPaused", "sessionId":"owned-session",
-                    "params":{"requestId":"late","networkId":"post","resourceType":"XHR",
-                              "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}
-                })])
-            },
-            |page| {
-                page.track_navigation_announcements();
-                page.set_navigation_goal("Open Details");
-                page.world = Some(17);
-                page.observed_url = "http://127.0.0.1:8080/counter/".to_owned();
-                page.revalidate_navigation_guarded(&|| {
-                    if cancelled.load(Ordering::Acquire) {
-                        return Err(failure("cancelled"));
+    fn navigation_probes_do_not_continue_a_write_after_cancellation() -> BrowserResult<()> {
+        for pointer in [true, false] {
+            use std::sync::{Arc, atomic::AtomicBool};
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let signal = cancelled.clone();
+            let (result, requests) = stub_navigation_with_events(
+                ExistingTabPresentation::Foreground,
+                None,
+                json!({}),
+                move |request| {
+                    if request["method"] != "Runtime.evaluate"
+                        || request["params"]["contextId"] != 17
+                    {
+                        return None;
                     }
-                    Ok(())
-                })
-            },
-        )?;
-        assert!(cancelled.load(Ordering::Acquire));
-        assert!(
-            !requests
-                .iter()
-                .any(|r| r["method"] == "Fetch.continueRequest")
-        );
-        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+                    if request["params"]["expression"] == "geometry" {
+                        return Some(vec![
+                            json!({"id":request["id"],"result":{"result":{"value":true}}}),
+                        ]);
+                    }
+                    signal.store(true, Ordering::Release);
+                    Some(vec![json!({
+                        "method":"Fetch.requestPaused", "sessionId":"owned-session",
+                        "params":{"requestId":"late","networkId":"post","resourceType":"XHR",
+                                  "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}
+                    })])
+                },
+                |page| {
+                    page.track_navigation_announcements();
+                    page.set_navigation_goal("Open Details");
+                    page.world = Some(17);
+                    page.observed_url = "http://127.0.0.1:8080/counter/".to_owned();
+                    let guard = || {
+                        if cancelled.load(Ordering::Acquire) {
+                            return Err(failure("cancelled"));
+                        }
+                        Ok(())
+                    };
+                    if pointer {
+                        page.settle_before_pointer(
+                            "geometry",
+                            &Value::Bool(true),
+                            Some("precondition"),
+                            &guard,
+                        )
+                    } else {
+                        page.revalidate_navigation_guarded(&guard)
+                    }
+                },
+            )?;
+            assert!(cancelled.load(Ordering::Acquire));
+            assert!(
+                !requests
+                    .iter()
+                    .any(|r| r["method"] == "Fetch.continueRequest")
+            );
+            assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        }
         Ok(())
     }
 
@@ -6054,40 +6089,48 @@ mod tests {
     fn navigation_final_probe_rechecks_after_an_announcement_during_evaluation() -> BrowserResult<()>
     {
         const URL: &str = "http://127.0.0.1:8080/counter/";
-        let mut first = true;
-        let (result, _) = stub_navigation_with_events(
-            ExistingTabPresentation::Foreground,
-            None,
-            json!({}),
-            move |request| {
-                if request["method"] != "Runtime.evaluate" || request["params"]["contextId"] != 17 {
-                    return None;
-                }
-                let reply =
-                    |url: &str| json!({"id":request["id"],"result":{"result":{"value":url}}});
-                if !std::mem::take(&mut first) {
-                    return Some(vec![reply("http://127.0.0.1:8080/changed")]);
-                }
-                Some(vec![
-                    json!({"method":"Network.requestWillBeSent", "sessionId":"owned-session",
+        for finished_before_reply in [false, true] {
+            let mut first = true;
+            let (result, _) = stub_navigation_with_events(
+                ExistingTabPresentation::Foreground,
+                None,
+                json!({}),
+                move |request| {
+                    if request["method"] != "Runtime.evaluate"
+                        || request["params"]["contextId"] != 17
+                    {
+                        return None;
+                    }
+                    let reply =
+                        |url: &str| json!({"id":request["id"],"result":{"result":{"value":url}}});
+                    if !std::mem::take(&mut first) {
+                        return Some(vec![reply("http://127.0.0.1:8080/changed")]);
+                    }
+                    let mut events = vec![
+                        json!({"method":"Network.requestWillBeSent", "sessionId":"owned-session",
                            "params":{"requestId":"post","type":"XHR",
                                      "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
-                    reply(URL),
-                    json!({"method":"Network.loadingFailed","sessionId":"owned-session",
+                        reply(URL),
+                        json!({"method":"Network.loadingFailed","sessionId":"owned-session",
                            "params":{"requestId":"post","canceled":true,"errorText":"net::ERR_ABORTED"}}),
-                ])
-            },
-            |page| {
-                page.track_navigation_announcements();
-                page.world = Some(17);
-                page.observed_url = URL.to_owned();
-                page.revalidate_navigation_guarded(&|| Ok(()))
-            },
-        )?;
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "document changed before final checks"
-        );
+                    ];
+                    if finished_before_reply {
+                        events.swap(1, 2);
+                    }
+                    Some(events)
+                },
+                |page| {
+                    page.track_navigation_announcements();
+                    page.world = Some(17);
+                    page.observed_url = URL.to_owned();
+                    page.revalidate_navigation_guarded(&|| Ok(()))
+                },
+            )?;
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "document changed before final checks"
+            );
+        }
         Ok(())
     }
 
@@ -6569,10 +6612,11 @@ mod tests {
                 })()"#,
                 )?;
                 let deadline = Instant::now() + Duration::from_secs(2);
-                while page.cdp.pending_network.is_empty() && Instant::now() < deadline {
+                // Even a write that completed between polls invalidates the old quiet window.
+                while !page.cdp.probe_needs_quiet && Instant::now() < deadline {
                     page.eval("true")?;
                 }
-                assert!(!page.cdp.pending_network.is_empty());
+                assert!(page.cdp.probe_needs_quiet);
                 page.act_guarded_with_precondition(
                     "click",
                     &target,

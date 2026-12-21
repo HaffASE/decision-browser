@@ -407,6 +407,7 @@ struct Cdp {
     document_responses: std::collections::HashMap<u64, Value>,
     pending_network: std::collections::HashMap<String, PendingNetwork>,
     track_announcements: bool,
+    probe_needs_quiet: bool,
     initial_navigation: Option<InitialNavigation>,
     extraction: Option<ExtractionDocument>,
     route_navigation: Option<RouteNavigation>,
@@ -986,6 +987,7 @@ impl Cdp {
             document_responses: std::collections::HashMap::new(),
             pending_network: std::collections::HashMap::new(),
             track_announcements: false,
+            probe_needs_quiet: false,
             initial_navigation: None,
             extraction: None,
             route_navigation: None,
@@ -1600,6 +1602,9 @@ impl Cdp {
         self.socket.get_ref().set_nonblocking(true)?;
         self.socket.get_mut().deadline = Some(limits.deadline);
         let result = self.settle_network_with_limits(limits, resume);
+        if result.is_ok() {
+            self.probe_needs_quiet = false;
+        }
         self.socket.get_mut().deadline = None;
         self.socket.get_ref().set_nonblocking(false)?;
         result
@@ -1667,6 +1672,10 @@ impl Cdp {
         })
     }
 
+    fn still_settled(&self) -> bool {
+        !self.probe_needs_quiet && self.network_idle()
+    }
+
     fn network_idle(&self) -> bool {
         self.pending_network.is_empty()
             && self.filter_commands.is_empty()
@@ -1721,7 +1730,7 @@ impl Cdp {
         let deadline = limits.deadline;
         // Immediately after action settlement, drain queued events before
         // reusing that quiet window. New effects always start a fresh one.
-        let mut quiet_since = (!resume || !self.network_idle()).then(Instant::now);
+        let mut quiet_since = (!resume || !self.still_settled()).then(Instant::now);
         loop {
             (limits.guard)()?;
             if Instant::now() >= deadline {
@@ -1895,6 +1904,11 @@ impl Cdp {
             limits.map(|limits| limits.deadline),
         );
         let result = self.process_network_event(event, limits);
+        // A write or document request can start AND finish before the reply
+        // to a read. Its result may already be stale even with empty queues.
+        if self.track_announcements && !self.pending_network.is_empty() {
+            self.probe_needs_quiet = true;
+        }
         self.socket.get_mut().deadline = previous;
         result
     }
