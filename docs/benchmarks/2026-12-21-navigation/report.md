@@ -7,7 +7,8 @@
 The measured Decision Browser build was [`a40bb25` from PR #41](https://github.com/HaffASE/decision-browser/pull/41/commits/a40bb250ff9959f57d3639b4da51b7dd1acd22e5).
 Its macOS arm64 executable had SHA-256
 `6b7e6b8d0b36e962f294c0b94ffb660449796deadc96f5b559829edbebcb1341`.
-The other tools were jev-ra 0.2.8 with browser-harness 0.1.16 and a standalone
+These measurements predate the review fixes to scroll handling, scripted
+navigation and model hints. The other tools were jev-ra 0.2.8 with browser-harness 0.1.16 and a standalone
 Playwright 1.64.1 agent with GPT-6.1 Terra, medium reasoning and the Standard
 Responses API tier. All three used Chrome 159.0.8154.110 on the same machine.
 

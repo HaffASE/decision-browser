@@ -1731,7 +1731,10 @@ impl MatrixPage {
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
-        self.snapshot_with_settlement(guard, self.can_resume_navigation_settlement())
+        // A History API event confirms the URL but can precede rendering.
+        // Keep a fresh quiet window even if the source link has disappeared.
+        let resume = self.can_resume_navigation_settlement() && !self.same_document_destination();
+        self.snapshot_with_settlement(guard, resume)
     }
 
     fn can_resume_navigation_settlement(&self) -> bool {
@@ -2619,12 +2622,13 @@ impl MatrixPage {
                 self.validate_action_identity(approval, guard)?;
             }
             let navigation = matches!(link, Some(super::LinkWait::Navigation(_)));
-            // In simple navigation the mandatory network quiet window already
-            // covers the ordinary UI window. Do not wait on the old renderer
-            // while the destination is loading. Retain the pre-input URL check.
-            let probe = if self.cdp.track_announcements
+            // Avoid probing the old renderer while a link destination loads.
+            // A wheel handler can defer scrolling without any network event,
+            // so scrolls still need their ordinary UI probe.
+            let probe = if navigation
+                && operation == "click"
+                && self.cdp.track_announcements
                 && self.cdp.origin_filter.is_some()
-                && (operation == "scroll" || (operation == "click" && navigation))
             {
                 if self.eval_until("location.href", Instant::now() + COMMAND_TIMEOUT, guard)?
                     != self.observed_url
@@ -2768,6 +2772,10 @@ impl MatrixPage {
             Instant::now() + COMMAND_TIMEOUT,
             guard,
         )?;
+        if operation == "scroll" && self.cdp.track_announcements {
+            // The same URL and numeric world ID can refer to a new loader.
+            self.revalidate_navigation_guarded(guard)?;
+        }
         let native_submit_guard =
             self.install_native_submit_guard(operation, target, action_precondition.as_deref())?;
         let result = (|| {
@@ -6247,6 +6255,55 @@ mod tests {
     }
 
     #[test]
+    fn simple_wheel_rejects_a_reused_context_on_another_loader() -> BrowserResult<()> {
+        const URL: &str = "http://127.0.0.1:8080/counter/";
+        let (result, requests) = stub_navigation_with_events(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            |request| {
+                let result = match request["method"].as_str()? {
+                    "Page.getFrameTree" => {
+                        json!({"frameTree":{"frame":{"id":"main","loaderId":"replacement","url":URL}}})
+                    }
+                    "Runtime.evaluate" => {
+                        let expression = request["params"]["expression"].as_str()?;
+                        let value = if expression.contains("__matrixSettle") {
+                            "ordinary"
+                        } else if expression.ends_with("location.href") {
+                            URL
+                        } else {
+                            return None;
+                        };
+                        json!({"result":{"value":value}})
+                    }
+                    _ => return None,
+                };
+                Some(vec![json!({"id":request["id"],"result":result})])
+            },
+            |page| {
+                page.track_navigation_announcements();
+                page.world = Some(17);
+                page.world_loader = Some("old".to_owned());
+                page.observed_url = URL.to_owned();
+                let result = page.act("scroll", "down", None);
+                assert!(!page.input_started());
+                result
+            },
+        )?;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "document changed before final checks"
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|r| r["method"] == "Input.dispatchMouseEvent")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn navigation_final_probe_rejects_reused_context_on_another_loader() -> BrowserResult<()> {
         const URL: &str = "http://127.0.0.1:8080/counter/";
         let (result, _) = stub_navigation_with_events(
@@ -6646,8 +6703,44 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
-    fn simple_links_reuse_settlement_for_the_exact_scripted_destination_only() -> BrowserResult<()>
-    {
+    fn simple_wheel_keeps_the_ui_probe_for_a_deferred_scroll() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_navigation_scenario(
+            &server.url,
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Read the next section",
+            |page| {
+                page.track_navigation_announcements();
+                page.snapshot()?;
+                page.eval(
+                    r#"(() => {
+                    document.body.style.height = '3000px';
+                    addEventListener('wheel', event => {
+                        event.preventDefault();
+                        setTimeout(() => scrollTo(0, 500), 100);
+                    }, {passive: false});
+                    return true;
+                })()"#,
+                )?;
+                page.snapshot()?;
+                let before = page.phase_timings();
+                page.act("scroll", "down", None)?;
+                let after = page.phase_timings();
+                assert!(
+                    after.ui_ready + after.ui_window_elapsed
+                        > before.ui_ready + before.ui_window_elapsed
+                );
+                let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_eq!(state["scroll"]["y"], 500);
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_wait_for_deferred_scripted_content() -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_navigation_scenario(
             &format!("{}/route-start", server.url),
@@ -6662,6 +6755,8 @@ mod tests {
                     document.querySelector('a').onclick = event => {
                         event.preventDefault();
                         history.pushState({}, '', '/route-destination');
+                        document.body.textContent = 'Loading';
+                        setTimeout(() => { document.body.textContent = 'Details loaded'; }, 220);
                     };
                     return true;
                 })()"#,
@@ -6687,6 +6782,7 @@ mod tests {
                 assert_eq!(page.recovery_evidence().effect_correlation, "unknown");
                 let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
                 assert_eq!(state["url"], expected);
+                assert!(state["text"].as_str().unwrap().contains("Details loaded"));
                 page.eval("history.replaceState({}, '', '/other'); true")?;
                 page.cdp.resume_network_settlement(&|| Ok(()))?;
                 assert!(!page.same_document_destination());
