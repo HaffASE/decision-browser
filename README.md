@@ -340,67 +340,70 @@ content, verified the artifact SHA-256 and made zero model calls.
 
 ## Benchmarks
 
-### Public navigation with jev-ra
+### Public navigation with jev-ra and standalone Terra
 
-On 20 December 2026, the development build [`25c270b`](https://github.com/HaffASE/decision-browser/commit/25c270bb0c6d3850c97251cbdc2a814138cb8f13)
-reached the requested page in **71 of 72** attempts. Of those, **70** also
-finished normally. jev-ra 0.2.8 reached **64** pages and finished normally
-on **48**. Each tool ran six goals four times per model in isolated Chrome
-on macOS arm64. The page check compared the final URL and title. It did
-not assess reading comprehension.
+On 21 December 2026, Decision Browser's `browser_run` finished **71 of 72**
+public navigation tasks, compared with **48 of 72** for jev-ra 0.2.8.
+The [development build `a40bb25`](https://github.com/HaffASE/decision-browser/commit/a40bb250ff9959f57d3639b4da51b7dd1acd22e5)
+finished 24/24 with Jev 1.16 and 24/24 with GPT-6 Luna. Jev had the lowest
+cost and Luna had the shortest median time.
 
-Each split cell shows **Decision Browser / jev-ra**. The time ratio is
-the median of individual time ratios on pairs where both tools reached
-the page. Values below 1 favour Decision Browser. Costs include failed
-attempts and use API-equivalent rates.
+Each row covers six sites × four attempts in isolated Chrome 159 on macOS
+arm64. **Reached** means the final URL and title matched. **Finished** also
+requires the agent to report completion. Median time includes startup.
+Time and API-equivalent cost cover all 24 attempts, including failures.
 
-| Model | Reached | Normal finish | Timed pairs | Time ratio | API cost (USD) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `jev-1.16.0` | 23 / 20 | 23 / 20 | 20 | 1.094 | 0.00327 / 0.00594 |
-| `gpt-6-luna` | 24 / 24 | 24 / 8 | 24 | 0.959 | 0.01057 / 0.02717 |
-| `gemini-decision-2` | 24 / 20 | 23 / 20 | 20 | 0.922 | 0.01432 / 0.02139 |
-| **Total** | **71 / 64** | **70 / 48** | **64** | **0.985** | **0.02816 / 0.05450** |
+| Tool | Model | Reached | Finished | Median | Cost (USD) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Decision Browser | Jev 1.16 | 24/24 | 24/24 | 6.59 s | 0.003689 |
+| Decision Browser | GPT-6 Luna | 24/24 | 24/24 | 6.05 s | 0.010575 |
+| Decision Browser | Gemini Decision 2 | 23/24 | 23/24 | 6.24 s | 0.014074 |
+| jev-ra | Jev 1.16 | 20/24 | 20/24 | 6.80 s | 0.006194 |
+| jev-ra | GPT-6 Luna | 24/24 | 8/24 | 6.61 s | 0.024019 |
+| jev-ra | Gemini Decision 2 | 20/24 | 20/24 | 6.44 s | 0.019852 |
+| Playwright | GPT-6.1 Terra Medium | 24/24 | 21/24 | 9.85 s | 0.095276 |
 
-The timing result depends on the success criterion. Requiring a normal
-finish from both tools leaves 48 pairs and raises the time ratio to
-**1.051**. Decision Browser finished all 24 GitHub and Rust attempts
-normally. On MDN, one click stopped before input and one attempt reached
-the page but exhausted its step budget. No attempt on this build reported
-`action_outcome_unknown` in the public navigation comparison.
-
-[Method, per-site results and limitations](docs/benchmarks/2026-12-20-navigation/report.md) ·
-[Attempt data](docs/benchmarks/2026-12-20-navigation/attempts.csv)
-
-### Product checks through MCP
-
-Each model verified **14/21** first attempts through `start_task` with
-`task_scope` and no client for action confirmations. On the seven scenarios
-run separately with a scripted approval client, Jev 1.16 and Luna each
-verified **7/7** and Gemini Decision 2 verified **6/7**. These additional
-attempts used synthetic approvals. They do not establish human acceptance.
-
-Earlier runs used different builds and protocols.
-[Development MCP qualification](docs/benchmarks/2026-12-01-development-mcp/report.md) ·
-[Published 0.4.0 through MCP](docs/benchmarks/2026-12-01-product-0.4.0/report.md) ·
-[Live browser matrix for 0.3.0](docs/benchmarks/2026-11-28-live-0.3.0/report.md)
+Decision Browser and jev-ra both finished 47 matching attempts. By median
+paired ratio, Decision Browser took **5.8% less time** with MCP startup
+included and **0.3% more time** without it. Its only stop was on W3C after
+it detected a change in the target selected by Gemini.
 
 ### Standalone GPT-6.1 Terra
 
-The standalone Playwright runner used `gpt-6.1-terra` at medium reasoning
-through the Responses API in sandboxed Chrome 158 on macOS arm64. Each tier
-ran 21 scenarios three times. The matrix combines 120 recorded local attempts
-with six Google Products attempts. [Browser scenarios](docs/browser-scenarios.md)
+Terra controlled Playwright directly in a separate Standard-tier run. It
+reached the GitHub guide four times but timed out on a second click three
+times. On the 21 attempts both finished, Terra took **39% longer** than
+Decision Browser with Jev 1.16 by median paired ratio. Across all 24
+attempts, Terra cost **25.8×** as much with 85% of its input served from cache.
+Both tables use the full Terra rerun after fixing the runner's element ID check.
 
-| Tier | First attempts confirmed | Including rerun | Median elapsed | p95 elapsed |
-| --- | ---: | ---: | ---: | ---: |
-| Standard | 63/63 | 63/63 | 8.157 s | 29.731 s |
-| Fast | 62/63 | 63/63 | 6.641 s | 25.848 s |
+[Method, timing breakdown and both Terra runs](docs/benchmarks/2026-12-21-navigation/report.md) ·
+[Attempt data](docs/benchmarks/2026-12-21-navigation/attempts.csv) ·
+[Previous comparison](docs/benchmarks/2026-12-20-navigation/report.md)
 
-Both tiers passed the Google Products scenario 3/3. Its median elapsed time
-was 11.483 s in Standard and 7.753 s in Fast. One Fast `support_handoff`
-attempt timed out waiting for an API response and passed on a targeted rerun.
-Timing percentiles cover the first attempt for each scenario and repetition,
-including browser startup, API calls, checks and cleanup.
+### Product checks through MCP
+
+In the [21 browser scenarios](docs/browser-scenarios.md), each Decision
+Browser model verified **14/21** first attempts through `start_task` with
+`task_scope`. The other seven stopped at an action confirmation. A scripted
+client approved those actions in separate runs, and all three models
+verified **7/7**, including `below_fold` with Gemini Decision 2.
+
+The Decision Browser rows combine the 14 unassisted completions with the
+seven scripted runs. Terra ran each scenario once with direct page access.
+The timings include no wait for a human.
+
+| Tool | Model | Verified | Median | Cost (USD) |
+| --- | --- | ---: | ---: | ---: |
+| Decision Browser | Jev 1.16 | 21/21 | 3.737 s | 0.001691 |
+| Decision Browser | GPT-6 Luna | 21/21 | 4.145 s | 0.005427 |
+| Decision Browser | Gemini Decision 2 | 21/21 | 3.909 s | 0.005380 |
+| Playwright | GPT-6.1 Terra Medium | 21/21 | 8.049 s | 0.207133 |
+
+[Scenario checks and timing limits](docs/benchmarks/2026-12-21-navigation/report.md#scenario-checks) ·
+[Development MCP qualification](docs/benchmarks/2026-12-01-development-mcp/report.md) ·
+[Published 0.4.0 through MCP](docs/benchmarks/2026-12-01-product-0.4.0/report.md) ·
+[Live browser matrix for 0.3.0](docs/benchmarks/2026-11-28-live-0.3.0/report.md)
 
 ### UI settlement speed
 
