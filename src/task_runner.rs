@@ -633,6 +633,7 @@ impl PageHistory {
         actions: &[String],
         blocked: &[String],
         reconsidering_done: bool,
+        reconsidering_ordered_unable: bool,
         fits: impl Fn(&Value) -> BrowserResult<bool>,
     ) -> BrowserResult<Value> {
         let url = snapshot["url"].as_str().ok_or("observation_failed")?;
@@ -645,6 +646,11 @@ impl PageHistory {
         if reconsidering_done {
             state["completion_feedback"] = json!(
                 "The previous DONE did not pass the independent completion checks. Choose an offered action that advances the goal, or choose UNABLE if you cannot proceed."
+            );
+        }
+        if reconsidering_ordered_unable {
+            state["ordered_submit_feedback"] = json!(
+                "The previous UNABLE stopped before applying the requested order. A fresh observation confirms the requested option is selected and the same native Apply control is still available and unsubmitted. Choose an offered action to proceed, or UNABLE to stop."
             );
         }
         let choices = snapshot["choices"]
@@ -673,6 +679,33 @@ impl PageHistory {
                     break;
                 }
                 state.as_object_mut().unwrap().remove("form_instruction");
+            }
+        }
+        // A wheel step can land in whitespace between sections. Keep the model's
+        // view bounded to this viewport while exposing observed remaining scroll.
+        let scroll = &snapshot["scroll"];
+        if text.trim().is_empty()
+            && scroll["x"].is_number()
+            && scroll["y"].is_number()
+            && let (Some(up), Some(down)) = (scroll["up"].as_bool(), scroll["down"].as_bool())
+            && (up || down)
+        {
+            state["viewport_scroll"] = json!({
+                "x": scroll["x"], "y": scroll["y"],
+                "up": up, "down": down,
+            });
+            state["viewport_instruction"] = json!(
+                "No visible text was captured in this viewport. Consider the offered controls. If the goal points beyond this view, use an offered scroll action in that direction to look for the target. Each scroll moves only part of the page."
+            );
+            // Coordinates and direction flags are scalars, so check their
+            // serialized form as well as the usual strings and field names.
+            if private_text(&state, blocked).is_err()
+                || private_text(&json!(state["viewport_scroll"].to_string()), blocked).is_err()
+                || !fits(&state)?
+            {
+                let fields = state.as_object_mut().unwrap();
+                fields.remove("viewport_scroll");
+                fields.remove("viewport_instruction");
             }
         }
         let excerpt = &text[..text.floor_char_boundary(800)];
@@ -1758,33 +1791,30 @@ pub(crate) fn execute_with_existing_tab(
                             labels.clone_from(&base_labels);
                         }
                         // Optional context shares the remaining budget with later decisions.
-                        let mut state = page_history.decision_state(
+                        let state = page_history.decision_state(
                             &snapshot,
                             &history,
                             &blocked,
                             reconsidering_done,
+                            reconsidering_ordered_unable,
                             |state| {
                                 Ok(session.decision_request_bytes(goal, state, &labels)?.len()
                                     <= remaining_input / calls_left)
                             },
                         )?;
-                        if reconsidering_ordered_unable {
-                            state["ordered_submit_feedback"] = json!(
-                                "The previous UNABLE stopped before applying the requested order. A fresh observation confirms the requested option is selected and the same native Apply control is still available and unsubmitted. Choose an offered action to proceed, or UNABLE to stop."
-                            );
-                            if private_text(&state, &blocked).is_err()
-                                || session.decision_request_bytes(goal, &state, &labels)?.len()
-                                    > remaining_input
-                            {
-                                finish(&mut outcome, true, true);
-                                return Ok(());
-                            }
-                        }
                         if labels != base_labels
                             && session.decision_request_bytes(goal, &state, &labels)?.len()
                                 > remaining_input / calls_left
                         {
                             labels = base_labels;
+                        }
+                        if reconsidering_ordered_unable
+                            && (private_text(&state, &blocked).is_err()
+                                || session.decision_request_bytes(goal, &state, &labels)?.len()
+                                    > remaining_input)
+                        {
+                            finish(&mut outcome, true, true);
+                            return Ok(());
                         }
                         if done_recovery == DoneRecovery::Pending {
                             if private_text(&state, &blocked).is_err()
@@ -2198,14 +2228,6 @@ pub(crate) fn execute_with_existing_tab(
                         proof.driver = page.recovery_evidence();
                         proof.note_error(error.as_ref());
                         active_recovery_proof.set(Some(proof));
-                        // An explicit refusal before scrolling is a stale target.
-                        // Never retry a wheel event or an uncertain dispatch.
-                        if selected.operation == "wait"
-                            || selected.operation == "scroll"
-                                && (!selected.is_reveal() || page.input_started())
-                        {
-                            return Err(error);
-                        }
                         let dispatch = if page.input_phase() == "completed" {
                             RecoveryDispatch::Completed
                         } else if page.input_started() {
@@ -2214,6 +2236,13 @@ pub(crate) fn execute_with_existing_tab(
                             RecoveryDispatch::NotDispatched
                         };
                         last_dispatch.set(dispatch);
+                        // Reobserve a stale scroll target only before input.
+                        // Never replay a wheel event or an uncertain dispatch.
+                        if selected.operation == "wait"
+                            || selected.operation == "scroll" && page.input_started()
+                        {
+                            return Err(error);
+                        }
                         if let Some(trace) = &action_trace {
                             if dispatch == RecoveryDispatch::NotDispatched
                                 && recoverable_undispatched_target(error.as_ref())
@@ -2322,10 +2351,12 @@ pub(crate) fn execute_with_existing_tab(
                         }
                         return reject("action_outcome_unknown");
                     }
+                    let scripted_destination = page.same_document_destination();
                     after_action = simple
                         && action_expires.is_none()
                         && scope["classification"] == "ordinary"
                         && (page.navigation_committed()
+                            || scripted_destination
                             || matches!(selected.operation.as_str(), "scroll" | "wait"));
                     last_dispatch.set(RecoveryDispatch::Completed);
                     // A stale proposal can be retried only when no input was
@@ -2333,7 +2364,8 @@ pub(crate) fn execute_with_existing_tab(
                     if let Some(link) = pending_link {
                         activated_link = Some(link);
                     }
-                    awaiting_route = exact_route_click || page.native_navigation();
+                    awaiting_route =
+                        exact_route_click || page.native_navigation() || scripted_destination;
                     proof.driver = page.recovery_evidence();
                     active_recovery_proof.set(Some(proof));
                     if let Some(trace) = action_trace {
@@ -3291,7 +3323,7 @@ mod tests {
         let mut visit = |path: &str, text: &str| {
             let page = json!({"url":format!("https://example.test/{path}"),"text":text});
             history
-                .decision_state(&page, &[], &[], false, |_| Ok(true))
+                .decision_state(&page, &[], &[], false, false, |_| Ok(true))
                 .unwrap()
         };
         assert!(
@@ -3359,16 +3391,147 @@ mod tests {
     }
 
     #[test]
+    fn blank_viewport_scroll_context_is_observed_bounded_and_optional() {
+        let mut page = json!({"url":"https://example.org/report","text":"",
+            "scroll":{"x":0,"y":500,"up":true,"down":true,"untrusted":"private-canary"}});
+        let state = |snapshot: &Value, blocked: &[String], fits| {
+            PageHistory::default()
+                .decision_state(snapshot, &[], blocked, false, false, |_| Ok(fits))
+                .unwrap()
+        };
+        let context = state(&page, &[], true);
+        assert_eq!(
+            context["viewport_scroll"],
+            json!({"x":0,"y":500,"up":true,"down":true})
+        );
+        assert!(
+            context["viewport_instruction"]
+                .as_str()
+                .unwrap()
+                .contains("No visible text was captured")
+        );
+        assert_eq!(context["page"]["text"], "");
+        assert!(!context.to_string().contains("private-canary"));
+        let minimal =
+            json!({"page":{"url":"https://example.org/report","text":""},"recent_actions":[]});
+        assert_eq!(state(&page, &[], false), minimal);
+        for blocked in ["viewport_scroll", "No visible text was captured"] {
+            assert_eq!(state(&page, &[blocked.into()], true), minimal);
+        }
+        for scroll in [
+            json!({"x":0,"y":500,"up":false,"down":false}),
+            json!({"x":0,"y":500,"up":true,"down":"true"}),
+            json!({"x":"0","y":500,"up":true,"down":true}),
+            json!({"x":0,"y":null,"up":true,"down":true}),
+            Value::Null,
+        ] {
+            page["scroll"] = scroll;
+            assert_eq!(state(&page, &[], true), minimal);
+        }
+        page["scroll"] = json!({"x":0,"y":0,"up":false,"down":true});
+        assert_eq!(state(&page, &[], true)["viewport_scroll"]["down"], true);
+        page["text"] = json!("Visible controls");
+        assert!(state(&page, &[], true).get("viewport_scroll").is_none());
+    }
+
+    #[test]
+    fn viewport_scroll_excludes_blocked_scalar_literals() {
+        let page = json!({"url":"https://example.org/report","text":"",
+            "scroll":{"x":12345,"y":500,"up":true,"down":false}});
+        for blocked in ["12345", "500", "true", "false"] {
+            let state = PageHistory::default()
+                .decision_state(&page, &[], &[blocked.into()], false, false, |_| Ok(true))
+                .unwrap();
+            assert!(state.get("viewport_scroll").is_none(), "{blocked}");
+            assert!(state.get("viewport_instruction").is_none(), "{blocked}");
+            assert!(!serde_json::to_string(&state).unwrap().contains(blocked));
+        }
+    }
+
+    #[test]
+    fn empty_text_guidance_preserves_offered_controls_and_truncation_uncertainty() {
+        for extra in [
+            json!({"choices":[{"tag":"BUTTON","operation":"click","label":"Next"}]}),
+            json!({"textTruncated":true}),
+            json!({"depthTruncated":true}),
+        ] {
+            let mut page = json!({"url":"https://example.org/report","text":"",
+                "scroll":{"x":0,"y":500,"up":true,"down":true}});
+            page.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let state = PageHistory::default()
+                .decision_state(&page, &[], &[], false, false, |_| Ok(true))
+                .unwrap();
+            let instruction = state["viewport_instruction"].as_str().unwrap();
+            assert!(instruction.contains("No visible text was captured"));
+            assert!(instruction.contains("offered controls"));
+            assert!(!instruction.contains("viewport is blank"));
+            assert_eq!(state["page"]["text"], "");
+        }
+    }
+
+    #[test]
+    fn ordered_submit_feedback_takes_priority_over_optional_context() {
+        let mut history = PageHistory::default();
+        let previous = json!({"url":"https://example.test/before","text":"Earlier page"});
+        history
+            .decision_state(&previous, &[], &[], false, false, |_| Ok(true))
+            .unwrap();
+        let page = json!({"url":"https://example.test/sort","text":"",
+            "choices":[{"tag":"SELECT","operation":"select","formOwner":1},
+                       {"tag":"INPUT","inputType":"submit","operation":"click","formOwner":1}],
+            "scroll":{"x":0,"y":500,"up":true,"down":true}});
+        let required = PageHistory::default()
+            .decision_state(&page, &[], &[], false, true, |_| Ok(false))
+            .unwrap();
+        let bytes = |state: &Value| {
+            serde_json::to_vec(&json!({"goal":"Apply descending order", "state":state}))
+                .unwrap()
+                .len()
+        };
+        let budget = bytes(&required);
+        assert!(
+            required["ordered_submit_feedback"]
+                .as_str()
+                .unwrap()
+                .contains("previous UNABLE")
+        );
+        let state = history
+            .decision_state(&page, &[], &[], false, true, |candidate| {
+                assert_eq!(
+                    candidate["ordered_submit_feedback"],
+                    required["ordered_submit_feedback"]
+                );
+                Ok(bytes(candidate) <= budget)
+            })
+            .unwrap();
+        assert_eq!(state, required);
+        assert_eq!(bytes(&state), budget);
+        assert!(state.get("viewport_scroll").is_none());
+        assert!(state.get("viewport_instruction").is_none());
+        assert!(state.get("earlier_page_observations").is_none());
+        for blocked in ["ordered_submit_feedback", "previous UNABLE"] {
+            assert!(private_text(&required, &[blocked.into()]).is_err());
+        }
+        let ordinary = PageHistory::default()
+            .decision_state(&page, &[], &[], false, false, |_| Ok(true))
+            .unwrap();
+        assert!(ordinary.get("ordered_submit_feedback").is_none());
+        assert!(ordinary.get("viewport_scroll").is_some());
+    }
+
+    #[test]
     fn done_recovery_feedback_takes_priority_over_optional_context() {
         let mut history = PageHistory::default();
         let first = json!({"url":"https://example.test/train","text":"Platform 4"});
         let current = json!({"url":"https://example.test/seat","text":"Choose a seat"});
         let ordinary = history
-            .decision_state(&first, &[], &[], false, |_| Ok(true))
+            .decision_state(&first, &[], &[], false, false, |_| Ok(true))
             .unwrap();
         assert!(ordinary.get("completion_feedback").is_none());
         let retry = history
-            .decision_state(&current, &[], &[], true, |state| {
+            .decision_state(&current, &[], &[], true, false, |state| {
                 assert!(state["completion_feedback"].is_string());
                 Ok(false)
             })
@@ -3392,7 +3555,7 @@ mod tests {
             json!({"url":"https://example.test/secret","text":"x".repeat(900)+"private-token"});
         assert_eq!(
             history
-                .decision_state(&secret, &[], &blocked, false, |_| Ok(true))
+                .decision_state(&secret, &[], &blocked, false, false, |_| Ok(true))
                 .unwrap_err()
                 .to_string(),
             "privacy_blocked"
@@ -3400,12 +3563,12 @@ mod tests {
         for i in 0..6 {
             let page = json!({"url":format!("https://example.test/{i}"),"text":format!("{i}{}", "船".repeat(400))});
             history
-                .decision_state(&page, &[], &blocked, false, |_| Ok(true))
+                .decision_state(&page, &[], &blocked, false, false, |_| Ok(true))
                 .unwrap();
         }
         let current = json!({"url":"https://example.test/select","text":"Choose a platform"});
         let state = history
-            .decision_state(&current, &[], &blocked, false, |candidate| {
+            .decision_state(&current, &[], &blocked, false, false, |candidate| {
                 let excerpts = candidate["earlier_page_observations"].as_array().unwrap();
                 assert!(excerpts.len() <= 4);
                 assert!(excerpts.iter().all(|x| x.as_str().unwrap().len() <= 800));
@@ -3416,7 +3579,7 @@ mod tests {
         assert_eq!(excerpts.len(), 1);
         assert!(excerpts[0].as_str().unwrap().starts_with('5'));
         let minimal = history
-            .decision_state(&current, &[], &blocked, false, |_| Ok(false))
+            .decision_state(&current, &[], &blocked, false, false, |_| Ok(false))
             .unwrap();
         assert_eq!(minimal, json!({"page":current,"recent_actions":[]}));
     }
@@ -3962,7 +4125,7 @@ mod tests {
             "choices":[{"tag":"INPUT","inputType":"checkbox","operation":"click","current":"false","formOwner":1}]});
         let state = |page: &Value, fits| {
             PageHistory::default()
-                .decision_state(page, &[], &[], false, |_| Ok(fits))
+                .decision_state(page, &[], &[], false, false, |_| Ok(fits))
                 .unwrap()
         };
         assert!(
@@ -3975,7 +4138,7 @@ mod tests {
         for literal in ["form_instruction", "unrelated"] {
             let blocked = vec![literal.to_owned()];
             let state = PageHistory::default()
-                .decision_state(&snapshot, &[], &blocked, false, |_| Ok(true))
+                .decision_state(&snapshot, &[], &blocked, false, false, |_| Ok(true))
                 .unwrap();
             assert!(state.get("form_instruction").is_none());
             private_text(&state, &blocked).unwrap();
@@ -3999,7 +4162,7 @@ mod tests {
         ]});
         let instruction = |page: &Value, blocked: &[String], limit: usize| {
             PageHistory::default()
-                .decision_state(page, &[], blocked, false, |state| {
+                .decision_state(page, &[], blocked, false, false, |state| {
                     Ok(state["form_instruction"]
                         .as_str()
                         .is_none_or(|text| text.len() <= limit))

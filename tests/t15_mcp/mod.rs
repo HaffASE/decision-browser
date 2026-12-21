@@ -1526,6 +1526,70 @@ fn t15_select_reconsiders_one_unable_before_native_apply() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn t15_select_unable_retry_uses_short_labels_within_wire_budget() {
+    let fixture = matrix_fixtures::start_product("select").unwrap();
+    let mut wire_budget = None;
+    for limited in [false, true] {
+        let adapter = Adapter::new(|options| {
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with("UNABLE"))
+                .unwrap()
+        });
+        let mut client = adapter.client();
+        let mut task = request(&fixture);
+        task["limits"]["max_provider_calls"] = json!(2);
+        if let Some(bytes) = wire_budget {
+            task["limits"]["max_input_bytes"] = json!(bytes);
+        }
+        let run = run_answering(&mut client, task, |_, _| json!({"action":"decline"}));
+        assert_eq!(
+            run.result["terminal"], "verification_failed",
+            "{}",
+            run.result
+        );
+        assert_eq!(run.result["usage"]["calls"], 2, "{}", run.result);
+        let decisions = adapter.decisions.lock().unwrap();
+        assert_eq!(decisions.len(), 2);
+        let first = &decisions[0]["request"];
+        let retry = &decisions[1]["request"];
+        assert!(retry["state"]["page"]["ordered_submit_feedback"].is_string());
+        let criteria = retry["questions"]["action"]["criteria"]
+            .as_object()
+            .unwrap();
+        if limited {
+            assert!(
+                criteria
+                    .values()
+                    .any(|label| label == "Click \"Apply order\""),
+                "{criteria:?}"
+            );
+            assert!(run.result["usage"]["input_bytes"].as_u64().unwrap() <= wire_budget.unwrap());
+        } else {
+            let mut minimal_retry = retry.clone();
+            let labels = minimal_retry["questions"]["action"]["criteria"]
+                .as_object_mut()
+                .unwrap();
+            let expanded = labels
+                .values_mut()
+                .find(|label| {
+                    label
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("Submit \"Apply order\""))
+                })
+                .unwrap();
+            *expanded = json!("Click \"Apply order\"");
+            let first_bytes = serde_json::to_vec(first).unwrap().len();
+            let retry_bytes = serde_json::to_vec(&minimal_retry).unwrap().len();
+            assert!(retry_bytes < serde_json::to_vec(retry).unwrap().len());
+            wire_budget = Some((first_bytes + retry_bytes) as u64);
+        }
+    }
+    assert_eq!(fixture.oracle().unwrap()["observed"], json!([]));
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn t15_select_repeated_unable_stops_without_submit() {
     select_after_unable("unable", false);
 }
@@ -1872,6 +1936,43 @@ const OPTIONAL_PAGE: &str = r#"<!doctype html><meta charset="utf-8">
 <script>document.querySelector('#inspect').onclick=async()=>{await fetch('/event',{method:'POST',
 body:JSON.stringify({name:'inspect',note:document.querySelector('#note').value})});
 document.querySelector('#status').textContent='Complete';};</script>"#;
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_scroll_reobserves_a_changed_document_without_charging_input() {
+    let page = Page::new(r#"<!doctype html><body style="height:3000px">Top</body>"#);
+    let temporary = std::env::temp_dir().join(format!("simple-stale-wheel-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let profile = temporary.clone();
+    let url = format!("{}/", page.server.url);
+    let adapter = Adapter::new(move |options| {
+        evaluate_owned_chrome(
+            &profile,
+            &url,
+            "history.replaceState({}, '', '/other');true",
+        );
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Scroll down"))
+            .unwrap()
+    });
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let mut request = page.request("Scroll down to the next section", json!({}));
+    request["checks"] = json!([]);
+    let result = run(&mut client, request, &[]).result;
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+    assert_eq!(result["usage"]["steps"], 0, "{result}");
+    assert_eq!(result["usage"]["calls"], 1, "{result}");
+    assert!(
+        evidence_records(&result)
+            .iter()
+            .any(|line| *line == "recovery:observe_and_repropose"),
+        "{result}"
+    );
+    // The fresh observation must reject the unexpected URL before another decision.
+    assert_eq!(result["reason"], "action_outcome_unknown", "{result}");
+}
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]

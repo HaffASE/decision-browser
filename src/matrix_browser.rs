@@ -273,7 +273,7 @@ pub struct MatrixPhaseTimings {
     pub ui_document_changed: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum UiProbe {
     Ordinary,
     Combobox,
@@ -316,6 +316,7 @@ pub(crate) struct ActionApproval {
 
 #[derive(Default)]
 struct DispatchChecks<'a> {
+    probe: Option<UiProbe>,
     approval: Option<&'a ActionApproval>,
     precondition: Option<&'a ActionPrecondition>,
     navigation: bool,
@@ -1658,6 +1659,13 @@ impl MatrixPage {
             .is_some_and(super::RouteNavigation::native_navigation)
     }
 
+    pub(crate) fn same_document_destination(&self) -> bool {
+        self.cdp
+            .route_navigation
+            .as_ref()
+            .is_some_and(|route| route.same_document_destination)
+    }
+
     pub(crate) fn navigation_committed(&self) -> bool {
         self.cdp
             .route_navigation
@@ -1724,7 +1732,10 @@ impl MatrixPage {
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
-        self.snapshot_with_settlement(guard, self.can_resume_navigation_settlement())
+        // A History API event confirms the URL but can precede rendering.
+        // Keep a fresh quiet window even if the source link has disappeared.
+        let resume = self.can_resume_navigation_settlement() && !self.same_document_destination();
+        self.snapshot_with_settlement(guard, resume)
     }
 
     fn can_resume_navigation_settlement(&self) -> bool {
@@ -2477,6 +2488,7 @@ impl MatrixPage {
             frame,
             initial_loader: loader,
             expected: expected.to_owned(),
+            same_document_destination: false,
             anchor_requested: false,
             native_default_click: false,
             context,
@@ -2610,8 +2622,13 @@ impl MatrixPage {
                 }
                 self.validate_action_identity(approval, guard)?;
             }
-            let probe = self.prepare_ui_probe(operation, target, guard)?;
             let navigation = matches!(link, Some(super::LinkWait::Navigation(_)));
+            // Navigation scrolls sample their position just before input.
+            let probe = if operation == "scroll" && self.cdp.track_announcements {
+                None
+            } else {
+                self.prepare_ui_probe(operation, target, guard)?
+            };
             // The page can enqueue effects while the model is deciding.
             // Finish those with the source document still alive, before
             // installing the click witness or sending any input.
@@ -2639,11 +2656,12 @@ impl MatrixPage {
             {
                 self.watch_route_click(target, expected, navigation, guard)?;
             }
-            self.dispatch_guarded(
+            let probe = self.dispatch_guarded(
                 operation,
                 target,
                 value,
                 DispatchChecks {
+                    probe,
                     approval: approval.as_ref(),
                     precondition,
                     navigation,
@@ -2653,7 +2671,9 @@ impl MatrixPage {
             self.input_phase = "completed";
             self.completed_route = self.cdp.route_navigation.is_some();
 
-            Ok(probe)
+            // Only skip the old renderer once a navigation is witnessed.
+            // A cancelled click may still schedule a delayed History API update.
+            Ok(probe.filter(|_| !self.native_navigation() && !self.same_document_destination()))
         })();
         self.timings.dispatch += started.elapsed();
         if let Some(probe) =
@@ -2714,6 +2734,36 @@ impl MatrixPage {
         }
     }
 
+    fn prepare_navigation_scroll(
+        &mut self,
+        target: &str,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Option<UiProbe>> {
+        let deadline = self
+            .cdp
+            .deadline
+            .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
+        loop {
+            self.cdp.wait_for_network(deadline, guard, true)?;
+            // Check the loader before touching a possibly destroyed world.
+            if !self.navigation_frame_matches(deadline, guard)? {
+                return Err(failure("document changed before input"));
+            }
+            if !self.cdp.still_settled() {
+                continue;
+            }
+            let probe = self.prepare_ui_probe("scroll", target, guard)?;
+            if !self.navigation_frame_matches(deadline, guard)? {
+                return Err(failure("document changed before input"));
+            }
+            // A write observed during either probe may move the page. Drain it
+            // and resample the position within the same deadline, before input.
+            if self.cdp.still_settled() {
+                return Ok(probe);
+            }
+        }
+    }
+
     fn dispatch_guarded(
         &mut self,
         operation: &str,
@@ -2721,14 +2771,28 @@ impl MatrixPage {
         value: Option<&str>,
         checks: DispatchChecks<'_>,
         guard: &dyn Fn() -> BrowserResult<()>,
-    ) -> BrowserResult<()> {
+    ) -> BrowserResult<Option<UiProbe>> {
         let DispatchChecks {
+            mut probe,
             approval,
             precondition,
             navigation,
         } = checks;
         guard()?;
-        let url = self.cdp.evaluate("location.href", &self.session)?;
+        let navigation_scroll = operation == "scroll" && self.cdp.track_announcements;
+        let url = if navigation_scroll {
+            // Only simple isolated scrolls defer their UI probe. Their first
+            // read must still guard Fetch follow-ups while the renderer replies.
+            Self::eval_result(self.cdp.call_until(
+                "Runtime.evaluate",
+                json!({"expression":"location.href","returnByValue":true}),
+                Some(&self.session),
+                Instant::now() + COMMAND_TIMEOUT,
+                guard,
+            )?)?
+        } else {
+            self.cdp.evaluate("location.href", &self.session)?
+        };
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
         let action_precondition = precondition
             .map(|precondition| match precondition {
@@ -2745,6 +2809,9 @@ impl MatrixPage {
             Instant::now() + COMMAND_TIMEOUT,
             guard,
         )?;
+        if navigation_scroll {
+            probe = self.prepare_navigation_scroll(target, guard)?;
+        }
         let native_submit_guard =
             self.install_native_submit_guard(operation, target, action_precondition.as_deref())?;
         let result = (|| {
@@ -3048,7 +3115,7 @@ impl MatrixPage {
         if blocked? {
             return Err(failure("target semantics changed after snapshot"));
         }
-        Ok(())
+        Ok(probe)
     }
 
     /// Record bounded local geometry without sending browser pixels to a model.
@@ -3157,24 +3224,29 @@ impl MatrixPage {
         if url.as_str() != Some(&self.observed_url) {
             return Err(failure("document changed before final checks"));
         }
-        if self.cdp.still_settled() {
-            // Numeric execution context IDs can be reused on a renderer swap.
-            let tree = self.cdp.call_until(
-                "Page.getFrameTree",
-                json!({}),
-                Some(&self.session),
-                deadline,
-                guard,
-            )?;
-            let frame = &tree["frameTree"]["frame"];
-            if self.world_loader.is_none()
-                || frame["loaderId"].as_str() != self.world_loader.as_deref()
-                || Cdp::frame_document_url(frame).as_deref() != Some(self.observed_url.as_str())
-            {
-                return Err(failure("document changed before final checks"));
-            }
+        if self.cdp.still_settled() && !self.navigation_frame_matches(deadline, guard)? {
+            return Err(failure("document changed before final checks"));
         }
         Ok(())
+    }
+
+    // Numeric execution context IDs can be reused on a renderer swap.
+    fn navigation_frame_matches(
+        &mut self,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
+        let tree = self.cdp.call_until(
+            "Page.getFrameTree",
+            json!({}),
+            Some(&self.session),
+            deadline,
+            guard,
+        )?;
+        let frame = &tree["frameTree"]["frame"];
+        Ok(self.world_loader.is_some()
+            && frame["loaderId"].as_str() == self.world_loader.as_deref()
+            && Cdp::frame_document_url(frame).as_deref() == Some(self.observed_url.as_str()))
     }
 
     /// Evaluate the entire public check list in one synchronous document observation.
@@ -3269,13 +3341,14 @@ mod tests {
         navigation: Value,
         run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
     ) -> BrowserResult<(BrowserResult<T>, Vec<Value>)> {
-        stub_navigation_with_events(presentation, focus_error, navigation, |_| None, run)
+        stub_navigation_with_events(presentation, focus_error, navigation, None, |_| None, run)
     }
 
     fn stub_navigation_with_events<T>(
         presentation: ExistingTabPresentation,
         focus_error: Option<Value>,
         navigation: Value,
+        paused_batch_sent: Option<std::sync::mpsc::Sender<()>>,
         mut events: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static,
         run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
     ) -> BrowserResult<(BrowserResult<T>, Vec<Value>)> {
@@ -3300,8 +3373,16 @@ mod tests {
                     let method = request["method"].as_str().unwrap();
                     requests.push(request.clone());
                     if let Some(messages) = events(&request) {
+                        // Earlier replies (geometry, frame tree, etc.) must not
+                        // unblock a client waiting for the cancellation batch.
+                        let paused = messages
+                            .iter()
+                            .any(|m| m["method"] == "Fetch.requestPaused");
                         for message in messages {
                             socket.send(Message::Text(message.to_string().into()))?;
+                        }
+                        if paused && let Some(sent) = &paused_batch_sent {
+                            sent.send(())?;
                         }
                         continue;
                     }
@@ -3808,6 +3889,7 @@ mod tests {
             frame: "main".to_owned(),
             initial_loader: "initial".to_owned(),
             expected: EXPECTED.to_owned(),
+            same_document_destination: false,
             anchor_requested: true,
             native_default_click: true,
             context: 1,
@@ -6068,10 +6150,12 @@ mod tests {
             use std::sync::{Arc, atomic::AtomicBool};
             let cancelled = Arc::new(AtomicBool::new(false));
             let signal = cancelled.clone();
+            let (sent, received) = std::sync::mpsc::channel();
             let (result, requests) = stub_navigation_with_events(
                 ExistingTabPresentation::Foreground,
                 None,
                 json!({}),
+                Some(sent),
                 move |request| {
                     if request["method"] != "Runtime.evaluate"
                         || request["params"]["contextId"] != 17
@@ -6101,7 +6185,7 @@ mod tests {
                         }
                         Ok(())
                     };
-                    if pointer {
+                    let result = if pointer {
                         page.settle_before_pointer(
                             "geometry",
                             &Value::Bool(true),
@@ -6110,7 +6194,9 @@ mod tests {
                         )
                     } else {
                         page.revalidate_navigation_guarded(&guard)
-                    }
+                    };
+                    received.recv_timeout(Duration::from_secs(2))?;
+                    result
                 },
             )?;
             assert!(cancelled.load(Ordering::Acquire));
@@ -6132,10 +6218,12 @@ mod tests {
             let mut first = true;
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let signal = cancelled.clone();
+            let (sent, received) = std::sync::mpsc::channel();
             let (result, requests) = stub_navigation_with_events(
                 ExistingTabPresentation::Foreground,
                 None,
                 json!({}),
+                cancel.then_some(sent),
                 move |request| {
                     let reply = |result: Value| json!({"id":request["id"],"result":result});
                     let expression = request["params"]["expression"].as_str().unwrap_or_default();
@@ -6191,7 +6279,11 @@ mod tests {
                             Ok(())
                         }
                     };
-                    page.snapshot_guarded(&guard)
+                    let result = page.snapshot_guarded(&guard);
+                    if cancel {
+                        received.recv_timeout(Duration::from_secs(2))?;
+                    }
+                    result
                 },
             )?;
             if cancel {
@@ -6223,12 +6315,158 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_a_simple_wheel_during_the_url_read_never_resumes_a_post() -> BrowserResult<()> {
+        use std::sync::{Arc, atomic::AtomicBool};
+        const URL: &str = "http://127.0.0.1:8080/counter/";
+        let armed = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&armed);
+        let cancel = Arc::clone(&cancelled);
+        let (sent, received) = std::sync::mpsc::channel();
+        let (result, requests) = stub_navigation_with_events(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            Some(sent),
+            move |request| {
+                if request["method"] != "Runtime.evaluate" || !trigger.swap(false, Ordering::SeqCst)
+                {
+                    return None;
+                }
+                cancel.store(true, Ordering::SeqCst);
+                Some(vec![
+                    json!({"method":"Fetch.requestPaused","sessionId":"owned-session",
+                        "params":{"requestId":"pause","resourceType":"XHR",
+                        "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
+                    json!({"id":request["id"],"result":{"result":{"value":URL}}}),
+                ])
+            },
+            |page| {
+                page.track_navigation_announcements();
+                page.world = Some(17);
+                page.world_loader = Some("old".to_owned());
+                page.observed_url = URL.to_owned();
+                armed.store(true, Ordering::SeqCst);
+                let result = page.act_guarded("scroll", "down", None, &|| {
+                    if cancelled.load(Ordering::SeqCst) {
+                        Err(failure("cancelled"))
+                    } else {
+                        Ok(())
+                    }
+                });
+                // Cancellation can win before either frame arrives. Keep the
+                // socket open until the peer has sent both, then allow cleanup.
+                received.recv_timeout(Duration::from_secs(2))?;
+                assert!(!page.input_started());
+                result
+            },
+        )?;
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        assert!(
+            !requests
+                .iter()
+                .any(|r| r["method"] == "Fetch.continueRequest"
+                    || r["method"] == "Input.dispatchMouseEvent")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn simple_wheel_resamples_after_a_write_during_the_frame_check() -> BrowserResult<()> {
+        check_wheel_loader_change(2)
+    }
+
+    #[test]
+    fn simple_wheel_rejects_a_reused_context_on_another_loader() -> BrowserResult<()> {
+        check_wheel_loader_change(0)
+    }
+
+    fn check_wheel_loader_change(replace_after_samples: usize) -> BrowserResult<()> {
+        const URL: &str = "http://127.0.0.1:8080/counter/";
+        let mut samples = 0;
+        let mut announced = false;
+        let (result, requests) = stub_navigation_with_events(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            None,
+            move |request| {
+                let reply = |value: Value| json!({"id":request["id"],"result":value});
+                match request["method"].as_str()? {
+                    "Runtime.evaluate" => {
+                        let expression = request["params"]["expression"].as_str()?;
+                        let value = if expression.contains("__matrixSettle") {
+                            samples += 1;
+                            "ordinary"
+                        } else if expression.ends_with("location.href") {
+                            URL
+                        } else {
+                            return None;
+                        };
+                        Some(vec![reply(json!({"result":{"value":value}}))])
+                    }
+                    "Page.getFrameTree" => {
+                        let mut events = Vec::new();
+                        if samples == 1 && !announced {
+                            announced = true;
+                            events.push(json!({"method":"Network.requestWillBeSent","sessionId":"owned-session",
+                                "params":{"requestId":"post","type":"XHR","request":{"url":URL,"method":"POST"}}}));
+                            events.push(json!({"method":"Network.loadingFinished","sessionId":"owned-session",
+                                "params":{"requestId":"post"}}));
+                        }
+                        let loader = if samples >= replace_after_samples {
+                            "replacement"
+                        } else {
+                            "old"
+                        };
+                        events.push(reply(json!({"frameTree":{"frame":{"id":"main","loaderId":loader,"url":URL}}})));
+                        Some(events)
+                    }
+                    _ => None,
+                }
+            },
+            |page| {
+                page.track_navigation_announcements();
+                page.world = Some(17);
+                page.world_loader = Some("old".to_owned());
+                page.observed_url = URL.to_owned();
+                let result = page.act("scroll", "down", None);
+                assert!(!page.input_started());
+                result
+            },
+        )?;
+        assert!(
+            !requests
+                .iter()
+                .any(|r| r["method"] == "Input.dispatchMouseEvent")
+        );
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "document changed before input");
+        assert!(
+            browser_diagnostics(error.as_ref())
+                .iter()
+                .any(|d| d.stage == "action_dispatch" && d.code == "document_changed")
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r["params"]["expression"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("__matrixSettle")))
+                .count(),
+            replace_after_samples
+        );
+        Ok(())
+    }
+
+    #[test]
     fn navigation_final_probe_rejects_reused_context_on_another_loader() -> BrowserResult<()> {
         const URL: &str = "http://127.0.0.1:8080/counter/";
         let (result, _) = stub_navigation_with_events(
             ExistingTabPresentation::Foreground,
             None,
             json!({}),
+            None,
             |request| {
                 let result = match request["method"].as_str()? {
                     "Page.getFrameTree" => {
@@ -6266,6 +6504,7 @@ mod tests {
                 ExistingTabPresentation::Foreground,
                 None,
                 json!({}),
+                None,
                 move |request| {
                     if request["method"] == "Page.getFrameTree" {
                         return Some(vec![json!({"id":request["id"],"result":{
@@ -6618,6 +6857,119 @@ mod tests {
             assert_eq!(page.snapshot()?["oversized"], true);
             Ok(())
         })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_wheel_keeps_the_ui_probe_for_a_deferred_scroll() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_navigation_scenario(
+            &server.url,
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Read the next section",
+            |page| {
+                page.track_navigation_announcements();
+                page.snapshot()?;
+                page.eval(
+                    r#"(() => {
+                    document.body.style.height = '3000px';
+                    addEventListener('wheel', event => {
+                        event.preventDefault();
+                        document.title = String(scrollY);
+                        setTimeout(() => scrollTo(0, 500), 100);
+                    }, {passive: false});
+                    return true;
+                })()"#,
+                )?;
+                page.snapshot()?;
+                page.eval(
+                    "fetch('/before-link', {method:'POST'}).then(() => scrollTo(0, 50)); true",
+                )?;
+                let before = page.phase_timings();
+                page.act("scroll", "down", None)?;
+                let after = page.phase_timings();
+                // The earlier move to 50 must not satisfy the wheel probe.
+                assert_eq!(page.eval("document.title")?, "50");
+                assert_eq!(after.ui_window_elapsed, before.ui_window_elapsed + 1);
+                let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_eq!(state["scroll"]["y"], 500);
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_wait_for_deferred_scripted_content() -> BrowserResult<()> {
+        for delayed in [false, true] {
+            scripted_link_with_deferred_content(delayed)?;
+        }
+        Ok(())
+    }
+
+    fn scripted_link_with_deferred_content(delayed: bool) -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_navigation_scenario(
+            &format!("{}/route-start", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            |page| {
+                page.track_navigation_announcements();
+                page.snapshot()?;
+                page.eval(if delayed {
+                    "globalThis.delayed = true"
+                } else {
+                    "globalThis.delayed = false"
+                })?;
+                page.eval(
+                    r#"(() => {
+                    document.querySelector('a').onclick = event => {
+                        event.preventDefault();
+                        const render = () => {
+                            history.pushState({}, '', '/route-destination');
+                            document.body.textContent = 'Loading';
+                            setTimeout(() => { document.body.textContent = 'Details loaded'; }, 220);
+                        };
+                        if (globalThis.delayed) setTimeout(render, 170);
+                        else render();
+                    };
+                    return true;
+                })()"#,
+                )?;
+                let target = offered_control(&page.snapshot()?, "Details")?.unwrap();
+                let expected = format!("{}/route-destination", server.url);
+                let before = page.phase_timings();
+                page.act_guarded_with_precondition(
+                    "click",
+                    &target,
+                    None,
+                    Some(super::super::LinkWait::Navigation(&expected)),
+                    None,
+                    &|| Ok(()),
+                )?;
+                let after = page.phase_timings();
+                if delayed {
+                    assert_eq!(after.ui_window_elapsed, before.ui_window_elapsed + 1);
+                }
+                assert!(after.settle - before.settle >= super::super::NETWORK_QUIET_WINDOW);
+                assert!(page.same_document_destination());
+                assert!(!page.navigation_committed());
+                assert!(!page.native_navigation());
+                assert_eq!(page.recovery_evidence().effect_correlation, "unknown");
+                let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                assert_eq!(state["url"], expected);
+                assert!(state["text"].as_str().unwrap().contains("Details loaded"));
+                page.eval("history.replaceState({}, '', '/other'); true")?;
+                page.cdp.resume_network_settlement(&|| Ok(()))?;
+                assert!(!page.same_document_destination());
+                // A scroll must still reject a stale URL before any input.
+                assert!(page.act("scroll", "down", None).is_err());
+                assert!(!page.input_started());
+                Ok(())
+            },
+        )
     }
 
     #[test]
