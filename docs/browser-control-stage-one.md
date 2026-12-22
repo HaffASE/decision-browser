@@ -96,6 +96,21 @@ generated-text checks. In all model-driven tasks, cancellation can prevent
 a pending send. The runner waits for a request already handed to the
 transport and accounts for its response.
 
+A page can intercept a link click, change the URL and render the destination
+on separate timers. In simple navigation, the server watches ordinary links.
+Until the main frame commits a document, the server allows up to 650 ms
+for the expected same-document URL change. A handler can remove the link
+target, and an HTTP 204 response leaves the original page open. After the
+URL matches, the server allows up to 400 ms of quiet time for rendering,
+including for fragment links. Both intervals run inside the network wait
+and share a 1,050 ms cap and the task deadline.
+
+These intervals cannot prove that a page is ready. The server still waits
+for network settlement and takes a fresh snapshot. Later updates can miss
+that snapshot. If the page reaches the expected URL and returns to the source
+before the snapshot, the runner stops with `action_outcome_unknown` before
+asking for another decision.
+
 For an ordinary link in a simple isolated task, the browser can wait once
 more for a slow, direct document request. If the destination committed
 just before the timeout, the browser can take up to 200 ms to finish the

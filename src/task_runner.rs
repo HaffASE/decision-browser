@@ -1696,8 +1696,10 @@ pub(crate) fn execute_with_existing_tab(
                         outcome.note_browser_diagnostic("action_observation", "observation_limit");
                         return reject("observation_limit");
                     }
-                    // The destination may have changed again since the frame probe.
-                    // Never offer a second click on an unconfirmed exact route.
+                    // A scripted route can appear and disappear while the snapshot
+                    // drains CDP events. Check it only after that observation.
+                    let checking_route = checking_route
+                        || (simple && unobserved_input && page.saw_same_document_destination());
                     if checking_route && (&previous_url != destination || (route_only && !verified))
                     {
                         outcome.note_browser_diagnostic("action_observation", "route_unconfirmed");
@@ -2474,12 +2476,11 @@ pub(crate) fn execute_with_existing_tab(
                         }
                         return reject("action_outcome_unknown");
                     }
-                    let scripted_destination = page.same_document_destination();
                     after_action = simple
                         && action_expires.is_none()
                         && scope["classification"] == "ordinary"
                         && (page.navigation_committed()
-                            || scripted_destination
+                            || page.saw_same_document_destination()
                             || matches!(selected.operation.as_str(), "scroll" | "wait"));
                     last_dispatch.set(RecoveryDispatch::Completed);
                     // A stale proposal can be retried only when no input was
@@ -2487,8 +2488,7 @@ pub(crate) fn execute_with_existing_tab(
                     if let Some(link) = pending_link {
                         activated_link = Some(link);
                     }
-                    awaiting_route =
-                        exact_route_click || page.native_navigation() || scripted_destination;
+                    awaiting_route = exact_route_click || page.native_navigation();
                     proof.driver = page.recovery_evidence();
                     active_recovery_proof.set(Some(proof));
                     if let Some(trace) = action_trace {

@@ -1728,11 +1728,18 @@ impl MatrixPage {
             .is_some_and(super::RouteNavigation::native_navigation)
     }
 
-    pub(crate) fn same_document_destination(&self) -> bool {
+    pub(crate) fn saw_same_document_destination(&self) -> bool {
         self.cdp
             .route_navigation
             .as_ref()
-            .is_some_and(|route| route.same_document_destination)
+            .is_some_and(|route| route.scripted_route != super::ScriptedRoute::Unseen)
+    }
+
+    fn same_document_destination(&self) -> bool {
+        self.cdp
+            .route_navigation
+            .as_ref()
+            .is_some_and(|route| route.scripted_route == super::ScriptedRoute::Current)
     }
 
     pub(crate) fn navigation_committed(&self) -> bool {
@@ -1803,7 +1810,8 @@ impl MatrixPage {
     ) -> BrowserResult<Value> {
         // A History API event confirms the URL but can precede rendering.
         // Keep a fresh quiet window even if the source link has disappeared.
-        let resume = self.can_resume_navigation_settlement() && !self.same_document_destination();
+        let resume =
+            self.can_resume_navigation_settlement() && !self.saw_same_document_destination();
         self.snapshot_with_settlement(guard, resume)
     }
 
@@ -2614,7 +2622,7 @@ impl MatrixPage {
             frame,
             initial_loader: loader,
             expected: expected.to_owned(),
-            same_document_destination: false,
+            scripted_route: super::ScriptedRoute::Unseen,
             anchor_requested: false,
             native_default_click: false,
             context,
@@ -4058,7 +4066,7 @@ mod tests {
             frame: "main".to_owned(),
             initial_loader: "initial".to_owned(),
             expected: EXPECTED.to_owned(),
-            same_document_destination: false,
+            scripted_route: super::super::ScriptedRoute::Unseen,
             anchor_requested: true,
             native_default_click: true,
             context: 1,
@@ -7200,16 +7208,52 @@ mod tests {
         )
     }
 
+    #[derive(Clone, Copy)]
+    enum LinkHandler {
+        Cancel,
+        StopPropagation,
+        RemoveHref,
+        CaptureWithNoContent,
+    }
+
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn simple_links_wait_for_deferred_scripted_content() -> BrowserResult<()> {
-        for delayed in [false, true] {
-            scripted_link_with_deferred_content(delayed)?;
-        }
-        Ok(())
+        scripted_link_with_deferred_content(0, 220, LinkHandler::Cancel)?;
+        scripted_link_with_deferred_content(170, 220, LinkHandler::Cancel)?;
+        scripted_link_with_deferred_content(320, 220, LinkHandler::Cancel)
     }
 
-    fn scripted_link_with_deferred_content(delayed: bool) -> BrowserResult<()> {
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_wait_for_render_after_immediate_history_change() -> BrowserResult<()> {
+        scripted_link_with_deferred_content(0, 350, LinkHandler::Cancel)
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_wait_for_history_when_capture_hides_the_click() -> BrowserResult<()> {
+        scripted_link_with_deferred_content(400, 100, LinkHandler::StopPropagation)?;
+        scripted_link_with_deferred_content(0, 350, LinkHandler::StopPropagation)
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_wait_when_the_handler_removes_href_without_cancelling() -> BrowserResult<()> {
+        scripted_link_with_deferred_content(400, 100, LinkHandler::RemoveHref)
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_wait_for_history_after_a_fast_204() -> BrowserResult<()> {
+        scripted_link_with_deferred_content(400, 300, LinkHandler::CaptureWithNoContent)
+    }
+
+    fn scripted_link_with_deferred_content(
+        route_ms: u32,
+        render_ms: u32,
+        handler: LinkHandler,
+    ) -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_navigation_scenario(
             &format!("{}/route-start", server.url),
@@ -7220,28 +7264,44 @@ mod tests {
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
-                page.eval(if delayed {
-                    "globalThis.delayed = true"
-                } else {
-                    "globalThis.delayed = false"
-                })?;
+                let no_content = matches!(handler, LinkHandler::CaptureWithNoContent);
+                let capture = no_content || matches!(handler, LinkHandler::StopPropagation);
+                let remove_href = matches!(handler, LinkHandler::RemoveHref);
+                page.eval(&format!(
+                    "globalThis.delays = [{route_ms}, {render_ms}, {capture}, {remove_href}, {no_content}]"
+                ))?;
                 page.eval(
                     r#"(() => {
-                    document.querySelector('a').onclick = event => {
-                        event.preventDefault();
+                    const [routeDelay, renderDelay, capture, removeHref, noContent] = globalThis.delays;
+                    const link = document.querySelector('a');
+                    if (noContent) link.href = '/empty-route';
+                    const destination = link.pathname;
+                    globalThis.clicks = 0;
+                    const handle = event => {
+                        ++globalThis.clicks;
+                        if (removeHref) event.currentTarget.removeAttribute('href');
+                        else if (!noContent) event.preventDefault();
+                        if (capture) event.stopPropagation();
                         const render = () => {
-                            history.pushState({}, '', '/route-destination');
+                            history.pushState({}, '', destination);
                             document.body.textContent = 'Loading';
-                            setTimeout(() => { document.body.textContent = 'Details loaded'; }, 220);
+                            setTimeout(() => { document.body.textContent = 'Details loaded'; }, renderDelay);
                         };
-                        if (globalThis.delayed) setTimeout(render, 170);
+                        if (routeDelay) setTimeout(render, routeDelay);
                         else render();
                     };
+                    if (capture) window.addEventListener('click', handle, true);
+                    else link.onclick = handle;
                     return true;
                 })()"#,
                 )?;
                 let target = offered_control(&page.snapshot()?, "Details")?.unwrap();
-                let expected = format!("{}/route-destination", server.url);
+                let path = if no_content {
+                    "/empty-route"
+                } else {
+                    "/route-destination"
+                };
+                let expected = format!("{}{path}", server.url);
                 let before = page.phase_timings();
                 page.act_guarded_with_precondition(
                     "click",
@@ -7252,20 +7312,44 @@ mod tests {
                     &|| Ok(()),
                 )?;
                 let after = page.phase_timings();
-                if delayed {
-                    assert_eq!(after.ui_window_elapsed, before.ui_window_elapsed + 1);
+                // A capturing window listener can stop the event before the
+                // document sees the click. Timing must work in either case.
+                let route = page.cdp.route_navigation.as_ref().unwrap();
+                if capture {
+                    assert_eq!(route.click_reports, 0);
                 }
-                assert!(after.settle - before.settle >= super::super::NETWORK_QUIET_WINDOW);
-                assert!(page.same_document_destination());
+                if no_content {
+                    assert!(route.network_id.is_some());
+                    assert_eq!(
+                        server.route_hits.load(std::sync::atomic::Ordering::Acquire),
+                        1
+                    );
+                }
+                if !remove_href {
+                    assert!(!route.native_default_click);
+                }
+                // Verify the allowance directly, without putting a renderer
+                // timer at its boundary on busy CI hosts.
+                assert!(after.settle - before.settle >= super::super::SCRIPTED_RENDER_WINDOW);
+                assert!(
+                    page.same_document_destination(),
+                    "route={route_ms}ms render={render_ms}ms"
+                );
                 assert!(!page.navigation_committed());
                 assert!(!page.native_navigation());
                 assert_eq!(page.recovery_evidence().effect_correlation, "unknown");
                 let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
                 assert_eq!(state["url"], expected);
-                assert!(state["text"].as_str().unwrap().contains("Details loaded"));
+                assert!(
+                    state["text"].as_str().unwrap().contains("Details loaded"),
+                    "route={route_ms}ms render={render_ms}ms text={}",
+                    state["text"]
+                );
+                assert_eq!(page.eval("globalThis.clicks")?, 1);
                 page.eval("history.replaceState({}, '', '/other'); true")?;
                 page.cdp.resume_network_settlement(&|| Ok(()))?;
                 assert!(!page.same_document_destination());
+                assert!(page.saw_same_document_destination());
                 // A scroll must still reject a stale URL before any input.
                 assert!(page.act("scroll", "down", None).is_err());
                 assert!(!page.input_started());

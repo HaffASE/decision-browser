@@ -2400,6 +2400,44 @@ fn simple_scroll_reobserves_a_changed_document_without_charging_input() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn simple_link_returning_to_its_source_cannot_be_reoffered() {
+    let page = Page::new(
+        r#"<!doctype html><a href="/products/">Products</a>
+        <script>
+          document.querySelector('a').onclick = event => {
+            event.preventDefault();
+            history.pushState({}, '', '/products/');
+            setTimeout(() => history.replaceState({}, '', '/'), 250);
+          };
+        </script>"#,
+    );
+    let mut first = true;
+    let adapter = Adapter::new(move |options| {
+        let prefix = if first { "Click " } else { "DONE" };
+        first = false;
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with(prefix))
+            .unwrap_or_else(|| panic!("{options:?}"))
+    });
+    let mut client = adapter.client();
+    let mut request = page.request("Open Products", json!({}));
+    request["checks"] = json!([]);
+    let result = run(&mut client, request, &[]).result;
+    assert_eq!(result["reason"], "action_outcome_unknown", "{result}");
+    assert_eq!(result["usage"]["calls"], 1, "{result}");
+    assert_eq!(result["usage"]["steps"], 1, "{result}");
+    assert!(
+        evidence_records(&result)
+            .iter()
+            .any(|entry| *entry == "browser:stage=action_observation code=route_unconfirmed"),
+        "{result}"
+    );
+    assert_eq!(adapter.decisions.lock().unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn simple_done_rechecks_the_document_after_a_stale_undispatched_link() {
     let page = Page::new(r#"<!doctype html><a id="link" href="/products/">Products</a>"#);
     let temporary = std::env::temp_dir().join(format!("simple-stale-done-{}", std::process::id()));

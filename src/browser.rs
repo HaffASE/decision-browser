@@ -190,8 +190,44 @@ struct ProbeLimits<'a> {
 
 enum NetworkWait<'a> {
     Fresh,
+    Navigation(Instant),
     Resume,
     DuringDecision(&'a dyn Fn() -> bool),
+}
+
+impl NetworkWait<'_> {
+    fn quiet_window_complete(
+        &self,
+        now: Instant,
+        since: Instant,
+        route: Option<&RouteNavigation>,
+        queue_drained: bool,
+    ) -> bool {
+        let quiet = now.duration_since(since);
+        if quiet < NETWORK_QUIET_WINDOW {
+            return false;
+        }
+        if let Self::Navigation(start) = self
+            && let Some(route) = route
+            && route.unchecked
+            && route.committed_loader.is_none()
+        {
+            let elapsed = now.duration_since(*start);
+            // Bound the extra wait even under continuous unrelated events.
+            if elapsed >= SCRIPTED_ROUTE_WINDOW + SCRIPTED_RENDER_WINDOW {
+                return true;
+            }
+            // A queued history event may follow an unrelated CDP message.
+            // A request can return 204, and a hover or an early script can
+            // visit the destination and return before the click takes effect.
+            let reached = route.scripted_route == ScriptedRoute::Current;
+            let visited = route.scripted_route != ScriptedRoute::Unseen;
+            return queue_drained
+                && (reached || elapsed >= SCRIPTED_ROUTE_WINDOW)
+                && (!visited || quiet >= SCRIPTED_RENDER_WINDOW);
+        }
+        true
+    }
 }
 
 struct CdpSocket {
@@ -273,6 +309,10 @@ const COUNTER_HTML: &str = include_str!("../examples/browser-control/counter.htm
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const NETWORK_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 const NETWORK_QUIET_WINDOW: Duration = Duration::from_millis(150);
+// An intercepted click can schedule History API and DOM updates without any
+// requests. Both allowances overlap the normal network wait.
+const SCRIPTED_ROUTE_WINDOW: Duration = Duration::from_millis(650);
+const SCRIPTED_RENDER_WINDOW: Duration = Duration::from_millis(400);
 // Allow a final poll after a full quiet window at the edge of the first timeout.
 const COMMITTED_ROUTE_GRACE: Duration =
     NETWORK_QUIET_WINDOW.saturating_add(Duration::from_millis(50));
@@ -458,12 +498,31 @@ pub(crate) enum LinkWait<'a> {
     Navigation(&'a str),
 }
 
+// Once the exact URL has appeared, a later change cannot remove the
+// requirement to check the next snapshot against that destination.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptedRoute {
+    Unseen,
+    Current,
+    Left,
+}
+
+impl ScriptedRoute {
+    fn observe(&mut self, matches: bool) {
+        if matches {
+            *self = Self::Current;
+        } else if *self == Self::Current {
+            *self = Self::Left;
+        }
+    }
+}
+
 struct RouteNavigation {
     unchecked: bool,
     frame: String,
     initial_loader: String,
     expected: String,
-    same_document_destination: bool,
+    scripted_route: ScriptedRoute,
     anchor_requested: bool,
     native_default_click: bool,
     context: i64,
@@ -585,7 +644,7 @@ impl RouteNavigation {
                 }
             }
             Some("Page.frameNavigated") if params["frame"]["id"] == self.frame => {
-                self.same_document_destination = false;
+                self.scripted_route.observe(false);
                 let frame = &params["frame"];
                 let loader = frame["loaderId"]
                     .as_str()
@@ -604,14 +663,14 @@ impl RouteNavigation {
             Some("Page.navigatedWithinDocument" | "Page.documentOpened")
                 if params["frameId"] == self.frame || params["frame"]["id"] == self.frame =>
             {
-                // The exact URL avoids another route poll. Rendering still
-                // needs a fresh quiet window and is never native click evidence.
-                self.same_document_destination = self.unchecked
-                    && event["method"] == "Page.navigatedWithinDocument"
-                    && params["frameId"] == self.frame
-                    && params["url"] == self.expected
-                    && self.committed_loader.is_none()
-                    && self.network_id.is_none();
+                // A document request can return 204. Its ID must not mask
+                // a same-document visit or a later return to the source.
+                self.scripted_route.observe(
+                    self.unchecked
+                        && event["method"] == "Page.navigatedWithinDocument"
+                        && params["frameId"] == self.frame
+                        && params["url"] == self.expected,
+                );
                 self.invalidated = true;
             }
             _ => {}
@@ -1703,7 +1762,16 @@ impl Cdp {
         link: Option<LinkWait<'_>>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
-        let result = self.settle_network_guarded(guard);
+        let result = if matches!(link, Some(LinkWait::Navigation(_))) {
+            let start = Instant::now();
+            self.wait_for_network(
+                start + NETWORK_SETTLE_TIMEOUT,
+                guard,
+                NetworkWait::Navigation(start),
+            )
+        } else {
+            self.settle_network_guarded(guard)
+        };
         if let (Err(error), Some(link)) = (&result, link)
             && error.is::<NetworkSettlementTimeout>()
             && Instant::now() < self.deadline
@@ -1826,8 +1894,9 @@ impl Cdp {
         let deadline = limits.deadline;
         // Immediately after action settlement, drain queued events before
         // reusing that quiet window. New effects always start a fresh one.
-        let mut quiet_since =
-            (matches!(wait, NetworkWait::Fresh) || !self.still_settled()).then(Instant::now);
+        let mut quiet_since = (matches!(wait, NetworkWait::Fresh | NetworkWait::Navigation(_))
+            || !self.still_settled())
+        .then(Instant::now);
         loop {
             (limits.guard)()?;
             // The provider can finish mid-write. Only a drained quiet window
@@ -1849,8 +1918,14 @@ impl Cdp {
                         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
                     ) =>
                 {
-                    if quiet_since.is_none_or(|time| time.elapsed() >= NETWORK_QUIET_WINDOW)
-                        && self.drained_after_quiet_window()
+                    if quiet_since.is_none_or(|t| {
+                        wait.quiet_window_complete(
+                            Instant::now(),
+                            t,
+                            self.route_navigation.as_ref(),
+                            true,
+                        )
+                    }) && self.drained_after_quiet_window()
                     {
                         self.settled_activity = self.navigation_activity;
                         if !matches!(wait, NetworkWait::DuringDecision(_)) {
@@ -1881,7 +1956,14 @@ impl Cdp {
                 }
                 if !matches!(wait, NetworkWait::DuringDecision(_))
                     && self.network_idle()
-                    && quiet_since.is_some_and(|time| time.elapsed() >= NETWORK_QUIET_WINDOW)
+                    && quiet_since.is_some_and(|t| {
+                        wait.quiet_window_complete(
+                            Instant::now(),
+                            t,
+                            self.route_navigation.as_ref(),
+                            false,
+                        )
+                    })
                 {
                     self.settled_activity = self.navigation_activity;
                     return Ok(());
@@ -3661,6 +3743,25 @@ mod cdp_probe_tests {
         peer.join().expect("test WebSocket peer panicked")
     }
 
+    fn link_witness(unchecked: bool) -> RouteNavigation {
+        RouteNavigation {
+            unchecked,
+            frame: "main".to_owned(),
+            initial_loader: "original".to_owned(),
+            expected: "https://example.test/details".to_owned(),
+            scripted_route: ScriptedRoute::Unseen,
+            anchor_requested: false,
+            native_default_click: false,
+            context: 7,
+            binding: "action-binding".to_owned(),
+            click_reports: 0,
+            network_id: None,
+            document: None,
+            committed_loader: None,
+            invalidated: false,
+        }
+    }
+
     #[test]
     fn route_navigation_binding_requires_the_exact_context_and_one_report() {
         for (context, binding, payload, accepted) in [
@@ -3669,22 +3770,7 @@ mod cdp_probe_tests {
             (7, "other-binding", "native_default_click", false),
             (7, "action-binding", "invalid_click", false),
         ] {
-            let mut route = RouteNavigation {
-                unchecked: false,
-                frame: "main".to_owned(),
-                initial_loader: "original".to_owned(),
-                expected: "https://example.test/details".to_owned(),
-                same_document_destination: false,
-                anchor_requested: false,
-                native_default_click: false,
-                context: 7,
-                binding: "action-binding".to_owned(),
-                click_reports: 0,
-                network_id: None,
-                document: None,
-                committed_loader: None,
-                invalidated: false,
-            };
+            let mut route = link_witness(false);
             let event = json!({"method":"Runtime.bindingCalled","params":{
                 "executionContextId":context,"name":binding,"payload":payload
             }});
@@ -3695,6 +3781,182 @@ mod cdp_probe_tests {
                 assert!(route.invalidated);
             }
         }
+    }
+
+    #[test]
+    fn scripted_link_grace_is_bounded_and_skipped_for_document_navigation() {
+        let mut route = link_witness(true);
+        let start = Instant::now();
+        let click = NetworkWait::Navigation(start);
+        let idle = start + NETWORK_QUIET_WINDOW;
+        assert!(click.quiet_window_complete(idle, start, None, true));
+        assert!(!click.quiet_window_complete(idle, start, Some(&route), true));
+        let mut native = link_witness(true);
+        native.observe(&json!({"method":"Runtime.bindingCalled","params":{
+            "executionContextId":7,"name":"action-binding","payload":"native_default_click"
+        }}));
+        assert!(!click.quiet_window_complete(idle, start, Some(&native), true));
+        native.network_id = Some("request".into());
+        assert!(!click.quiet_window_complete(idle, start, Some(&native), true));
+        assert!(click.quiet_window_complete(
+            start + SCRIPTED_ROUTE_WINDOW,
+            start,
+            Some(&native),
+            true
+        ));
+        native.committed_loader = Some("new".into());
+        assert!(click.quiet_window_complete(idle, start, Some(&native), true));
+        let prevented = json!({"method":"Runtime.bindingCalled","params":{
+            "executionContextId":7,"name":"action-binding","payload":"invalid_click"
+        }});
+        route.observe(&prevented);
+        assert!(!click.quiet_window_complete(idle, start, Some(&route), true));
+        assert!(NetworkWait::Fresh.quiet_window_complete(idle, start, Some(&route), true));
+        assert!(NetworkWait::Resume.quiet_window_complete(idle, start, Some(&route), true));
+        let latest = start + SCRIPTED_ROUTE_WINDOW;
+        let tick = Duration::from_millis(1);
+        assert!(!click.quiet_window_complete(latest - tick, start, Some(&route), true));
+        assert!(click.quiet_window_complete(latest, start, Some(&route), true));
+        assert!(!click.quiet_window_complete(latest, start, Some(&route), false));
+        assert!(click.quiet_window_complete(
+            latest + SCRIPTED_RENDER_WINDOW,
+            start,
+            Some(&route),
+            false
+        ));
+
+        let history = json!({"method":"Page.navigatedWithinDocument","params":{
+            "frameId":"main","url":route.expected
+        }});
+        route.observe(&history);
+        let rendered = idle + SCRIPTED_RENDER_WINDOW;
+        assert!(!click.quiet_window_complete(rendered - tick, idle, Some(&route), true));
+        assert!(click.quiet_window_complete(rendered, idle, Some(&route), true));
+        let cap = latest + SCRIPTED_RENDER_WINDOW;
+        let recent = cap - NETWORK_QUIET_WINDOW;
+        assert!(!click.quiet_window_complete(cap - tick, recent - tick, Some(&route), true));
+        assert!(click.quiet_window_complete(cap, recent, Some(&route), true));
+        assert!(!click.quiet_window_complete(cap, recent + tick, Some(&route), true));
+        assert!(!route.native_navigation());
+
+        let mut checked = link_witness(false);
+        checked.observe(&prevented);
+        assert!(click.quiet_window_complete(idle, start, Some(&checked), true));
+        // A synchronous history change can precede the click report.
+        let mut immediate = link_witness(true);
+        immediate.observe(&history);
+        immediate.observe(&prevented);
+        assert!(!click.quiet_window_complete(idle, start, Some(&immediate), true));
+        assert!(click.quiet_window_complete(
+            start + SCRIPTED_RENDER_WINDOW,
+            start,
+            Some(&immediate),
+            true
+        ));
+        assert!(!immediate.native_navigation());
+    }
+
+    #[test]
+    fn transient_history_does_not_shorten_the_click_window() {
+        let mut route = link_witness(true);
+        let start = Instant::now();
+        let wait = NetworkWait::Navigation(start);
+        let history = json!({"method":"Page.navigatedWithinDocument","params":{
+            "frameId":"main","url":route.expected
+        }});
+        route.observe(&history);
+        route.observe(&json!({"method":"Page.navigatedWithinDocument","params":{
+            "frameId":"main","url":"https://example.test/"
+        }}));
+        assert!(route.scripted_route == ScriptedRoute::Left);
+        assert!(!wait.quiet_window_complete(
+            start + SCRIPTED_RENDER_WINDOW,
+            start,
+            Some(&route),
+            true
+        ));
+        let next = start + Duration::from_millis(500);
+        route.observe(&history);
+        assert!(!wait.quiet_window_complete(next + NETWORK_QUIET_WINDOW, next, Some(&route), true));
+        assert!(wait.quiet_window_complete(
+            next + SCRIPTED_RENDER_WINDOW,
+            next,
+            Some(&route),
+            true
+        ));
+    }
+
+    #[test]
+    fn scripted_link_grace_survives_document_open_and_a_request_without_commit() {
+        let start = Instant::now();
+        let change = start + SCRIPTED_ROUTE_WINDOW;
+        let wait = NetworkWait::Navigation(start);
+        for requested in [false, true] {
+            let mut route = link_witness(true);
+            if requested {
+                // A 204 can leave a request ID but no committed loader.
+                route.network_id = Some("request".into());
+            }
+            route.observe(&json!({"method":"Page.navigatedWithinDocument","params":{
+                "frameId":"main","url":route.expected
+            }}));
+            assert!(route.scripted_route == ScriptedRoute::Current);
+            route.observe(&json!({"method":"Page.documentOpened","params":{
+                "frame":{"id":"main","url":route.expected,"loaderId":"original"}
+            }}));
+            assert!(!wait.quiet_window_complete(
+                change + NETWORK_QUIET_WINDOW,
+                change,
+                Some(&route),
+                true
+            ));
+            assert!(wait.quiet_window_complete(
+                change + SCRIPTED_RENDER_WINDOW,
+                change,
+                Some(&route),
+                true
+            ));
+            route.observe(&json!({"method":"Page.navigatedWithinDocument","params":{
+                "frameId":"main","url":"https://example.test/"
+            }}));
+            assert!(route.scripted_route == ScriptedRoute::Left);
+            assert!(!route.native_navigation());
+            assert!(route.invalidated);
+        }
+    }
+
+    #[test]
+    fn scripted_link_grace_still_polls_the_task_guard_after_network_quiet() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (release, wait) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            let _socket = tungstenite::accept(stream)?;
+            wait.recv_timeout(Duration::from_secs(5))?;
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
+        cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
+        cdp.track_announcements = true;
+        let mut route = link_witness(true);
+        route.observe(&json!({"method":"Runtime.bindingCalled","params":{
+            "executionContextId":7,"name":"action-binding","payload":"invalid_click"
+        }}));
+        let expected = route.expected.clone();
+        cdp.route_navigation = Some(route);
+        // A silent peer would normally settle before cancellation.
+        let cancel_at = Instant::now() + NETWORK_QUIET_WINDOW + Duration::from_millis(100);
+        let result = cdp.settle_network_for_route(Some(LinkWait::Navigation(&expected)), &|| {
+            if Instant::now() >= cancel_at {
+                return Err(failure("cancelled"));
+            }
+            Ok(())
+        });
+        release.send(())?;
+        peer.join().expect("test WebSocket peer panicked")?;
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        Ok(())
     }
 
     #[test]
@@ -3716,7 +3978,7 @@ mod cdp_probe_tests {
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
                 expected: expected.to_owned(),
-                same_document_destination: false,
+                scripted_route: ScriptedRoute::Unseen,
                 anchor_requested: false,
                 native_default_click: false,
                 context: 1,
@@ -3780,7 +4042,7 @@ mod cdp_probe_tests {
                 frame: "main".to_owned(),
                 initial_loader: "before".to_owned(),
                 expected: URL.to_owned(),
-                same_document_destination: false,
+                scripted_route: ScriptedRoute::Unseen,
                 anchor_requested: true,
                 native_default_click: true,
                 context: 1,
@@ -3879,7 +4141,7 @@ mod cdp_probe_tests {
                 initial_loader: "old".into(),
                 expected: expected.into(),
                 native_default_click: case != "no_click",
-                same_document_destination: false,
+                scripted_route: ScriptedRoute::Unseen,
                 anchor_requested: true,
                 context: 7,
                 binding: "test".into(),
