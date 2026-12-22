@@ -1,7 +1,7 @@
 use super::{
     BrowserResult, COMMAND_TIMEOUT, Cdp, CdpProbeTimeout, CdpProtocolError, InitialNavigation,
-    NetworkGuardCommandError, NetworkSettlementTimeout, OwnedChrome, OwnedChromeCleanupFailure,
-    combine_owned_cleanup, failure, number_field, string_field,
+    NetworkGuardCommandError, NetworkSettlementTimeout, NetworkWait, OwnedChrome,
+    OwnedChromeCleanupFailure, combine_owned_cleanup, failure, number_field, string_field,
 };
 use serde_json::{Value, json};
 use std::error::Error;
@@ -143,6 +143,7 @@ pub(crate) struct FormActionPrecondition {
 pub(crate) enum ActionPrecondition {
     Form(FormActionPrecondition),
     Controls(Vec<Value>),
+    GeneratedFill(GeneratedFill),
 }
 
 #[derive(Debug)]
@@ -237,6 +238,21 @@ fn at_browser_stage(
     diagnosed_error(stage, code, cause)
 }
 
+fn destroyed_context(error: &(dyn Error + 'static)) -> bool {
+    error
+        .downcast_ref::<CdpProtocolError>()
+        .is_some_and(|error| {
+            error.code == Some(-32000)
+                && matches!(
+                    error.detail["message"].as_str(),
+                    Some(
+                        "Cannot find context with specified id"
+                            | "Execution context was destroyed."
+                    )
+                )
+        })
+}
+
 fn initial_navigation_error(error: &Value) -> Box<dyn Error + Send + Sync> {
     let code = match error.as_str() {
         Some(SOCKET_NOT_CONNECTED) => "socket_not_connected",
@@ -292,11 +308,42 @@ enum PageAccess {
     Extraction,
 }
 
+struct Navigation<'a> {
+    goal: &'a str,
+    simple: bool,
+}
+
 struct ExtractionCapture {
     frame: String,
     loader: String,
     context: i64,
     generation: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GeneratedFill {
+    text: String,
+    choice: Value,
+}
+
+impl GeneratedFill {
+    fn matches_choice(&self, current: &Value) -> bool {
+        if current == &self.choice {
+            return true;
+        }
+        // formOwner is numbered in visibility order in each snapshot.
+        // The stable nativeFormId and original target resolver still bind
+        // the field to the actual form.
+        if current["id"] != self.choice["id"]
+            || !self.choice["nativeFormId"].is_u64()
+            || !current["formOwner"].is_u64()
+        {
+            return false;
+        }
+        let mut normalized = current.clone();
+        normalized["formOwner"] = self.choice["formOwner"].clone();
+        normalized == self.choice
+    }
 }
 
 /// Renderer identity retained only by the driver while a human reviews a step.
@@ -367,6 +414,7 @@ pub(crate) fn run_navigation_scenario<T>(
     timeout: Duration,
     guard: &dyn Fn() -> BrowserResult<()>,
     goal: &str,
+    simple: bool,
     run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
 ) -> BrowserResult<T> {
     run_page_with_access(
@@ -375,7 +423,7 @@ pub(crate) fn run_navigation_scenario<T>(
         true,
         guard,
         PageAccess::Interactive,
-        Some(goal),
+        Some(Navigation { goal, simple }),
         run,
     )
 }
@@ -756,7 +804,7 @@ fn run_existing_endpoint_with_access<T>(
             && !enable_focus(&mut cdp, &session)?;
         match access {
             PageAccess::Interactive => {
-                cdp.restrict_origin(&session, &parsed.origin().ascii_serialization())?
+                cdp.restrict_origin(&session, &parsed.origin().ascii_serialization(), false)?
             }
             PageAccess::Extraction => cdp.restrict_extraction(&session, &parsed, guard)?,
         }
@@ -836,7 +884,7 @@ fn run_page_with_access<T>(
     task_scope: bool,
     guard: &dyn Fn() -> BrowserResult<()>,
     access: PageAccess,
-    navigation_goal: Option<&str>,
+    navigation: Option<Navigation<'_>>,
     run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
 ) -> BrowserResult<T> {
     guard()?;
@@ -851,7 +899,7 @@ fn run_page_with_access<T>(
     let deadline = Instant::now() + timeout;
     // Prefer visible desktop navigation to opening a scripted menu. Choose
     // the window before loading the page, without resizing existing Chrome.
-    let mut chrome = if navigation_goal.is_some() {
+    let mut chrome = if navigation.is_some() {
         OwnedChrome::launch_with_window(true, (1280, 900))
     } else {
         OwnedChrome::launch()
@@ -901,7 +949,13 @@ fn run_page_with_access<T>(
             match access {
                 PageAccess::Extraction => cdp.restrict_extraction(&session, &parsed, guard)?,
                 PageAccess::Interactive if task_scope => {
-                    cdp.restrict_origin(&session, &parsed.origin().ascii_serialization())?
+                    // A new, disposable context is the only place a simple
+                    // navigation may reuse fresh resources across documents.
+                    cdp.restrict_origin(
+                        &session,
+                        &parsed.origin().ascii_serialization(),
+                        navigation.as_ref().is_some_and(|nav| nav.simple),
+                    )?
                 }
                 PageAccess::Interactive => {}
             }
@@ -916,7 +970,7 @@ fn run_page_with_access<T>(
             world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
-            navigation_goal: navigation_goal.unwrap_or_default().to_owned(),
+            navigation_goal: navigation.map_or_else(String::new, |nav| nav.goal.to_owned()),
             task_scope,
             background_focus_emulation_unavailable: false,
             timings: MatrixPhaseTimings::default(),
@@ -1652,6 +1706,21 @@ impl MatrixPage {
         self.cdp.track_announcements = true;
     }
 
+    // The browser pauses requests until we reply on its CDP session. Keep
+    // that single owner responsive without issuing speculative model calls.
+    pub(crate) fn service_during_decision(
+        &mut self,
+        done: &dyn Fn() -> bool,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        debug_assert!(self.cdp.track_announcements);
+        self.cdp
+            .wait_for_network(self.cdp.deadline, guard, NetworkWait::DuringDecision(done))
+            .map_err(|error| {
+                at_browser_stage(self.observation_stage(), "network_settlement_failed", error)
+            })
+    }
+
     pub(crate) fn native_navigation(&self) -> bool {
         self.cdp
             .route_navigation
@@ -1786,6 +1855,62 @@ impl MatrixPage {
         .map_err(|error| at_browser_stage(stage, "snapshot_failed", error))
     }
 
+    pub(crate) fn generated_fill_binding(snapshot: &Value, choice: &Value) -> GeneratedFill {
+        GeneratedFill {
+            text: snapshot["text"].as_str().unwrap_or_default().to_owned(),
+            choice: choice.clone(),
+        }
+    }
+
+    pub(crate) fn revalidate_generated_choice(
+        &mut self,
+        fill: &GeneratedFill,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
+        let stage = self.observation_stage();
+        self.generated_fill_matches(fill, false, guard)
+            .map_err(|error| at_browser_stage(stage, "snapshot_failed", error))
+    }
+
+    fn generated_fill_matches(
+        &mut self,
+        fill: &GeneratedFill,
+        focused: bool,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
+        let deadline = self
+            .cdp
+            .deadline
+            .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
+        self.cdp
+            .wait_for_network(deadline, guard, NetworkWait::Resume)?;
+        // Check the frame before using a possibly destroyed execution context.
+        if !self.navigation_frame_matches(deadline, guard)? {
+            return Ok(false);
+        }
+        let goal = serde_json::to_string(&self.navigation_goal)?;
+        let id = serde_json::to_string(&fill.choice["id"])?;
+        let check = format!(
+            r#"(() => {{
+                const original = globalThis.__matrixTarget?.({id});
+                if (!original || ({focused} && !globalThis.__matrixHasFocus(original))) return null;
+                return {OBSERVE}({goal}, true);
+            }})()"#
+        );
+        let current = match self.eval_until(&check, deadline, guard) {
+            Err(error) if destroyed_context(error.as_ref()) => return Ok(false),
+            result => result?,
+        };
+        Ok(current["url"] == self.observed_url
+            && current["oversized"] == false
+            && current["text"] == fill.text
+            && current["choices"]
+                .as_array()
+                .is_some_and(|choices| choices.iter().any(|choice| fill.matches_choice(choice)))
+            && self.navigation_frame_matches(deadline, guard)?
+            && self.cdp.still_settled())
+    }
+
     fn observation_stage(&self) -> &'static str {
         if self.observed_url.is_empty() {
             "first_observation"
@@ -1875,16 +2000,23 @@ impl MatrixPage {
     pub(crate) fn revalidate_action_approval(
         &mut self,
         approval: &ActionApproval,
+        precondition: Option<&ActionPrecondition>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         self.action_approval = None;
         (|| {
             guard()?;
-            self.settle_network(Some(guard), None)?;
-            let started = Instant::now();
-            let observed = self.observe_with_guard(guard);
-            self.timings.observe += started.elapsed();
-            observed?;
+            if let Some(ActionPrecondition::GeneratedFill(fill)) = precondition {
+                if !self.generated_fill_matches(fill, false, guard)? {
+                    return Err(failure("target semantics changed after snapshot"));
+                }
+            } else {
+                self.settle_network(Some(guard), None)?;
+                let started = Instant::now();
+                let observed = self.observe_with_guard(guard);
+                self.timings.observe += started.elapsed();
+                observed?;
+            }
             self.validate_action_identity(approval, guard)?;
             self.action_approval = Some(approval.clone());
             Ok(())
@@ -2323,22 +2455,7 @@ impl MatrixPage {
             Ok(value) => Ok(value == true),
             // A successful native navigation destroys the isolated world and
             // its listener. A blocked native default cannot cause that navigation.
-            Err(error)
-                if error
-                    .downcast_ref::<CdpProtocolError>()
-                    .is_some_and(|error| {
-                        error.code == Some(-32000)
-                            && matches!(
-                                error.detail["message"].as_str(),
-                                Some(
-                                    "Cannot find context with specified id"
-                                        | "Execution context was destroyed."
-                                )
-                            )
-                    }) =>
-            {
-                Ok(false)
-            }
+            Err(error) if destroyed_context(error.as_ref()) => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -2348,11 +2465,20 @@ impl MatrixPage {
         element: &str,
         geometry_expression: &str,
         approved: &Value,
+        generated: bool,
     ) -> BrowserResult<()> {
-        let current = self.eval(&format!(
+        let mut current = self.eval(&format!(
             "(globalThis.__matrixHasFocus({element}) ? {geometry_expression} : null)"
         ))?;
-        if current != *approved {
+        // Native fields may move or resize on focus. The geometry helper
+        // already hit-tested the new center. Keep every other comparison.
+        if approved["editable"] == false && current.is_object() {
+            for coordinate in ["x", "y"] {
+                current[coordinate] = approved[coordinate].clone();
+            }
+        }
+        // The last focus probe can itself receive a pending write.
+        if current != *approved || (generated && !self.cdp.still_settled()) {
             return Err(failure(
                 "editable focus or target changed before text input",
             ));
@@ -2623,6 +2749,14 @@ impl MatrixPage {
                 self.validate_action_identity(approval, guard)?;
             }
             let navigation = matches!(link, Some(super::LinkWait::Navigation(_)));
+            if self.cdp.track_announcements
+                && !navigation
+                && matches!(operation, "click" | "fill" | "select" | "enter" | "submit")
+            {
+                // Decision-time servicing can leave a write unfinished. Drain
+                // it and check the document before sampling the input target.
+                self.revalidate_navigation_at("action_dispatch", guard)?;
+            }
             // Navigation scrolls sample their position just before input.
             let probe = if operation == "scroll" && self.cdp.track_announcements {
                 None
@@ -2719,7 +2853,8 @@ impl MatrixPage {
             .deadline
             .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
         loop {
-            self.cdp.wait_for_network(deadline, guard, true)?;
+            self.cdp
+                .wait_for_network(deadline, guard, NetworkWait::Resume)?;
             if self.eval_until(expression, deadline, guard)? != *geometry {
                 return Err(failure("target semantics changed after snapshot"));
             }
@@ -2744,7 +2879,8 @@ impl MatrixPage {
             .deadline
             .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
         loop {
-            self.cdp.wait_for_network(deadline, guard, true)?;
+            self.cdp
+                .wait_for_network(deadline, guard, NetworkWait::Resume)?;
             // Check the loader before touching a possibly destroyed world.
             if !self.navigation_frame_matches(deadline, guard)? {
                 return Err(failure("document changed before input"));
@@ -2794,16 +2930,26 @@ impl MatrixPage {
             self.cdp.evaluate("location.href", &self.session)?
         };
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
-        let action_precondition = precondition
-            .map(|precondition| match precondition {
-                ActionPrecondition::Form(precondition) => {
-                    self.form_precondition_expression(operation, target, value, precondition)
-                }
-                ActionPrecondition::Controls(controls) => self.controls_precondition_expression(
+        let action_precondition = match precondition {
+            Some(ActionPrecondition::Form(condition)) => {
+                Some(self.form_precondition_expression(operation, target, value, condition)?)
+            }
+            Some(ActionPrecondition::Controls(controls)) => {
+                Some(self.controls_precondition_expression(
                     operation, target, value, controls, approval, guard,
-                ),
-            })
-            .transpose()?;
+                )?)
+            }
+            Some(ActionPrecondition::GeneratedFill(fill)) => {
+                if operation != "fill"
+                    || fill.choice["id"] != target
+                    || !self.generated_fill_matches(fill, false, guard)?
+                {
+                    return Err(failure("target semantics changed after snapshot"));
+                }
+                None
+            }
+            None => None,
+        };
         self.check_action_precondition(
             action_precondition.as_deref(),
             Instant::now() + COMMAND_TIMEOUT,
@@ -2925,17 +3071,32 @@ impl MatrixPage {
                             {
                                 return Err(failure("fill target is not editable"));
                             }
+                            let check_field = |page: &mut Self| -> BrowserResult<()> {
+                                if let Some(ActionPrecondition::GeneratedFill(fill)) = precondition
+                                    && !page.generated_fill_matches(fill, true, guard)?
+                                {
+                                    return Err(failure("target semantics changed after snapshot"));
+                                }
+                                // Focus can move while the frame check is in flight.
+                                let generated = matches!(
+                                    precondition,
+                                    Some(ActionPrecondition::GeneratedFill(_))
+                                );
+                                if editable || generated {
+                                    page.check_editable_focus(
+                                        &element,
+                                        &geometry_expression,
+                                        &geometry,
+                                        generated,
+                                    )?;
+                                }
+                                Ok(())
+                            };
                             self.focus(target, guard)?;
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
-                            if editable {
-                                self.check_editable_focus(
-                                    &element,
-                                    &geometry_expression,
-                                    &geometry,
-                                )?;
-                            }
+                            check_field(self)?;
                             self.begin_input("before_key_down", guard)?;
                             self.cdp.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":"a","code":"KeyA","modifiers":if cfg!(target_os="macos"){4}else{2},"commands":["selectAll"]}), Some(&self.session))?;
                             self.begin_input("before_key_up", guard)?;
@@ -2945,13 +3106,7 @@ impl MatrixPage {
                                 Some(&self.session),
                             )?;
                             self.input_release_acknowledged = true;
-                            if editable {
-                                self.check_editable_focus(
-                                    &element,
-                                    &geometry_expression,
-                                    &geometry,
-                                )?;
-                            }
+                            check_field(self)?;
                             self.begin_input("before_insert_text", guard)?;
                             self.cdp.call(
                                 "Input.insertText",
@@ -3191,20 +3346,34 @@ impl MatrixPage {
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        self.revalidate_navigation_at(self.observation_stage(), guard)
+    }
+
+    fn revalidate_navigation_at(
+        &mut self,
+        stage: &'static str,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         let deadline = self
             .cdp
             .deadline
             .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
-        let stage = self.observation_stage();
         loop {
             let started = Instant::now();
-            let drained = self.cdp.wait_for_network(deadline, guard, true);
+            let drained = self
+                .cdp
+                .wait_for_network(deadline, guard, NetworkWait::Resume);
             self.timings.settle += started.elapsed();
             drained.map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
             let started = Instant::now();
             let live = self.check_navigation_document(deadline, guard);
             self.timings.verify += started.elapsed();
-            live.map_err(|error| at_browser_stage(stage, "public_checks_failed", error))?;
+            live.map_err(|error| {
+                if stage == "action_dispatch" && destroyed_context(error.as_ref()) {
+                    return failure("document changed before input");
+                }
+                at_browser_stage(stage, "public_checks_failed", error)
+            })?;
             if self.cdp.still_settled() {
                 return guard();
             }
@@ -4826,7 +4995,7 @@ mod tests {
                     &format!("(() => {{ {mutation}; return true }})()"),
                     &page.session,
                 )?;
-                page.revalidate_action_approval(&approval, &|| Ok(()))?;
+                page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
                 let error = page
                     .act_guarded_with_precondition(
                         "click",
@@ -4858,7 +5027,7 @@ mod tests {
                     &|| Ok(()),
                 )?
                 .unwrap();
-            page.revalidate_action_approval(&approval, &|| Ok(()))?;
+            page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
             page.act_guarded_with_precondition(
                 "click",
                 &target,
@@ -5095,6 +5264,85 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn generated_fill_rechecks_focus_after_the_last_observation() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.snapshot()?;
+            page.eval(
+                r#"document.body.innerHTML =
+                '<input id="note" aria-label="Note"><input id="other" aria-label="Other">'; true"#,
+            )?;
+            let snapshot = page.snapshot()?;
+            let choice = snapshot["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|choice| choice["label"] == "Note")
+                .unwrap();
+            let fill = MatrixPage::generated_fill_binding(&snapshot, choice);
+            // In the isolated test world, schedule a focus change immediately
+            // after the post-keyup observation, before the next CDP command.
+            page.eval(
+                r#"addEventListener('keyup', () => {
+                const focused = globalThis.__matrixHasFocus;
+                globalThis.__matrixHasFocus = element => {
+                    globalThis.__matrixHasFocus = focused;
+                    queueMicrotask(() => document.querySelector('#other').focus());
+                    return focused(element);
+                };
+            }, {once: true}); true"#,
+            )?;
+            let result = page.act_guarded_with_precondition(
+                "fill",
+                choice["id"].as_str().unwrap(),
+                Some("generated"),
+                None,
+                Some(&ActionPrecondition::GeneratedFill(fill)),
+                &|| Ok(()),
+            );
+            assert_eq!(page.eval("document.activeElement.id")?, "other");
+            assert_eq!(page.eval("document.activeElement.value")?, "");
+            assert!(result.is_err());
+            assert!(page.input_started());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn generated_fill_rejects_a_write_announced_during_the_final_focus_check() -> BrowserResult<()>
+    {
+        let (result, _) = stub_navigation_with_events(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            None,
+            |request| {
+                if request["method"] != "Runtime.evaluate" || request["params"]["contextId"] != 17 {
+                    return None;
+                }
+                Some(vec![
+                    json!({"method":"Network.requestWillBeSent","sessionId":"owned-session",
+                           "params":{"requestId":"save","type":"XHR",
+                           "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
+                    json!({"id":request["id"],"result":{"result":{"value":{"editable":false,"x":2,"y":3}}}}),
+                ])
+            },
+            |page| {
+                page.track_navigation_announcements();
+                page.world = Some(17);
+                assert!(page.cdp.still_settled());
+                let geometry = json!({"editable":false,"x":2,"y":3});
+                let result = page.check_editable_focus("field", "geometry", &geometry, true);
+                assert!(!page.cdp.still_settled());
+                result
+            },
+        )?;
+        assert!(result.is_err());
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires an installed sandboxed Chrome"]
     fn approval_identity_preserves_the_original_control_and_dispatches_once() -> BrowserResult<()> {
         let fixture = crate::matrix_fixtures::start("click")?;
@@ -5104,7 +5352,7 @@ mod tests {
             let approval = page
                 .capture_action_approval("click", &target, None, &|| Ok(()))?
                 .ok_or_else(|| failure("approval identity missing"))?;
-            page.revalidate_action_approval(&approval, &|| Ok(()))?;
+            page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
             assert_eq!(page.input_phase(), "before_input");
             assert!(!page.input_started());
             page.act("click", &target, None)?;
@@ -5133,7 +5381,7 @@ mod tests {
                     page.eval("(() => {const e=document.querySelector('#activate');e.replaceWith(e.cloneNode(true));return true})()")?;
                 }
                 let error = page
-                    .revalidate_action_approval(&approval, &|| Ok(()))
+                    .revalidate_action_approval(&approval, None, &|| Ok(()))
                     .unwrap_err();
                 assert_eq!(
                     error.to_string(),
@@ -5168,7 +5416,7 @@ mod tests {
                 let approval = page
                     .capture_action_approval("click", &target, None, &|| Ok(()))?
                     .ok_or_else(|| failure("approval identity missing"))?;
-                page.revalidate_action_approval(&approval, &|| Ok(()))?;
+                page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
                 let change = if on_hover {
                     "(() => {const e=document.querySelector('#activate');e.addEventListener('mouseover',()=>e.replaceWith(e.cloneNode(true)),{once:true});return true})()"
                 } else {
@@ -5951,6 +6199,7 @@ mod tests {
     struct HttpProbe {
         url: String,
         hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        styles: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         posts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         reloads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         route_hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -5976,6 +6225,8 @@ mod tests {
             listener.set_nonblocking(true)?;
             let url = format!("http://{}", listener.local_addr()?);
             let hits = Arc::new(AtomicUsize::new(0));
+            let styles = Arc::new(AtomicUsize::new(0));
+            let served_styles = styles.clone();
             let posts = Arc::new(AtomicUsize::new(0));
             let reloads = Arc::new(AtomicUsize::new(0));
             let route_hits = Arc::new(AtomicUsize::new(0));
@@ -6033,6 +6284,9 @@ mod tests {
                                 navigated.fetch_add(1, Ordering::AcqRel);
                                 thread::sleep(route_delay);
                                 "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
+                            } else if request.starts_with("GET /shared.css ") {
+                                served_styles.fetch_add(1, Ordering::AcqRel);
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nCache-Control: private, max-age=3600\r\nConnection: close\r\n\r\n.mobile { display: none }".to_owned()
                             } else if request.starts_with("GET /delayed.css ") {
                                 thread::sleep(Duration::from_millis(550));
                                 "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nConnection: close\r\n\r\n.mobile { display: none }".to_owned()
@@ -6046,6 +6300,10 @@ mod tests {
                             } else {
                                 let body = if request.starts_with("GET /unstyled ") {
                                     "<!doctype html><style>body { padding: 0 }</style><link rel=stylesheet href=/delayed.css><button class=mobile>Menu</button><a href='/guide'>Guide</a>".to_owned()
+                                } else if request.starts_with("GET /cache-start ")
+                                    || request.starts_with("GET /cache-end ")
+                                {
+                                    "<!doctype html><link rel=stylesheet href='/shared.css'><button class=mobile>Menu</button><a href='/cache-end'>Details</a>".to_owned()
                                 } else if request.starts_with("GET /route-start ") {
                                     "<!doctype html><a id=details href='/route-destination'>Details</a><script>sessionStorage.press=0;sessionStorage.release=0;document.addEventListener('mousedown',()=>sessionStorage.press=Number(sessionStorage.press)+1);document.addEventListener('mouseup',()=>sessionStorage.release=Number(sessionStorage.release)+1);</script>".to_owned()
                                 } else if request.starts_with("GET /route-destination ") {
@@ -6096,6 +6354,7 @@ mod tests {
             Ok(Self {
                 url,
                 hits,
+                styles,
                 posts,
                 reloads,
                 route_hits,
@@ -6116,6 +6375,44 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_reuses_fresh_styles_only_within_the_same_task() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        for (simple, expected_hits) in [(true, 1), (true, 2), (false, 4)] {
+            run_navigation_scenario(
+                &format!("{}/cache-start", server.url),
+                Duration::from_secs(15),
+                &|| Ok(()),
+                "Open Details",
+                simple,
+                |page| {
+                    if simple {
+                        page.track_navigation_announcements();
+                    }
+                    let initial = page.snapshot()?;
+                    assert!(offered_control(&initial, "Menu")?.is_none());
+                    let target = offered_control(&initial, "Details")?.unwrap();
+                    let expected = format!("{}/cache-end", server.url);
+                    page.act_guarded_with_precondition(
+                        "click",
+                        &target,
+                        None,
+                        Some(super::super::LinkWait::Navigation(&expected)),
+                        None,
+                        &|| Ok(()),
+                    )?;
+                    let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                    assert_eq!(state["url"], expected);
+                    assert!(offered_control(&state, "Menu")?.is_none());
+                    assert_eq!(server.styles.load(Ordering::Acquire), expected_hits);
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
     fn navigation_snapshot_resumes_settlement_only_after_a_completed_action() -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_navigation_scenario(
@@ -6123,6 +6420,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Read this page",
+            true,
             |page| {
                 assert!(!page.can_resume_navigation_settlement());
                 let before = page.phase_timings().settle;
@@ -6579,6 +6877,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
@@ -6692,6 +6991,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Find the chapter",
+            true,
             |page| {
                 page.snapshot()?;
                 assert_eq!(page.eval("innerWidth >= 1200")?, true);
@@ -6726,7 +7026,7 @@ mod tests {
                     .unwrap();
                 page.eval("document.querySelector('#panel').replaceWith(document.querySelector('#panel').cloneNode(true));true")?;
                 assert!(
-                    page.revalidate_action_approval(&approval, &|| Ok(()))
+                    page.revalidate_action_approval(&approval, None, &|| Ok(()))
                         .is_err()
                 );
                 assert!(!page.input_started());
@@ -6735,7 +7035,7 @@ mod tests {
                 let approval = page
                     .capture_action_approval("click", &id, None, &|| Ok(()))?
                     .unwrap();
-                page.revalidate_action_approval(&approval, &|| Ok(()))?;
+                page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
                 page.act("click", &id, None)?;
                 assert!(offered_control(&page.snapshot()?, "Chapter")?.is_some());
                 Ok(())
@@ -6868,6 +7168,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Read the next section",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
@@ -6915,6 +7216,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
@@ -7019,6 +7321,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 let initial = page.snapshot()?;
@@ -7063,6 +7366,7 @@ mod tests {
             Duration::from_secs(20),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
@@ -7103,6 +7407,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 let target = offered_control(&page.snapshot()?, "Details")?
@@ -7148,6 +7453,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 let target = offered_control(&page.snapshot()?, "Details")?

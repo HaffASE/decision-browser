@@ -188,6 +188,12 @@ struct ProbeLimits<'a> {
     require_reply_session: bool,
 }
 
+enum NetworkWait<'a> {
+    Fresh,
+    Resume,
+    DuringDecision(&'a dyn Fn() -> bool),
+}
+
 struct CdpSocket {
     stream: TcpStream,
     deadline: Option<Instant>,
@@ -1038,8 +1044,13 @@ impl Cdp {
         })
     }
 
-    fn restrict_origin(&mut self, session: &str, origin: &str) -> BrowserResult<()> {
-        self.restrict_requests(session, origin, None)
+    fn restrict_origin(
+        &mut self,
+        session: &str,
+        origin: &str,
+        task_cache: bool,
+    ) -> BrowserResult<()> {
+        self.restrict_requests(session, origin, None, task_cache)
     }
 
     fn restrict_extraction(
@@ -1069,7 +1080,12 @@ impl Cdp {
             committed_loader: None,
             loading_started: false,
         });
-        self.restrict_requests(session, &url.origin().ascii_serialization(), Some(guard))
+        self.restrict_requests(
+            session,
+            &url.origin().ascii_serialization(),
+            Some(guard),
+            false,
+        )
     }
 
     fn extraction_generation(&self) -> BrowserResult<u64> {
@@ -1123,6 +1139,7 @@ impl Cdp {
         session: &str,
         origin: &str,
         guard: Option<&dyn Fn() -> BrowserResult<()>>,
+        task_cache: bool,
     ) -> BrowserResult<()> {
         self.origin_filter = Some((session.to_owned(), origin.to_owned()));
         self.call_with_guard("Network.enable", json!({}), Some(session), guard)?;
@@ -1134,7 +1151,7 @@ impl Cdp {
         )?;
         self.call_with_guard(
             "Network.setCacheDisabled",
-            json!({"cacheDisabled":true}),
+            json!({"cacheDisabled":!task_cache}),
             Some(session),
             guard,
         )?;
@@ -1644,21 +1661,25 @@ impl Cdp {
         deadline: Instant,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
-        self.wait_for_network(deadline, guard, false)
+        self.wait_for_network(deadline, guard, NetworkWait::Fresh)
     }
 
     fn resume_network_settlement(
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
-        self.wait_for_network(Instant::now() + NETWORK_SETTLE_TIMEOUT, guard, true)
+        self.wait_for_network(
+            Instant::now() + NETWORK_SETTLE_TIMEOUT,
+            guard,
+            NetworkWait::Resume,
+        )
     }
 
     fn wait_for_network(
         &mut self,
         deadline: Instant,
         guard: &dyn Fn() -> BrowserResult<()>,
-        resume: bool,
+        wait: NetworkWait<'_>,
     ) -> BrowserResult<()> {
         guard()?;
         if self.origin_filter.is_none() {
@@ -1671,10 +1692,7 @@ impl Cdp {
         };
         self.socket.get_ref().set_nonblocking(true)?;
         self.socket.get_mut().deadline = Some(limits.deadline);
-        let result = self.settle_network_with_limits(limits, resume);
-        if result.is_ok() {
-            self.settled_activity = self.navigation_activity;
-        }
+        let result = self.settle_network_with_limits(limits, wait);
         self.socket.get_mut().deadline = None;
         self.socket.get_ref().set_nonblocking(false)?;
         result
@@ -1803,14 +1821,23 @@ impl Cdp {
     fn settle_network_with_limits(
         &mut self,
         limits: ProbeLimits<'_>,
-        resume: bool,
+        wait: NetworkWait<'_>,
     ) -> BrowserResult<()> {
         let deadline = limits.deadline;
         // Immediately after action settlement, drain queued events before
         // reusing that quiet window. New effects always start a fresh one.
-        let mut quiet_since = (!resume || !self.still_settled()).then(Instant::now);
+        let mut quiet_since =
+            (matches!(wait, NetworkWait::Fresh) || !self.still_settled()).then(Instant::now);
         loop {
             (limits.guard)()?;
+            // The provider can finish mid-write. Only a drained quiet window
+            // below may advance settled_activity. The caller still revalidates
+            // the page and resumes any incomplete wait before input or finish.
+            if let NetworkWait::DuringDecision(done) = wait
+                && done()
+            {
+                return Ok(());
+            }
             if Instant::now() >= deadline {
                 return Err(NetworkSettlementTimeout.into());
             }
@@ -1825,7 +1852,11 @@ impl Cdp {
                     if quiet_since.is_none_or(|time| time.elapsed() >= NETWORK_QUIET_WINDOW)
                         && self.drained_after_quiet_window()
                     {
-                        return Ok(());
+                        self.settled_activity = self.navigation_activity;
+                        if !matches!(wait, NetworkWait::DuringDecision(_)) {
+                            return Ok(());
+                        }
+                        quiet_since = None;
                     }
                     self.socket.get_ref().wait_readable(deadline)?;
                     continue;
@@ -1838,13 +1869,21 @@ impl Cdp {
                     .as_str()
                     .is_some_and(|id| self.pending_network.contains_key(id));
                 let effect = self.starts_activity(&event);
-                self.process_network_event(&event, Some(limits))?;
+                // A decision may take longer than a settlement window. A
+                // single blocked Fetch reply must still respect that window.
+                let mut event_limits = limits;
+                if matches!(wait, NetworkWait::DuringDecision(_)) {
+                    event_limits.deadline = deadline.min(Instant::now() + NETWORK_SETTLE_TIMEOUT);
+                }
+                self.process_call_event(&event, Some(event_limits))?;
                 if completing || effect {
                     quiet_since = Some(Instant::now());
                 }
-                if self.network_idle()
+                if !matches!(wait, NetworkWait::DuringDecision(_))
+                    && self.network_idle()
                     && quiet_since.is_some_and(|time| time.elapsed() >= NETWORK_QUIET_WINDOW)
                 {
+                    self.settled_activity = self.navigation_activity;
                     return Ok(());
                 }
             }
@@ -2637,6 +2676,36 @@ fn failure(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
 #[cfg(test)]
 mod cdp_connection_tests {
     use super::*;
+
+    #[test]
+    fn decision_reply_cannot_certify_an_unfinished_quiet_window() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (finished, wait_finished) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            let _socket = tungstenite::accept(stream)?;
+            wait_finished.recv_timeout(Duration::from_secs(5))?;
+            Ok(())
+        });
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut cdp = Cdp::connect(&endpoint, deadline)?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        cdp.track_announcements = true;
+        cdp.process_network_event(
+            &json!({"sessionId":"owned","method":"Page.navigatedWithinDocument","params":{}}),
+            None,
+        )?;
+        assert!(cdp.network_idle());
+        cdp.wait_for_network(deadline, &|| Ok(()), NetworkWait::DuringDecision(&|| true))?;
+        assert!(!cdp.still_settled());
+        let started = Instant::now();
+        cdp.resume_network_settlement(&|| Ok(()))?;
+        assert!(started.elapsed() >= NETWORK_QUIET_WINDOW);
+        assert!(cdp.still_settled());
+        finished.send(())?;
+        peer.join().expect("test WebSocket peer panicked")
+    }
 
     #[test]
     fn quiet_network_settlement_uses_its_quiet_window_not_socket_timeout() -> BrowserResult<()> {
@@ -4485,6 +4554,46 @@ mod cdp_probe_tests {
         } else {
             Err(io::Error::last_os_error().into())
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decision_network_write_has_a_local_deadline() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (release, wait) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            let mut socket = tungstenite::accept(stream)?;
+            set_socket_buffer(socket.get_ref(), libc::SO_RCVBUF)?;
+            // We echo this ID in the guard command. Make the reply too
+            // large to flush, then deliberately leave the socket unread.
+            socket.send(Message::Text(
+                json!({
+                    "method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+                        "requestId":"x".repeat(1024 * 1024), "resourceType":"Image", "request":{
+                            "url":"https://example.test/image.png", "method":"GET"
+                        }
+                    }
+                })
+                .to_string()
+                .into(),
+            ))?;
+            wait.recv_timeout(Duration::from_secs(9))?;
+            Ok(())
+        });
+        let deadline = Instant::now() + Duration::from_secs(7);
+        let mut cdp = Cdp::connect(&endpoint, deadline)?;
+        set_socket_buffer(cdp.socket.get_ref(), libc::SO_SNDBUF)?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        let error = cdp
+            .wait_for_network(deadline, &|| Ok(()), NetworkWait::DuringDecision(&|| false))
+            .unwrap_err();
+        release.send(())?;
+        peer.join().expect("test WebSocket peer panicked")?;
+        assert_eq!(error.to_string(), "CDP probe write deadline exceeded");
+        assert!(Instant::now() < deadline);
+        Ok(())
     }
 
     #[cfg(unix)]

@@ -1,6 +1,6 @@
 use crate::browser::{
-    BrowserResult, ExistingTabPresentation, LinkWait, MatrixPage, NetworkGuardCommandError,
-    RecoveryEvidence, RouteReconciliation, browser_diagnostics,
+    ActionPrecondition, BrowserResult, ExistingTabPresentation, LinkWait, MatrixPage,
+    NetworkGuardCommandError, RecoveryEvidence, RouteReconciliation, browser_diagnostics,
     run_existing_task_scenario_with_presentation, run_extraction_scenario, run_navigation_scenario,
     run_task_scenario,
 };
@@ -11,11 +11,17 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod preparation;
 
 pub trait RunControl {
+    /// Allow a provider worker to see cancellation while the browser thread
+    /// is busy. A synchronous controller may implement only cancelled().
+    fn cancellation_flag(&self) -> Option<&AtomicBool> {
+        None
+    }
     fn cancelled(&self) -> bool;
     fn approve(&self, proposal: Value) -> Result<(), &'static str>;
     fn approve_step(&self, proposal: Value) -> Result<Option<Instant>, &'static str> {
@@ -279,6 +285,21 @@ pub struct TaskOutcome {
 }
 
 impl TaskOutcome {
+    fn check_provider_network(
+        &mut self,
+        network: BrowserResult<()>,
+        after_action: bool,
+    ) -> BrowserResult<()> {
+        if let Err(error) = network {
+            if after_action {
+                self.note_browser_error(error.as_ref());
+                return reject("action_outcome_unknown");
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn note_browser_diagnostic(&mut self, stage: &'static str, code: &'static str) {
         self.evidence
             .push(format!("browser:stage={stage} code={code}"));
@@ -1300,6 +1321,46 @@ fn finish(outcome: &mut TaskOutcome, has_checks: bool, unable: bool) {
     );
 }
 
+fn begin_decision(
+    stopped: &AtomicBool,
+    cancelled: Option<&AtomicBool>,
+    deadline: Instant,
+    calls: &mut u64,
+) -> Option<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    // This is the handoff to the transport. An already dispatched request
+    // still counts, even if the browser stops before an answer arrives.
+    if stopped.load(Ordering::Acquire) || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
+        return None;
+    }
+    if !remaining.is_zero() {
+        *calls += 1;
+    }
+    Some(remaining)
+}
+
+fn decision_with_service<T: Send>(
+    simple: bool,
+    decide: impl FnOnce(&AtomicBool) -> T + Send,
+    service: impl FnOnce(&dyn Fn() -> bool) -> BrowserResult<()>,
+) -> BrowserResult<(T, BrowserResult<()>)> {
+    let stopped = AtomicBool::new(false);
+    if !simple {
+        return Ok((decide(&stopped), Ok(())));
+    }
+    std::thread::scope(|scope| {
+        let pending = std::thread::Builder::new().spawn_scoped(scope, || decide(&stopped))?;
+        let network = service(&|| pending.is_finished());
+        if network.is_err() {
+            // Stop a pending send, but always join an in-flight request.
+            stopped.store(true, Ordering::Release);
+        }
+        let answer = pending.join().map_err(|_| "provider_request_failed")?;
+        Ok((answer, network))
+    })
+}
+
 pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) -> TaskOutcome {
     execute_with_existing_tab(
         request,
@@ -1533,7 +1594,14 @@ pub(crate) fn execute_with_existing_tab(
             route_only && request["visual"] != true && blocked.is_empty();
         alive(budget.deadline)?;
         let deadline = budget.deadline;
+        let cancelled = control.cancellation_flag();
         let run = {
+            let simple = mode == "isolated"
+                && session.is_some()
+                && requested.is_empty()
+                && request["visual"] != true
+                && request["require_confirmation"] != true
+                && blocked.is_empty();
             let run_page = |page: &mut MatrixPage| {
                 if page.background_focus_emulation_unavailable() {
                     outcome
@@ -1547,12 +1615,6 @@ pub(crate) fn execute_with_existing_tab(
                 let mut ordered_unable_pending = None;
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
-                let simple = mode == "isolated"
-                    && session.is_some()
-                    && requested.is_empty()
-                    && request["visual"] != true
-                    && request["require_confirmation"] != true
-                    && blocked.is_empty();
                 if simple {
                     page.track_navigation_announcements();
                 }
@@ -1830,27 +1892,39 @@ pub(crate) fn execute_with_existing_tab(
                             done_recovery = DoneRecovery::Used;
                             outcome.evidence.push("model:done_reconsidered".to_owned());
                         }
-                        budget.calls += 1;
+                        alive(budget.deadline)?;
                         if reconsidering_ordered_unable {
                             outcome
                                 .evidence
                                 .push("ordered_submit:unable_reconsidered".to_owned());
                         }
-                        let answer = session
-                            .decide_with_timeout(
+                        let decide = |stopped: &AtomicBool| {
+                            session.decide_guarded(
                                 goal,
                                 &state,
                                 &labels,
                                 remaining_input,
                                 budget.max_output.saturating_sub(budget.output_bytes),
-                                budget.deadline.saturating_duration_since(Instant::now()),
+                                || {
+                                    begin_decision(
+                                        stopped,
+                                        cancelled,
+                                        budget.deadline,
+                                        &mut budget.calls,
+                                    )
+                                },
                             )
-                            .inspect_err(note_provider_failure);
+                        };
+                        let (answer, network) = decision_with_service(simple, decide, |done| {
+                            page.service_during_decision(done, &|| alive(budget.deadline))
+                        })?;
+                        let answer = answer.inspect_err(note_provider_failure);
                         if let Ok(answer) = &answer {
                             budget.input_bytes += answer.request_bytes;
                             budget.output_bytes += answer.response_bytes;
                         }
                         alive(budget.deadline)?;
+                        outcome.check_provider_network(network, !history.is_empty())?;
                         let answer = answer?;
                         let mut action =
                             offered.get(answer.choice).ok_or("invalid_choice")?.clone();
@@ -1965,9 +2039,9 @@ pub(crate) fn execute_with_existing_tab(
                                 continue;
                             }
                         }
-                        // An undispatched stale proposal resets last_dispatch,
-                        // but it cannot undo an earlier successful browser step.
-                        if simple && !history.is_empty() && selected.operation == "done" {
+                        // The page can navigate during even the first decision,
+                        // without any browser input from the runner.
+                        if simple {
                             let live =
                                 page.revalidate_navigation_guarded(&|| alive(budget.deadline));
                             alive(budget.deadline)?;
@@ -1985,6 +2059,7 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     let scope = proposal(&snapshot, &selected)?;
                     private_text(&scope, &blocked)?;
+                    let mut generated_fill = None;
                     if selected.operation == "fill" && selected.value.is_none() {
                         if budget.calls >= budget.max_calls {
                             exhausted.set("provider_calls");
@@ -1999,9 +2074,29 @@ pub(crate) fn execute_with_existing_tab(
                             })
                             .ok_or("observation_failed")?;
                         let session = session.as_ref().ok_or("text_helper_unavailable")?;
-                        budget.calls += 1;
-                        let generated = session
-                            .generate_text_with_timeout(
+                        if simple {
+                            generated_fill =
+                                Some(MatrixPage::generated_fill_binding(&snapshot, choice));
+                        }
+                        // A choice and the value generated for it are separate
+                        // requests. Neither may act on stale instructions.
+                        let mut still_current = |page: &mut MatrixPage| -> BrowserResult<bool> {
+                            alive(deadline)?;
+                            let Some(fill) = &generated_fill else {
+                                return Ok(true);
+                            };
+                            let current =
+                                page.revalidate_generated_choice(fill, &|| alive(deadline))?;
+                            if !current && !std::mem::take(&mut reobserve_available) {
+                                return reject("action_outcome_unknown");
+                            }
+                            Ok(current)
+                        };
+                        if !still_current(page)? {
+                            continue;
+                        }
+                        let generate = |stopped: &AtomicBool| {
+                            session.generate_text_guarded(
                                 goal,
                                 choice["label"].as_str().unwrap_or_default(),
                                 snapshot["text"].as_str().unwrap_or_default(),
@@ -2010,21 +2105,45 @@ pub(crate) fn execute_with_existing_tab(
                                     budget.max_input.saturating_sub(budget.input_bytes),
                                     budget.max_output.saturating_sub(budget.output_bytes),
                                 ),
-                                budget.deadline.saturating_duration_since(Instant::now()),
+                                || {
+                                    begin_decision(
+                                        stopped,
+                                        cancelled,
+                                        budget.deadline,
+                                        &mut budget.calls,
+                                    )
+                                },
                             )
-                            .inspect_err(note_provider_failure);
+                        };
+                        let (generated, network) =
+                            decision_with_service(simple, generate, |done| {
+                                page.service_during_decision(done, &|| alive(deadline))
+                            })?;
+                        let generated = generated.inspect_err(note_provider_failure);
                         if let Ok(generated) = &generated {
                             budget.input_bytes += generated.request_bytes;
                             budget.output_bytes += generated.response_bytes;
                         }
                         alive(budget.deadline)?;
+                        outcome.check_provider_network(network, !history.is_empty())?;
                         let generated = generated?;
+                        if !still_current(page)? {
+                            continue;
+                        }
                         selected.value = Some(generated.value);
-                        alive(budget.deadline)?;
                     }
                     action_attempt += 1;
                     let action_ordinal = action_attempt;
-                    let action_precondition = preparation.precondition(&snapshot, &selected);
+                    let action_precondition = match (
+                        preparation.precondition(&snapshot, &selected),
+                        generated_fill,
+                    ) {
+                        (None, Some(fill)) => Some(ActionPrecondition::GeneratedFill(fill)),
+                        (condition, None) => condition,
+                        (Some(_), Some(_)) => {
+                            return reject("target semantics changed after snapshot");
+                        }
+                    };
                     let mut action_trace = None;
                     if let Some(evidence) =
                         preparation.evidence(action_ordinal, snapshot_sequence, &selected)
@@ -2098,7 +2217,11 @@ pub(crate) fn execute_with_existing_tab(
                             }
                             #[cfg(test)]
                             revalidating.set(true);
-                            let revalidated = page.revalidate_action_approval(approval, &guard);
+                            let revalidated = page.revalidate_action_approval(
+                                approval,
+                                action_precondition.as_ref(),
+                                &guard,
+                            );
                             #[cfg(test)]
                             revalidating.set(false);
                             if let Some(trace) = &action_trace {
@@ -2391,7 +2514,7 @@ pub(crate) fn execute_with_existing_tab(
                 && session.is_some()
                 && request["require_confirmation"] != true
             {
-                run_navigation_scenario(url, timeout, &guard, goal, run_page)
+                run_navigation_scenario(url, timeout, &guard, goal, simple, run_page)
             } else {
                 run_task_scenario(url, timeout, &guard, run_page)
             }
@@ -2543,6 +2666,72 @@ pub(crate) fn execute_with_existing_tab(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_prevents_send_before_browser_service_returns() -> BrowserResult<()> {
+        let (release, pending) = std::sync::mpsc::channel();
+        let (sent, observed) = std::sync::mpsc::channel();
+        let cancelled = AtomicBool::new(false);
+        let mut calls = 0;
+        let timeout = Duration::from_secs(3);
+        let flag = &cancelled;
+        let count = &mut calls;
+        let (permit, network) = decision_with_service(
+            true,
+            move |stopped| {
+                pending.recv_timeout(timeout).unwrap();
+                assert!(!stopped.load(Ordering::Acquire));
+                let permit = begin_decision(stopped, Some(flag), Instant::now() + timeout, count);
+                sent.send(()).unwrap();
+                permit
+            },
+            |_| {
+                cancelled.store(true, Ordering::Release);
+                release.send(())?;
+                observed.recv_timeout(timeout)?;
+                reject("cancelled")
+            },
+        )?;
+        assert_eq!(network.unwrap_err().to_string(), "cancelled");
+        assert_eq!(permit, None);
+        assert_eq!(calls, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn decision_service_stops_unsent_work_and_joins_started_work() -> BrowserResult<()> {
+        for started in [false, true] {
+            let (signal, ready) = std::sync::mpsc::channel();
+            let mut calls = 0;
+            let (answer, network) = decision_with_service(
+                true,
+                |stopped| {
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    if started {
+                        assert!(begin_decision(stopped, None, deadline, &mut calls).is_some());
+                    }
+                    signal.send(()).unwrap();
+                    while !stopped.load(Ordering::Acquire) {
+                        assert!(Instant::now() < deadline);
+                        std::thread::yield_now();
+                    }
+                    if !started {
+                        assert!(begin_decision(stopped, None, deadline, &mut calls).is_none());
+                    }
+                    started.then_some("response")
+                },
+                |done| {
+                    ready.recv_timeout(Duration::from_secs(3))?;
+                    assert!(!done());
+                    reject("cancelled")
+                },
+            )?;
+            assert_eq!(network.unwrap_err().to_string(), "cancelled");
+            assert_eq!(answer, started.then_some("response"));
+            assert_eq!(calls, u64::from(started));
+        }
+        Ok(())
+    }
 
     #[test]
     fn t15_trace_accepts_only_safe_correlation() {

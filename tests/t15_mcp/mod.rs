@@ -164,6 +164,10 @@ impl Adapter {
     }
 
     fn client_with_tmpdir(&self, temp: Option<&std::path::Path>) -> Client {
+        self.client_with_text(temp, None)
+    }
+
+    fn client_with_text(&self, temp: Option<&std::path::Path>, text: Option<&str>) -> Client {
         let binary = std::env::var_os("T15_TEST_DECISION_BROWSER")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_decision-browser")));
@@ -181,6 +185,11 @@ impl Adapter {
             .env("DECISION_BROWSER_CHROME", chrome_executable());
         if let Some(temp) = temp {
             command.env("TMPDIR", temp);
+        }
+        if let Some(endpoint) = text {
+            command
+                .env("DECISION_BROWSER_TEXT_ENDPOINT", endpoint)
+                .env("DECISION_BROWSER_TEXT_MODEL", "local-text");
         }
         Client::spawn(command, json!({"elicitation":{"form":{}}}))
     }
@@ -1939,39 +1948,454 @@ document.querySelector('#status').textContent='Complete';};</script>"#;
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
-fn simple_scroll_reobserves_a_changed_document_without_charging_input() {
-    let page = Page::new(r#"<!doctype html><body style="height:3000px">Top</body>"#);
-    let temporary = std::env::temp_dir().join(format!("simple-stale-wheel-{}", std::process::id()));
+fn simple_decision_services_paused_requests_and_still_rejects_a_stale_finish() {
+    for steps in [0, 1] {
+        for finish in ["DONE", "UNABLE"] {
+            stale_finish_during_decision(steps, finish);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_text_helper_reobserves_changed_instructions_before_input() {
+    for phase in [
+        "reload",
+        "decision-lineage",
+        "generation-lineage",
+        "approval",
+        "decision",
+        "generation",
+        "unchanged",
+    ] {
+        generated_text_observes_current_page(phase);
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_generated_text_stops_after_focus_changes_instructions() {
+    generated_text_observes_current_page("focus");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_generated_text_accepts_native_focus_resize() {
+    generated_text_observes_current_page("resize");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_generated_text_accepts_an_unrelated_form_becoming_visible() {
+    generated_text_observes_current_page("form-order");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_generated_text_rejects_focus_redirected_to_another_field() {
+    generated_text_observes_current_page("redirect");
+}
+
+fn generated_text_observes_current_page(phase: &'static str) {
+    let field = if phase == "resize" {
+        r#"<style>input{width:120px}input:focus{width:240px}</style><input id="note" aria-label="Note">"#
+    } else if phase == "form-order" {
+        r#"<style>#extra{display:none;position:absolute;top:240px}body:focus-within #extra{display:block}</style>
+           <form id="extra"><input aria-label="Extra"></form><form><input id="note" aria-label="Note"></form>"#
+    } else if phase == "redirect" {
+        r#"<input id="note" aria-label="Note"><input id="other" aria-label="Other">"#
+    } else if phase.contains("lineage") {
+        r#"<div id="left"><textarea id="note" aria-label="Note"></textarea></div><div id="right"></div>"#
+    } else if phase == "approval" {
+        r#"<div id="note" role="textbox" contenteditable="true" aria-label="Note"></div>"#
+    } else {
+        r#"<label>Note<textarea id="note"></textarea></label>"#
+    };
+    let focus_handler = if phase == "redirect" {
+        r#"note.onfocus=()=>{other.focus(); fetch('/event',{method:'POST',body:'"focused"'});};
+        other.oninput=()=>fetch('/event',{method:'POST',body:JSON.stringify({value:other.value})});"#
+    } else if phase == "focus" {
+        "note.onfocus=()=>{instructions.textContent='new instructions';fetch('/event',{method:'POST',body:'\"focused\"'});};"
+    } else {
+        ""
+    };
+    let page = Page::new(&format!(
+        r#"<!doctype html><p id="instructions">old instructions</p>
+            {field}<script>{focus_handler}note.oninput=()=>fetch('/event',{{method:'POST',
+                body:JSON.stringify({{value:note.value ?? note.innerText}})}});</script>"#
+    ));
+    let temporary =
+        std::env::temp_dir().join(format!("simple-text-{}-{phase}", std::process::id()));
     std::fs::create_dir(&temporary).unwrap();
     let profile = temporary.clone();
     let url = format!("{}/", page.server.url);
-    let adapter = Adapter::new(move |options| {
+    let change_events = Arc::clone(&page.events);
+    let change_context = move || {
+        if phase == "reload" {
+            evaluate_owned_chrome(
+                &profile,
+                &url,
+                "window.__oldDocument=true;location.reload();true",
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if inspect_owned_chrome(
+                    &profile,
+                    &url,
+                    "document.readyState==='complete' && window.__oldDocument===undefined",
+                ) == true
+                {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            return false;
+        }
+
+        let mutation = if phase.contains("lineage") {
+            "right.append(note)"
+        } else {
+            "instructions.textContent='new instructions'"
+        };
         evaluate_owned_chrome(
             &profile,
             &url,
-            "history.replaceState({}, '', '/other');true",
+            &format!(
+                "fetch('/event',{{method:'POST',body:'\"context changed\"'}}).then(()=>{{{mutation}}}); true"
+            ),
         );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if !change_events.lock().unwrap().is_empty()
+                && inspect_owned_chrome(
+                    &profile,
+                    &url,
+                    if phase.contains("lineage") {
+                        "note.parentElement.id==='right'"
+                    } else {
+                        "instructions.textContent==='new instructions'"
+                    },
+                ) == true
+            {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        false
+    };
+    let change_context = Arc::new(change_context);
+    let generator_change = Arc::clone(&change_context);
+    let helper_contexts = Arc::new(Mutex::new(Vec::new()));
+    let recorded_contexts = Arc::clone(&helper_contexts);
+    let unchanged = matches!(phase, "unchanged" | "resize" | "form-order");
+    let serviced = Arc::new(AtomicBool::new(
+        unchanged || matches!(phase, "focus" | "redirect"),
+    ));
+    let generated_service = Arc::clone(&serviced);
+    let helper = Loopback::serve(move |path, body| {
+        assert_eq!(path, "/text");
+        let payload: Value = serde_json::from_slice(body).unwrap();
+        let prompt: Value =
+            serde_json::from_str(payload["messages"][0]["content"].as_str().unwrap()).unwrap();
+        let context = prompt["page_context"].as_str().unwrap().to_owned();
+        let mut contexts = recorded_contexts.lock().unwrap();
+        contexts.push(context);
+        let stale = (phase.starts_with("generation") || matches!(phase, "approval" | "focus"))
+            && contexts.len() == 1;
+        if stale && !matches!(phase, "approval" | "focus") {
+            generated_service.store(generator_change(), Ordering::Release);
+        }
+        (
+            "application/json".to_owned(),
+            json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant",
+                "content":if stale {"stale text"} else {"fresh text"}}}]})
+            .to_string(),
+        )
+    });
+    let input_events = Arc::clone(&page.events);
+    let decision_service = Arc::clone(&serviced);
+    let mut decisions = 0;
+    let adapter = Adapter::new(move |options| {
+        decisions += 1;
+        assert!(decisions <= 4, "unexpected repeated decisions: {options:?}");
+        if (phase.starts_with("decision") || phase == "reload") && decisions == 1 {
+            decision_service.store(change_context(), Ordering::Release);
+        }
+        let filled = input_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event["value"].is_string());
+        let prefix = if filled { "DONE" } else { "Fill \"Note\"" };
         options
             .iter()
-            .position(|(_, label)| label.starts_with("Scroll down"))
+            .position(|(_, label)| label.starts_with(prefix))
+            .unwrap_or_else(|| panic!("{options:?}"))
+    });
+    let mut client =
+        adapter.client_with_text(Some(&temporary), Some(&format!("{}/text", helper.url)));
+    let mut request = page.request("Write fresh text in Note", json!({}));
+    request["checks"] = json!([]);
+    request["limits"]["max_provider_calls"] = json!(8);
+    let admission_profile = temporary.clone();
+    let admission_url = format!("{}/", page.server.url);
+    let mut admissions = 0;
+    let run = run_answering(&mut client, request, |_, _| {
+        admissions += 1;
+        if phase == "approval" && admissions == 1 {
+            evaluate_owned_chrome(
+                &admission_profile,
+                &admission_url,
+                "instructions.textContent='new instructions';true",
+            );
+            serviced.store(true, Ordering::Release);
+        }
+        json!({"action":"accept","content":{"reviewed":true}})
+    });
+    let result = run.result;
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+    assert!(serviced.load(Ordering::Acquire), "{phase}: {result}");
+    let contexts = helper_contexts.lock().unwrap();
+    if matches!(phase, "focus" | "redirect") {
+        let events = page.events.lock().unwrap();
+        assert!(
+            events.iter().any(|event| event == "focused"),
+            "focus was not reached: {result}"
+        );
+        assert!(
+            !events.iter().any(|event| event["value"].is_string()),
+            "{events:?}; {result}"
+        );
+        assert_eq!(contexts.len(), 1, "{result}");
+        assert_eq!(adapter.decisions.lock().unwrap().len(), 1, "{result}");
+        assert_eq!(result["usage"]["calls"], 2, "{result}");
+        assert_eq!(result["reason"], "action_outcome_unknown", "{result}");
+        return;
+    }
+    if phase == "approval" {
+        assert_eq!(admissions, 2, "new value requires fresh approval: {result}");
+    }
+    let expected_helpers = if phase.starts_with("generation") || phase == "approval" {
+        2
+    } else {
+        1
+    };
+    assert_eq!(
+        contexts.len(),
+        expected_helpers,
+        "{phase}: {contexts:?}; {result}"
+    );
+    if phase == "decision" {
+        assert!(contexts[0].contains("new instructions"), "{contexts:?}");
+        assert!(!contexts[0].contains("old instructions"), "{contexts:?}");
+    } else if matches!(phase, "generation" | "approval") {
+        assert!(contexts[0].contains("old instructions"), "{contexts:?}");
+        assert!(contexts[1].contains("new instructions"), "{contexts:?}");
+    }
+    let expected_decisions = if unchanged { 2 } else { 3 };
+    assert_eq!(
+        adapter.decisions.lock().unwrap().len(),
+        expected_decisions,
+        "{phase}: {result}"
+    );
+    let values = page
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["value"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    assert_eq!(values, ["fresh text"], "{phase}: {result}");
+    assert_eq!(result["usage"]["steps"], 1, "{phase}: {result}");
+    assert_eq!(
+        result["reason"], "completed_unverified",
+        "{phase}: {result}"
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_input_waits_for_a_post_started_during_the_decision() {
+    for (delay, generated) in [
+        (Duration::from_millis(700), false),
+        (Duration::from_secs(4), false),
+        (Duration::from_secs(4), true),
+    ] {
+        let pending = Arc::new(AtomicBool::new(false));
+        let received = Arc::clone(&pending);
+        let clicks = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&clicks);
+        let server = Loopback::serve(move |path, body| match path {
+            "/pending" => {
+                received.store(true, Ordering::Release);
+                thread::sleep(delay);
+                ("application/json".to_owned(), "{}".to_owned())
+            }
+            "/event" => {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_slice::<Value>(body).unwrap());
+                ("application/json".to_owned(), "{}".to_owned())
+            }
+            _ => {
+                let html = r#"<!doctype html>
+                    <label><input type="checkbox" id="option">Show options</label>
+                    <textarea aria-label="Note"></textarea>
+                    <script>option.onclick=()=>fetch('/event',{
+                        method:'POST',body:'"clicked"'});</script>"#;
+                ("text/html".to_owned(), html.to_owned())
+            }
+        });
+        let temporary =
+            std::env::temp_dir().join(format!("simple-pending-input-{}", std::process::id()));
+        std::fs::create_dir(&temporary).unwrap();
+        let profile = temporary.clone();
+        let url = format!("{}/", server.url);
+        let mut first = true;
+        let adapter = Adapter::new(move |options| {
+            let prefix = if first {
+                first = false;
+                evaluate_owned_chrome(
+                    &profile,
+                    &url,
+                    "fetch('/pending',{method:'POST'}).then(()=>option.disabled=true); true",
+                );
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !pending.load(Ordering::Acquire) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert!(
+                    pending.load(Ordering::Acquire),
+                    "POST did not reach the server"
+                );
+                if generated {
+                    "Fill \"Note\""
+                } else {
+                    "Check \"Show options\""
+                }
+            } else {
+                "DONE"
+            };
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{options:?}"))
+        });
+        let endpoint = format!("{}/text", server.url);
+        let mut client = adapter.client_with_text(Some(&temporary), generated.then_some(&endpoint));
+        let request = json!({"start_url":format!("{}/",server.url),
+            "goal":"Show options", "values":{}, "checks":[], "privacy":{},
+            "limits":{"max_seconds":15,"max_steps":3,"max_provider_calls":3}});
+        let result = run(&mut client, request, &[]).result;
+        drop(client);
+        std::fs::remove_dir_all(temporary).unwrap();
+        assert!(!adapter.decisions.lock().unwrap().is_empty(), "{result}");
+        assert!(clicks.lock().unwrap().is_empty(), "{result}");
+        if generated {
+            assert_eq!(result["usage"]["calls"], 1, "{result}");
+            assert!(
+                evidence_records(&result)
+                    .iter()
+                    .any(|line| line.ends_with("code=network_settlement_timeout")),
+                "{result}"
+            );
+        }
+        assert_eq!(result["usage"]["steps"], 0, "{result}");
+    }
+}
+
+fn stale_finish_during_decision(steps: u32, finish: &'static str) {
+    let page = Page::new("<!doctype html><p>Read this page</p>");
+    let temporary = std::env::temp_dir().join(format!("simple-overlap-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let profile = temporary.clone();
+    let events = Arc::clone(&page.events);
+    let overlapped = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&overlapped);
+    let url = format!("{}/", page.server.url);
+    let mut calls = 0;
+    let adapter = Adapter::new(move |options| {
+        calls += 1;
+        let prefix = match calls {
+            1 if steps == 1 => "Wait",
+            n if n == steps + 1 => {
+                // The provider has received the snapshot, but withholds its answer
+                // until the same-origin POST has passed the browser guard.
+                evaluate_owned_chrome(
+                    &profile,
+                    &url,
+                    r#"fetch('/event', {method:'POST', body:'"ready"'});
+                        history.replaceState({}, '', '/changed'); true"#,
+                );
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while events.lock().unwrap().is_empty() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                observed.store(!events.lock().unwrap().is_empty(), Ordering::Release);
+                finish
+            }
+            _ => panic!("unexpected additional provider call"),
+        };
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with(prefix))
             .unwrap()
     });
     let mut client = adapter.client_with_tmpdir(Some(&temporary));
-    let mut request = page.request("Scroll down to the next section", json!({}));
+    let mut request = page.request("Wait, then read the page", json!({}));
     request["checks"] = json!([]);
     let result = run(&mut client, request, &[]).result;
     drop(client);
     std::fs::remove_dir_all(temporary).unwrap();
-    assert_eq!(result["usage"]["steps"], 0, "{result}");
-    assert_eq!(result["usage"]["calls"], 1, "{result}");
-    assert!(
-        evidence_records(&result)
-            .iter()
-            .any(|line| *line == "recovery:observe_and_repropose"),
-        "{result}"
-    );
-    // The fresh observation must reject the unexpected URL before another decision.
+    assert!(overlapped.load(Ordering::Acquire), "{result}");
+    assert_eq!(*page.events.lock().unwrap(), vec![json!("ready")]);
+    assert_eq!(result["usage"]["calls"], steps + 1, "{result}");
+    assert_eq!(result["usage"]["steps"], steps, "{result}");
     assert_eq!(result["reason"], "action_outcome_unknown", "{result}");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_scroll_reobserves_a_changed_document_without_charging_input() {
+    for prefix in ["Scroll down", "Check \"Show options\""] {
+        let page = Page::new(
+            r#"<!doctype html><body style="height:3000px">Top<label><input type="checkbox">Show options</label></body>"#,
+        );
+        let temporary =
+            std::env::temp_dir().join(format!("simple-stale-wheel-{}", std::process::id()));
+        std::fs::create_dir(&temporary).unwrap();
+        let profile = temporary.clone();
+        let url = format!("{}/", page.server.url);
+        let adapter = Adapter::new(move |options| {
+            evaluate_owned_chrome(
+                &profile,
+                &url,
+                "history.replaceState({}, '', '/other');true",
+            );
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with(prefix))
+                .unwrap()
+        });
+        let mut client = adapter.client_with_tmpdir(Some(&temporary));
+        let mut request = page.request("Scroll down to the next section", json!({}));
+        request["checks"] = json!([]);
+        let result = run(&mut client, request, &[]).result;
+        drop(client);
+        std::fs::remove_dir_all(temporary).unwrap();
+        assert_eq!(result["usage"]["steps"], 0, "{result}");
+        assert_eq!(result["usage"]["calls"], 1, "{result}");
+        assert!(
+            evidence_records(&result)
+                .iter()
+                .any(|line| *line == "recovery:observe_and_repropose"),
+            "{result}"
+        );
+        // The fresh observation must reject the unexpected URL before another decision.
+        assert_eq!(result["reason"], "action_outcome_unknown", "{result}");
+    }
 }
 
 #[test]

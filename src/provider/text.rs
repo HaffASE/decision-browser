@@ -1,8 +1,5 @@
-use super::{
-    MAX_RESPONSE_BYTES, Provider, ProviderResult, ProviderSession, failure, response_read_error,
-};
+use super::{MAX_RESPONSE_BYTES, Provider, ProviderResult, ProviderSession, failure, send_bounded};
 use serde_json::{Value, json};
-use std::io::Read;
 
 pub struct TextValue {
     pub value: String,
@@ -45,10 +42,24 @@ impl ProviderSession {
         remaining_bytes: (usize, usize),
         timeout: std::time::Duration,
     ) -> ProviderResult<TextValue> {
-        let (max_input, max_output) = remaining_bytes;
         if timeout.is_zero() {
             return Err(failure("budget_limit"));
         }
+        self.generate_text_guarded(goal, label, context, blocked, remaining_bytes, || {
+            Some(timeout)
+        })
+    }
+
+    pub(crate) fn generate_text_guarded(
+        &self,
+        goal: &str,
+        label: &str,
+        context: &str,
+        blocked: &[String],
+        remaining_bytes: (usize, usize),
+        before_send: impl FnOnce() -> Option<std::time::Duration>,
+    ) -> ProviderResult<TextValue> {
+        let (max_input, max_output) = remaining_bytes;
         if !self.text_helper_available() {
             return Err(failure("text_helper_unconfigured"));
         }
@@ -108,38 +119,7 @@ impl ProviderSession {
         } else {
             request
         };
-        let response = request
-            .timeout(timeout.min(std::time::Duration::from_secs(25)))
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
-            .map_err(|error| {
-                failure(if error.is_timeout() {
-                    "budget_limit"
-                } else {
-                    "provider_request_failed"
-                })
-            })?;
-        if !response.status().is_success() {
-            return Err(failure(&format!(
-                "provider_http_{}",
-                response.status().as_u16()
-            )));
-        }
-        if response
-            .content_length()
-            .is_some_and(|size| size > limit as u64)
-        {
-            return Err(failure("output_limit"));
-        }
-        let mut body = Vec::new();
-        response
-            .take(limit as u64 + 1)
-            .read_to_end(&mut body)
-            .map_err(response_read_error)?;
-        if body.len() > limit {
-            return Err(failure("output_limit"));
-        }
+        let body = send_bounded(request, body, limit as u64, before_send)?;
         let parsed: Value =
             serde_json::from_slice(&body).map_err(|_| failure("provider_response_invalid_json"))?;
         let value = parse_text(&parsed, native)?;

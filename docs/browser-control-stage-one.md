@@ -70,6 +70,32 @@ and the usual policy and geometry checks. A stale link refused before scrolling
 can use the task's single re-observation. Calls and dispatched steps still count
 against the task budget.
 
+The following optimizations apply only to model-driven navigation in a
+fresh isolated context without checks, visual capture, blocked literals or
+an explicit request for confirmation. In this section, **simple navigation**
+means that combination. A task started with `browser_run` can also include
+checks, so the tool name alone does not determine which path runs.
+
+During simple navigation, Chrome can reuse resources according to their
+HTTP cache headers within that task. The origin filter, document response
+policy and service worker bypass stay active. The browser thread handles
+intercepted requests while the model chooses an action or generates text.
+Each intercepted reply has a three-second write limit within the task
+deadline. A model reply cannot complete an unfinished quiet interval.
+
+For generated text on this path, the runner checks the document, visible
+instructions and original field before and after generation, after any
+action confirmation, and during input. A field moved to another parent,
+form or slot needs a new decision even if its label and ID are unchanged.
+The runner can reconsider a stale choice once before input. Once focus or
+key events have started, it stops on a mismatch without replaying the input.
+
+Existing Chrome, extraction and tasks outside simple navigation keep the
+cache disabled. They do not run this concurrent network loop or the extra
+generated-text checks. In all model-driven tasks, cancellation can prevent
+a pending send. The runner waits for a request already handed to the
+transport and accounts for its response.
+
 For an ordinary link in a simple isolated task, the browser can wait once
 more for a slow, direct document request. If the destination committed
 just before the timeout, the browser can take up to 200 ms to finish the
@@ -82,8 +108,9 @@ commits. Before asking the model for a decision, the runner checks the
 snapshot URL and document loader. A mismatch stops the task. If a write
 or navigation overlapped the read and the document still matches, the
 runner waits and reads the page once more. It stops if that read is also
-unstable. After input, a finish decision requires another live document
-check. These checks respect cancellation and the task deadline.
+unstable. Every finish decision in simple navigation requires another live
+document check, including `DONE` or `UNABLE` on the first response. These checks
+respect cancellation and the task deadline.
 Transport events never verify the goal or an external effect.
 
 Open shadow roots and assigned slots participate in observation. Before input,

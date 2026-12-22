@@ -1,0 +1,154 @@
+# Running browser tasks
+
+[Examples](../README.md#examples) · [Counter](#run-the-counter-example) ·
+[Tools](#tool-reference) · [Recovery](#recover-a-run) ·
+[Privacy](#browser-access-and-privacy) · [CLI](#command-line)
+
+## Run the counter example
+
+The [counter fixture](../examples/browser-control/counter.html) starts at
+zero. Each click on `inc` adds one. The following command uses Node.js 20+
+to serve just that file on the loopback interface. Run it from the repository
+root and leave the terminal open during the test.
+
+```sh
+node --input-type=module <<'JS'
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+
+const page = readFileSync('examples/browser-control/counter.html')
+createServer((req, res) => {
+  if (req.method !== 'GET' || req.url !== '/counter.html') {
+    res.writeHead(404).end()
+    return
+  }
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page)
+}).listen(8765, '127.0.0.1')
+JS
+```
+
+Use a configured model provider and a client with form support. Ask your
+agent to run the [confirmed test](../README.md#confirm-a-test). Review the
+origin, actions and limits before accepting. Keep the client open and review
+each click if prompted. A successful run reports
+`verified` for `#count` equal to `3`. This checks the final value. To establish
+the exact sequence of clicks, inspect the action evidence as well.
+Stop the server with Ctrl+C when finished.
+
+The test allows four decisions, enough for three clicks and a finish if the
+model takes the direct path. A different sequence can exhaust the budget.
+Waiting for a form response counts against the task deadline.
+
+## Tool reference
+
+Decision Browser is a Rust MCP server that communicates over stdio. Check
+`tools/list` in the client and `capabilities.workflows` on the running server.
+The client can restrict which tools the agent sees. See
+[version compatibility](mcp-compatibility.md) before sending a new field.
+
+| Tool | Arguments | Behaviour |
+| --- | --- | --- |
+| `capabilities` | `{}` | Reports browser modes, supported actions, provider prerequisites and limits. |
+| `browser_run` | Flat `goal` and `start_url`, plus optional task fields | Returns a snapshot after cleanup, on a pending form or after a 60-second wait. |
+| `start_task` | `request`, optionally with `require_confirmation: true` inside it | Starts one task. Keep the returned `result.run_id`. |
+| `get_task` | `run_id`, optional for recovery | Reports the state and any pending proposal. |
+| `present_admission` | `run_id`, `proposal_id`, `digest` | Presents the actual pending proposal to the user. |
+| `cancel_task` | `run_id` | Requests cancellation and revokes approval for further actions. |
+| `read_artifact` | `run_id`, `artifact_id`, optional `channel`, `offset` and `limit` | Reads evidence belonging to that run. |
+
+The default `task_scope` policy permits ordinary actions within the agreed
+origin, operations and limits. With `standard_form`, even `browser_run` starts
+with a scope form. To request a form for a single test, set
+`start_task.request.require_confirmation` to `true`. Omit the field to follow
+the configured policy. If a required form cannot be displayed, the result
+can carry `no_supported_human_grant_channel`.
+
+A pending proposal requires a human answer. Pass the three identifiers
+unchanged to `present_admission` and keep polling the same run. Under
+`task_scope` an isolated task can still pause for a separate decision about
+one action whose effect is unclear. The initial form does not preapprove
+such actions. See [admission modes](task-scoped-admission.md) for the
+rules in each browser mode.
+
+## Recover a run
+
+- **Slow reply.** When `browser_run` hands back a running task, poll
+  `get_task` with `result.run_id`. The original deadline stays in force.
+- **Lost start reply.** Coordinate with other callers. Call `get_task`
+  without an ID to retrieve the current or most recently completed task.
+  If another caller started work, the reply may belong to that newer task.
+  Never automatically resubmit a browser action.
+- **Uncertain outcome.** Inspect the page or independent records before
+  repeating anything. Cancellation cannot undo an action already sent.
+  Use [keyed startup](mcp-compatibility.md) when the client needs to retry a
+  `start_task` request safely.
+- **Busy server.** Only one task can run or clean up at a time. A server with
+  multi-run retention allows the next task after cleanup. Previous results
+  remain readable by exact ID for 120 seconds. `retention_limit` means the
+  next task would exceed the 32-run or 100 MiB reservation limit. Wait for
+  expiry. Restarting the server discards retained state.
+
+### Read evidence
+
+The default `legacy` channel returns whole artifacts up to 65,536 bytes.
+Use `structured` or `resource` with `offset` and `limit` for larger results.
+Verify each chunk and the final SHA-256. Extraction defaults to 64,000 bytes
+and supports up to 1,000,000 bytes within the remaining storage budget.
+Check `truncated` and `truncation_reasons` before treating a result as complete.
+
+[Extraction formats](mcp-tool-metadata.md#optional-page-extraction) ·
+[Tool schemas](../contracts/generated-tools.json) · [Verification](verification.md)
+
+## Browser access and privacy
+
+Start with `isolated` for a fresh context. To work with a signed-in session,
+select its trusted `DevToolsActivePort` file through
+`DECISION_BROWSER_DEVTOOLS_ACTIVE_PORT`. The `existing_chrome` mode shares
+cookies and account access. Under `task_scope` it opens a background task
+tab and closes that tab on cleanup. See [browser control](browser-control-stage-one.md)
+for focus, origin and cleanup constraints.
+
+The browser can block requests and redirects outside the exact starting
+origin. Keep Chrome's sandbox enabled. Recognized purchase, send, publish,
+delete, transfer and booking actions are blocked. Ordinary controls can have
+side effects such as autosaving. The runner rechecks the selected target
+before input. Page checks establish page state. Visual diagnostics and
+external effects have separate evidence.
+
+Treat page content as untrusted. A decision provider can receive a bounded
+view of the page. Keep credentials in [provider configuration](providers.md),
+review [privacy controls](context-evidence-privacy.md) and inspect artifacts
+before sharing them.
+
+## Command line
+
+Use `--project PATH` or `--global` consistently for installation management.
+Close the coding client before upgrading. A conflicting change to a managed
+skill or client configuration can stop an update.
+
+| Command | Purpose |
+| --- | --- |
+| `setup` | Choose scope, client and provider interactively. |
+| `install codex` | Register the named client. Use `claude` or `both` for other targets. |
+| `configure PROVIDER` | Save a provider preset shared across projects. |
+| `serve --admission standard_form` | Start stdio MCP with initial confirmation enabled. |
+| `doctor --json` | Inspect local prerequisites. |
+| `probe-browser` | Test Chrome communication against a local fixture. |
+| `upgrade codex` or `uninstall codex` | Update or remove a managed registration. |
+| `install-status` or `recover-install` | Inspect and recover an interrupted installation. |
+
+[Install and upgrade](installation.md) · [Provider routes](providers.md) ·
+[Recovery procedure](installation.md#inspect-an-interrupted-installation)
+
+## Earlier measurements
+
+- [21 December navigation and standalone Terra](benchmarks/2026-12-21-navigation/report.md)
+- [20 December navigation](benchmarks/2026-12-20-navigation/report.md)
+- [Development MCP qualification](benchmarks/2026-12-01-development-mcp/report.md)
+- [Published 0.4.0 through MCP](benchmarks/2026-12-01-product-0.4.0/report.md)
+- [Live browser matrix for 0.3.0](benchmarks/2026-11-28-live-0.3.0/report.md)
+- [Native Codex acceptance](benchmarks/2026-11-28-live-0.3.0/codex-acceptance.json)
+- [UI settlement timings on Linux and macOS](benchmarks/2026-11-28-ui-settlement/report.md)
+- [Earlier browser matrix](benchmarks/2026-11-17-browser-matrix/report.md),
+  [failure reruns](benchmarks/2026-11-17-browser-remediation/report.md) and
+  [OpenCode Console runs](benchmarks/2026-11-17-opencode-console-matrix/report.md)
