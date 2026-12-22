@@ -1,5 +1,7 @@
-((goal = '') => {
-  globalThis.__matrixSettle?.stop();
+((goal = '', inspectOnly = false) => {
+  // A generated-fill check must preserve the decision's original target
+  // resolver and the UI observer installed just before input.
+  if (!inspectOnly) globalThis.__matrixSettle?.stop();
   const MAX_NODES = 10000;
   const MAX_TEXT = 18000;
   const MAX_NAME = 4000;
@@ -342,11 +344,13 @@
     ? Array.from(element.options, option => ({value: option.value,
       label: optionLabel(option), disabled: option.matches(':disabled')}))
     : null;
-  globalThis.__matrixControlGeometry = geometry;
-  globalThis.__matrixSelectOptions = selectOptions;
-  globalThis.__matrixTarget = target;
-  globalThis.__matrixHasFocus = hasFocus;
-  delete globalThis.__matrixNodes;
+  if (!inspectOnly) {
+    globalThis.__matrixControlGeometry = geometry;
+    globalThis.__matrixSelectOptions = selectOptions;
+    globalThis.__matrixTarget = target;
+    globalThis.__matrixHasFocus = hasFocus;
+    delete globalThis.__matrixNodes;
+  }
   globalThis.__matrixIds ??= new WeakMap();
   globalThis.__matrixNextId ??= 0;
   const elementId = element => {
@@ -531,13 +535,15 @@
     reveals.set(id, link);
     choices.push(choice);
   }
-  globalThis.__matrixReveal = id => {
-    const link = reveals.get(id);
-    if (location.href !== sourceUrl || !validTarget(link) || link.element.href !== link.href
-      || !distantLink(link.element) || navigationName(link.element) !== link.name) return false;
-    link.element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
-    return true;
-  };
+  if (!inspectOnly) {
+    globalThis.__matrixReveal = id => {
+      const link = reveals.get(id);
+      if (location.href !== sourceUrl || !validTarget(link) || link.element.href !== link.href
+        || !distantLink(link.element) || navigationName(link.element) !== link.name) return false;
+      link.element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+      return true;
+    };
+  }
   return {url: location.href, text: textParts.map(clean).filter(Boolean).join('\n').slice(0, MAX_TEXT),
     textTruncated, depthTruncated, choices, oversized,
     scroll: {x: scrollX, y: scrollY, up: scrollY > 0, down: scrollY + innerHeight < document.documentElement.scrollHeight}};

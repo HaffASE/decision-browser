@@ -1960,6 +1960,7 @@ fn simple_decision_services_paused_requests_and_still_rejects_a_stale_finish() {
 #[ignore = "requires installed sandboxed Chrome"]
 fn simple_text_helper_reobserves_changed_instructions_before_input() {
     for phase in [
+        "reload",
         "decision-lineage",
         "generation-lineage",
         "approval",
@@ -1967,166 +1968,218 @@ fn simple_text_helper_reobserves_changed_instructions_before_input() {
         "generation",
         "unchanged",
     ] {
-        let field = if phase.contains("lineage") {
-            r#"<div id="left"><textarea id="note" aria-label="Note"></textarea></div><div id="right"></div>"#
-        } else if phase == "approval" {
-            r#"<div id="note" role="textbox" contenteditable="true" aria-label="Note"></div>"#
-        } else {
-            r#"<label>Note<textarea id="note"></textarea></label>"#
-        };
-        let page = Page::new(&format!(
-            r#"<!doctype html><p id="instructions">old instructions</p>
-            {field}<script>note.oninput=()=>fetch('/event',{{method:'POST',
+        generated_text_observes_current_page(phase);
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_generated_text_stops_after_focus_changes_instructions() {
+    generated_text_observes_current_page("focus");
+}
+
+fn generated_text_observes_current_page(phase: &'static str) {
+    let field = if phase.contains("lineage") {
+        r#"<div id="left"><textarea id="note" aria-label="Note"></textarea></div><div id="right"></div>"#
+    } else if phase == "approval" {
+        r#"<div id="note" role="textbox" contenteditable="true" aria-label="Note"></div>"#
+    } else {
+        r#"<label>Note<textarea id="note"></textarea></label>"#
+    };
+    let focus_handler = if phase == "focus" {
+        "note.onfocus=()=>{instructions.textContent='new instructions';fetch('/event',{method:'POST',body:'\"focused\"'});};"
+    } else {
+        ""
+    };
+    let page = Page::new(&format!(
+        r#"<!doctype html><p id="instructions">old instructions</p>
+            {field}<script>{focus_handler}note.oninput=()=>fetch('/event',{{method:'POST',
                 body:JSON.stringify({{value:note.value ?? note.innerText}})}});</script>"#
-        ));
-        let temporary = std::env::temp_dir().join(format!("simple-text-{}", std::process::id()));
-        std::fs::create_dir(&temporary).unwrap();
-        let profile = temporary.clone();
-        let url = format!("{}/", page.server.url);
-        let change_events = Arc::clone(&page.events);
-        let change_context = move || {
-            let mutation = if phase.contains("lineage") {
-                "right.append(note)"
-            } else {
-                "instructions.textContent='new instructions'"
-            };
+    ));
+    let temporary = std::env::temp_dir().join(format!("simple-text-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let profile = temporary.clone();
+    let url = format!("{}/", page.server.url);
+    let change_events = Arc::clone(&page.events);
+    let change_context = move || {
+        if phase == "reload" {
             evaluate_owned_chrome(
                 &profile,
                 &url,
-                &format!(
-                    "fetch('/event',{{method:'POST',body:'\"context changed\"'}}).then(()=>{{{mutation}}}); true"
-                ),
+                "window.__oldDocument=true;location.reload();true",
             );
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < deadline {
-                if !change_events.lock().unwrap().is_empty()
-                    && inspect_owned_chrome(
-                        &profile,
-                        &url,
-                        if phase.contains("lineage") {
-                            "note.parentElement.id==='right'"
-                        } else {
-                            "instructions.textContent==='new instructions'"
-                        },
-                    ) == true
+                if inspect_owned_chrome(
+                    &profile,
+                    &url,
+                    "document.readyState==='complete' && window.__oldDocument===undefined",
+                ) == true
                 {
                     return true;
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            false
-        };
-        let change_context = Arc::new(change_context);
-        let generator_change = Arc::clone(&change_context);
-        let helper_contexts = Arc::new(Mutex::new(Vec::new()));
-        let recorded_contexts = Arc::clone(&helper_contexts);
-        let serviced = Arc::new(AtomicBool::new(phase == "unchanged"));
-        let generated_service = Arc::clone(&serviced);
-        let helper = Loopback::serve(move |path, body| {
-            assert_eq!(path, "/text");
-            let payload: Value = serde_json::from_slice(body).unwrap();
-            let prompt: Value =
-                serde_json::from_str(payload["messages"][0]["content"].as_str().unwrap()).unwrap();
-            let context = prompt["page_context"].as_str().unwrap().to_owned();
-            let mut contexts = recorded_contexts.lock().unwrap();
-            contexts.push(context);
-            let stale =
-                (phase.starts_with("generation") || phase == "approval") && contexts.len() == 1;
-            if stale && phase != "approval" {
-                generated_service.store(generator_change(), Ordering::Release);
-            }
-            (
-                "application/json".to_owned(),
-                json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant",
-                "content":if stale {"stale text"} else {"fresh text"}}}]})
-                .to_string(),
-            )
-        });
-        let input_events = Arc::clone(&page.events);
-        let decision_service = Arc::clone(&serviced);
-        let mut decisions = 0;
-        let adapter = Adapter::new(move |options| {
-            decisions += 1;
-            assert!(decisions <= 4, "unexpected repeated decisions: {options:?}");
-            if phase.starts_with("decision") && decisions == 1 {
-                decision_service.store(change_context(), Ordering::Release);
-            }
-            let filled = input_events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|event| event["value"].is_string());
-            let prefix = if filled { "DONE" } else { "Fill \"Note\"" };
-            options
-                .iter()
-                .position(|(_, label)| label.starts_with(prefix))
-                .unwrap_or_else(|| panic!("{options:?}"))
-        });
-        let mut client =
-            adapter.client_with_text(Some(&temporary), Some(&format!("{}/text", helper.url)));
-        let mut request = page.request("Write fresh text in Note", json!({}));
-        request["checks"] = json!([]);
-        request["limits"]["max_provider_calls"] = json!(8);
-        let admission_profile = temporary.clone();
-        let admission_url = format!("{}/", page.server.url);
-        let mut admissions = 0;
-        let run = run_answering(&mut client, request, |_, _| {
-            admissions += 1;
-            if phase == "approval" && admissions == 1 {
-                evaluate_owned_chrome(
-                    &admission_profile,
-                    &admission_url,
-                    "instructions.textContent='new instructions';true",
-                );
-                serviced.store(true, Ordering::Release);
-            }
-            json!({"action":"accept","content":{"reviewed":true}})
-        });
-        let result = run.result;
-        drop(client);
-        std::fs::remove_dir_all(temporary).unwrap();
-        assert!(serviced.load(Ordering::Acquire), "{phase}: {result}");
-        let contexts = helper_contexts.lock().unwrap();
-        if phase == "approval" {
-            assert_eq!(admissions, 2, "new value requires fresh approval: {result}");
+            return false;
         }
-        let expected_helpers = if phase.starts_with("generation") || phase == "approval" {
-            2
+
+        let mutation = if phase.contains("lineage") {
+            "right.append(note)"
         } else {
-            1
+            "instructions.textContent='new instructions'"
         };
-        assert_eq!(
-            contexts.len(),
-            expected_helpers,
-            "{phase}: {contexts:?}; {result}"
+        evaluate_owned_chrome(
+            &profile,
+            &url,
+            &format!(
+                "fetch('/event',{{method:'POST',body:'\"context changed\"'}}).then(()=>{{{mutation}}}); true"
+            ),
         );
-        if phase == "decision" {
-            assert!(contexts[0].contains("new instructions"), "{contexts:?}");
-            assert!(!contexts[0].contains("old instructions"), "{contexts:?}");
-        } else if matches!(phase, "generation" | "approval") {
-            assert!(contexts[0].contains("old instructions"), "{contexts:?}");
-            assert!(contexts[1].contains("new instructions"), "{contexts:?}");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if !change_events.lock().unwrap().is_empty()
+                && inspect_owned_chrome(
+                    &profile,
+                    &url,
+                    if phase.contains("lineage") {
+                        "note.parentElement.id==='right'"
+                    } else {
+                        "instructions.textContent==='new instructions'"
+                    },
+                ) == true
+            {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
         }
-        let expected_decisions = if phase == "unchanged" { 2 } else { 3 };
-        assert_eq!(
-            adapter.decisions.lock().unwrap().len(),
-            expected_decisions,
-            "{phase}: {result}"
-        );
-        let values = page
-            .events
+        false
+    };
+    let change_context = Arc::new(change_context);
+    let generator_change = Arc::clone(&change_context);
+    let helper_contexts = Arc::new(Mutex::new(Vec::new()));
+    let recorded_contexts = Arc::clone(&helper_contexts);
+    let serviced = Arc::new(AtomicBool::new(matches!(phase, "unchanged" | "focus")));
+    let generated_service = Arc::clone(&serviced);
+    let helper = Loopback::serve(move |path, body| {
+        assert_eq!(path, "/text");
+        let payload: Value = serde_json::from_slice(body).unwrap();
+        let prompt: Value =
+            serde_json::from_str(payload["messages"][0]["content"].as_str().unwrap()).unwrap();
+        let context = prompt["page_context"].as_str().unwrap().to_owned();
+        let mut contexts = recorded_contexts.lock().unwrap();
+        contexts.push(context);
+        let stale = (phase.starts_with("generation") || matches!(phase, "approval" | "focus"))
+            && contexts.len() == 1;
+        if stale && !matches!(phase, "approval" | "focus") {
+            generated_service.store(generator_change(), Ordering::Release);
+        }
+        (
+            "application/json".to_owned(),
+            json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant",
+                "content":if stale {"stale text"} else {"fresh text"}}}]})
+            .to_string(),
+        )
+    });
+    let input_events = Arc::clone(&page.events);
+    let decision_service = Arc::clone(&serviced);
+    let mut decisions = 0;
+    let adapter = Adapter::new(move |options| {
+        decisions += 1;
+        assert!(decisions <= 4, "unexpected repeated decisions: {options:?}");
+        if (phase.starts_with("decision") || phase == "reload") && decisions == 1 {
+            decision_service.store(change_context(), Ordering::Release);
+        }
+        let filled = input_events
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|event| event["value"].as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-        assert_eq!(values, ["fresh text"], "{phase}: {result}");
-        assert_eq!(result["usage"]["steps"], 1, "{phase}: {result}");
-        assert_eq!(
-            result["reason"], "completed_unverified",
-            "{phase}: {result}"
+            .any(|event| event["value"].is_string());
+        let prefix = if filled { "DONE" } else { "Fill \"Note\"" };
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with(prefix))
+            .unwrap_or_else(|| panic!("{options:?}"))
+    });
+    let mut client =
+        adapter.client_with_text(Some(&temporary), Some(&format!("{}/text", helper.url)));
+    let mut request = page.request("Write fresh text in Note", json!({}));
+    request["checks"] = json!([]);
+    request["limits"]["max_provider_calls"] = json!(8);
+    let admission_profile = temporary.clone();
+    let admission_url = format!("{}/", page.server.url);
+    let mut admissions = 0;
+    let run = run_answering(&mut client, request, |_, _| {
+        admissions += 1;
+        if phase == "approval" && admissions == 1 {
+            evaluate_owned_chrome(
+                &admission_profile,
+                &admission_url,
+                "instructions.textContent='new instructions';true",
+            );
+            serviced.store(true, Ordering::Release);
+        }
+        json!({"action":"accept","content":{"reviewed":true}})
+    });
+    let result = run.result;
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+    assert!(serviced.load(Ordering::Acquire), "{phase}: {result}");
+    let contexts = helper_contexts.lock().unwrap();
+    if phase == "focus" {
+        let events = page.events.lock().unwrap();
+        assert!(
+            events.iter().any(|event| event == "focused"),
+            "focus was not reached: {result}"
         );
+        assert!(
+            !events.iter().any(|event| event["value"].is_string()),
+            "{events:?}; {result}"
+        );
+        assert_eq!(contexts.len(), 1, "{result}");
+        assert_eq!(adapter.decisions.lock().unwrap().len(), 1, "{result}");
+        assert_eq!(result["usage"]["calls"], 2, "{result}");
+        assert_eq!(result["reason"], "action_outcome_unknown", "{result}");
+        return;
     }
+    if phase == "approval" {
+        assert_eq!(admissions, 2, "new value requires fresh approval: {result}");
+    }
+    let expected_helpers = if phase.starts_with("generation") || phase == "approval" {
+        2
+    } else {
+        1
+    };
+    assert_eq!(
+        contexts.len(),
+        expected_helpers,
+        "{phase}: {contexts:?}; {result}"
+    );
+    if phase == "decision" {
+        assert!(contexts[0].contains("new instructions"), "{contexts:?}");
+        assert!(!contexts[0].contains("old instructions"), "{contexts:?}");
+    } else if matches!(phase, "generation" | "approval") {
+        assert!(contexts[0].contains("old instructions"), "{contexts:?}");
+        assert!(contexts[1].contains("new instructions"), "{contexts:?}");
+    }
+    let expected_decisions = if phase == "unchanged" { 2 } else { 3 };
+    assert_eq!(
+        adapter.decisions.lock().unwrap().len(),
+        expected_decisions,
+        "{phase}: {result}"
+    );
+    let values = page
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["value"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    assert_eq!(values, ["fresh text"], "{phase}: {result}");
+    assert_eq!(result["usage"]["steps"], 1, "{phase}: {result}");
+    assert_eq!(
+        result["reason"], "completed_unverified",
+        "{phase}: {result}"
+    );
 }
 
 #[test]
@@ -2255,38 +2308,43 @@ fn stale_finish_during_decision(steps: u32, finish: &'static str) {
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
 fn simple_scroll_reobserves_a_changed_document_without_charging_input() {
-    let page = Page::new(r#"<!doctype html><body style="height:3000px">Top</body>"#);
-    let temporary = std::env::temp_dir().join(format!("simple-stale-wheel-{}", std::process::id()));
-    std::fs::create_dir(&temporary).unwrap();
-    let profile = temporary.clone();
-    let url = format!("{}/", page.server.url);
-    let adapter = Adapter::new(move |options| {
-        evaluate_owned_chrome(
-            &profile,
-            &url,
-            "history.replaceState({}, '', '/other');true",
+    for prefix in ["Scroll down", "Check \"Show options\""] {
+        let page = Page::new(
+            r#"<!doctype html><body style="height:3000px">Top<label><input type="checkbox">Show options</label></body>"#,
         );
-        options
-            .iter()
-            .position(|(_, label)| label.starts_with("Scroll down"))
-            .unwrap()
-    });
-    let mut client = adapter.client_with_tmpdir(Some(&temporary));
-    let mut request = page.request("Scroll down to the next section", json!({}));
-    request["checks"] = json!([]);
-    let result = run(&mut client, request, &[]).result;
-    drop(client);
-    std::fs::remove_dir_all(temporary).unwrap();
-    assert_eq!(result["usage"]["steps"], 0, "{result}");
-    assert_eq!(result["usage"]["calls"], 1, "{result}");
-    assert!(
-        evidence_records(&result)
-            .iter()
-            .any(|line| *line == "recovery:observe_and_repropose"),
-        "{result}"
-    );
-    // The fresh observation must reject the unexpected URL before another decision.
-    assert_eq!(result["reason"], "action_outcome_unknown", "{result}");
+        let temporary =
+            std::env::temp_dir().join(format!("simple-stale-wheel-{}", std::process::id()));
+        std::fs::create_dir(&temporary).unwrap();
+        let profile = temporary.clone();
+        let url = format!("{}/", page.server.url);
+        let adapter = Adapter::new(move |options| {
+            evaluate_owned_chrome(
+                &profile,
+                &url,
+                "history.replaceState({}, '', '/other');true",
+            );
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with(prefix))
+                .unwrap()
+        });
+        let mut client = adapter.client_with_tmpdir(Some(&temporary));
+        let mut request = page.request("Scroll down to the next section", json!({}));
+        request["checks"] = json!([]);
+        let result = run(&mut client, request, &[]).result;
+        drop(client);
+        std::fs::remove_dir_all(temporary).unwrap();
+        assert_eq!(result["usage"]["steps"], 0, "{result}");
+        assert_eq!(result["usage"]["calls"], 1, "{result}");
+        assert!(
+            evidence_records(&result)
+                .iter()
+                .any(|line| *line == "recovery:observe_and_repropose"),
+            "{result}"
+        );
+        // The fresh observation must reject the unexpected URL before another decision.
+        assert_eq!(result["reason"], "action_outcome_unknown", "{result}");
+    }
 }
 
 #[test]

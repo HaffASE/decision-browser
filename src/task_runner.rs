@@ -1,6 +1,6 @@
 use crate::browser::{
-    BrowserResult, ExistingTabPresentation, LinkWait, MatrixPage, NetworkGuardCommandError,
-    RecoveryEvidence, RouteReconciliation, browser_diagnostics,
+    ActionPrecondition, BrowserResult, ExistingTabPresentation, LinkWait, MatrixPage,
+    NetworkGuardCommandError, RecoveryEvidence, RouteReconciliation, browser_diagnostics,
     run_existing_task_scenario_with_presentation, run_extraction_scenario, run_navigation_scenario,
     run_task_scenario,
 };
@@ -2075,11 +2075,8 @@ pub(crate) fn execute_with_existing_tab(
                             .ok_or("observation_failed")?;
                         let session = session.as_ref().ok_or("text_helper_unavailable")?;
                         if simple {
-                            generated_fill = Some(page.bind_generated_fill(
-                                &snapshot,
-                                choice,
-                                &|| alive(deadline),
-                            )?);
+                            generated_fill =
+                                Some(MatrixPage::generated_fill_binding(&snapshot, choice));
                         }
                         // A choice and the value generated for it are separate
                         // requests. Neither may act on stale instructions.
@@ -2088,7 +2085,8 @@ pub(crate) fn execute_with_existing_tab(
                             let Some(fill) = &generated_fill else {
                                 return Ok(true);
                             };
-                            let current = page.generated_fill_matches(fill, &|| alive(deadline))?;
+                            let current =
+                                page.generated_fill_matches(fill, false, &|| alive(deadline))?;
                             if !current && !std::mem::take(&mut reobserve_available) {
                                 return reject("action_outcome_unknown");
                             }
@@ -2136,7 +2134,16 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     action_attempt += 1;
                     let action_ordinal = action_attempt;
-                    let action_precondition = preparation.precondition(&snapshot, &selected);
+                    let action_precondition = match (
+                        preparation.precondition(&snapshot, &selected),
+                        generated_fill,
+                    ) {
+                        (None, Some(fill)) => Some(ActionPrecondition::GeneratedFill(fill)),
+                        (condition, None) => condition,
+                        (Some(_), Some(_)) => {
+                            return reject("target semantics changed after snapshot");
+                        }
+                    };
                     let mut action_trace = None;
                     if let Some(evidence) =
                         preparation.evidence(action_ordinal, snapshot_sequence, &selected)
@@ -2212,7 +2219,7 @@ pub(crate) fn execute_with_existing_tab(
                             revalidating.set(true);
                             let revalidated = page.revalidate_action_approval(
                                 approval,
-                                generated_fill.as_ref(),
+                                action_precondition.as_ref(),
                                 &guard,
                             );
                             #[cfg(test)]

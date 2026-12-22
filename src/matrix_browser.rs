@@ -143,6 +143,7 @@ pub(crate) struct FormActionPrecondition {
 pub(crate) enum ActionPrecondition {
     Form(FormActionPrecondition),
     Controls(Vec<Value>),
+    GeneratedFill(GeneratedFill),
 }
 
 #[derive(Debug)]
@@ -237,6 +238,21 @@ fn at_browser_stage(
     diagnosed_error(stage, code, cause)
 }
 
+fn destroyed_context(error: &(dyn Error + 'static)) -> bool {
+    error
+        .downcast_ref::<CdpProtocolError>()
+        .is_some_and(|error| {
+            error.code == Some(-32000)
+                && matches!(
+                    error.detail["message"].as_str(),
+                    Some(
+                        "Cannot find context with specified id"
+                            | "Execution context was destroyed."
+                    )
+                )
+        })
+}
+
 fn initial_navigation_error(error: &Value) -> Box<dyn Error + Send + Sync> {
     let code = match error.as_str() {
         Some(SOCKET_NOT_CONNECTED) => "socket_not_connected",
@@ -304,12 +320,10 @@ struct ExtractionCapture {
     generation: u64,
 }
 
-pub(crate) struct GeneratedFill<'a> {
-    snapshot: &'a Value,
-    choice: &'a Value,
-    world: i64,
-    loader: String,
-    targets_token: String,
+#[derive(Clone, Debug)]
+pub(crate) struct GeneratedFill {
+    text: String,
+    choice: Value,
 }
 
 /// Renderer identity retained only by the driver while a human reviews a step.
@@ -1821,66 +1835,50 @@ impl MatrixPage {
         .map_err(|error| at_browser_stage(stage, "snapshot_failed", error))
     }
 
-    // Retain the original resolver across observations. A moved element
-    // keeps its ID but no longer has the same parents, form owner or slot.
-    fn retain_observed_targets(
-        &mut self,
-        guard: &dyn Fn() -> BrowserResult<()>,
-    ) -> BrowserResult<String> {
-        let token = APPROVAL_TARGET_TOKEN
-            .fetch_add(1, Ordering::Relaxed)
-            .to_string();
-        let binding = format!(
-            "(globalThis.__matrixApprovalTargets = {{token:{}, target:globalThis.__matrixTarget}}, true)",
-            serde_json::to_string(&token)?
-        );
-        self.eval_until(&binding, self.cdp.deadline, guard)?;
-        Ok(token)
-    }
-
-    pub(crate) fn bind_generated_fill<'a>(
-        &mut self,
-        snapshot: &'a Value,
-        choice: &'a Value,
-        guard: &dyn Fn() -> BrowserResult<()>,
-    ) -> BrowserResult<GeneratedFill<'a>> {
-        let (world, loader) = self
-            .observation_context()
-            .ok_or_else(|| failure("document changed before input"))?;
-        Ok(GeneratedFill {
-            snapshot,
-            choice,
-            world,
-            loader: loader.to_owned(),
-            targets_token: self.retain_observed_targets(guard)?,
-        })
+    pub(crate) fn generated_fill_binding(snapshot: &Value, choice: &Value) -> GeneratedFill {
+        GeneratedFill {
+            text: snapshot["text"].as_str().unwrap_or_default().to_owned(),
+            choice: choice.clone(),
+        }
     }
 
     pub(crate) fn generated_fill_matches(
         &mut self,
-        fill: &GeneratedFill<'_>,
+        fill: &GeneratedFill,
+        focused: bool,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<bool> {
-        let current = self.snapshot_guarded(guard)?;
-        if self.observation_context() != Some((fill.world, fill.loader.as_str()))
-            || current["url"] != fill.snapshot["url"]
-            || current["oversized"] == true
-            || current["text"] != fill.snapshot["text"]
-            || !self.observed_choices.contains(fill.choice)
-        {
+        let deadline = self
+            .cdp
+            .deadline
+            .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
+        self.cdp
+            .wait_for_network(deadline, guard, NetworkWait::Resume)?;
+        // Check the frame before using a possibly destroyed execution context.
+        if !self.navigation_frame_matches(deadline, guard)? {
             return Ok(false);
         }
-        let token = serde_json::to_string(&fill.targets_token)?;
+        let goal = serde_json::to_string(&self.navigation_goal)?;
         let id = serde_json::to_string(&fill.choice["id"])?;
         let check = format!(
             r#"(() => {{
-                const saved = globalThis.__matrixApprovalTargets;
-                if (saved?.token !== {token}) return false;
-                const original = saved.target({id});
-                return !!original && original === globalThis.__matrixTarget({id});
+                const original = globalThis.__matrixTarget?.({id});
+                if (!original || ({focused} && !globalThis.__matrixHasFocus(original))) return null;
+                return {OBSERVE}({goal}, true);
             }})()"#
         );
-        Ok(self.eval_until(&check, self.cdp.deadline, guard)? == true && self.cdp.still_settled())
+        let current = match self.eval_until(&check, deadline, guard) {
+            Err(error) if destroyed_context(error.as_ref()) => return Ok(false),
+            result => result?,
+        };
+        Ok(current["url"] == self.observed_url
+            && current["oversized"] == false
+            && current["text"] == fill.text
+            && current["choices"]
+                .as_array()
+                .is_some_and(|choices| choices.contains(&fill.choice))
+            && self.navigation_frame_matches(deadline, guard)?
+            && self.cdp.still_settled())
     }
 
     fn observation_stage(&self) -> &'static str {
@@ -1940,7 +1938,18 @@ impl MatrixPage {
         // Keep the original target resolver through the approval refresh. Its
         // descriptors retain each supporting control's document and lineage.
         let targets_token = if matches!(precondition, Some(ActionPrecondition::Controls(_))) {
-            Some(self.retain_observed_targets(guard)?)
+            let token = APPROVAL_TARGET_TOKEN
+                .fetch_add(1, Ordering::Relaxed)
+                .to_string();
+            self.eval_until(
+                &format!(
+                    "(globalThis.__matrixApprovalTargets = {{token:{}, target:globalThis.__matrixTarget}}, true)",
+                    serde_json::to_string(&token)?
+                ),
+                self.cdp.deadline,
+                guard,
+            )?;
+            Some(token)
         } else {
             None
         };
@@ -1961,14 +1970,14 @@ impl MatrixPage {
     pub(crate) fn revalidate_action_approval(
         &mut self,
         approval: &ActionApproval,
-        generated: Option<&GeneratedFill<'_>>,
+        precondition: Option<&ActionPrecondition>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         self.action_approval = None;
         (|| {
             guard()?;
-            if let Some(fill) = generated {
-                if !self.generated_fill_matches(fill, guard)? {
+            if let Some(ActionPrecondition::GeneratedFill(fill)) = precondition {
+                if !self.generated_fill_matches(fill, false, guard)? {
                     return Err(failure("target semantics changed after snapshot"));
                 }
             } else {
@@ -2416,22 +2425,7 @@ impl MatrixPage {
             Ok(value) => Ok(value == true),
             // A successful native navigation destroys the isolated world and
             // its listener. A blocked native default cannot cause that navigation.
-            Err(error)
-                if error
-                    .downcast_ref::<CdpProtocolError>()
-                    .is_some_and(|error| {
-                        error.code == Some(-32000)
-                            && matches!(
-                                error.detail["message"].as_str(),
-                                Some(
-                                    "Cannot find context with specified id"
-                                        | "Execution context was destroyed."
-                                )
-                            )
-                    }) =>
-            {
-                Ok(false)
-            }
+            Err(error) if destroyed_context(error.as_ref()) => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -2722,7 +2716,7 @@ impl MatrixPage {
             {
                 // Decision-time servicing can leave a write unfinished. Drain
                 // it and check the document before sampling the input target.
-                self.revalidate_navigation_guarded(guard)?;
+                self.revalidate_navigation_at("action_dispatch", guard)?;
             }
             // Navigation scrolls sample their position just before input.
             let probe = if operation == "scroll" && self.cdp.track_announcements {
@@ -2897,16 +2891,26 @@ impl MatrixPage {
             self.cdp.evaluate("location.href", &self.session)?
         };
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
-        let action_precondition = precondition
-            .map(|precondition| match precondition {
-                ActionPrecondition::Form(precondition) => {
-                    self.form_precondition_expression(operation, target, value, precondition)
-                }
-                ActionPrecondition::Controls(controls) => self.controls_precondition_expression(
+        let action_precondition = match precondition {
+            Some(ActionPrecondition::Form(condition)) => {
+                Some(self.form_precondition_expression(operation, target, value, condition)?)
+            }
+            Some(ActionPrecondition::Controls(controls)) => {
+                Some(self.controls_precondition_expression(
                     operation, target, value, controls, approval, guard,
-                ),
-            })
-            .transpose()?;
+                )?)
+            }
+            Some(ActionPrecondition::GeneratedFill(fill)) => {
+                if operation != "fill"
+                    || fill.choice["id"] != target
+                    || !self.generated_fill_matches(fill, false, guard)?
+                {
+                    return Err(failure("target semantics changed after snapshot"));
+                }
+                None
+            }
+            None => None,
+        };
         self.check_action_precondition(
             action_precondition.as_deref(),
             Instant::now() + COMMAND_TIMEOUT,
@@ -3028,17 +3032,31 @@ impl MatrixPage {
                             {
                                 return Err(failure("fill target is not editable"));
                             }
+                            let check_field = |page: &mut Self| -> BrowserResult<()> {
+                                if let Some(ActionPrecondition::GeneratedFill(fill)) = precondition
+                                    && !page.generated_fill_matches(fill, true, guard)?
+                                {
+                                    return Err(failure("target semantics changed after snapshot"));
+                                }
+                                if editable
+                                    || matches!(
+                                        precondition,
+                                        Some(ActionPrecondition::GeneratedFill(_))
+                                    )
+                                {
+                                    page.check_editable_focus(
+                                        &element,
+                                        &geometry_expression,
+                                        &geometry,
+                                    )?;
+                                }
+                                Ok(())
+                            };
                             self.focus(target, guard)?;
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
-                            if editable {
-                                self.check_editable_focus(
-                                    &element,
-                                    &geometry_expression,
-                                    &geometry,
-                                )?;
-                            }
+                            check_field(self)?;
                             self.begin_input("before_key_down", guard)?;
                             self.cdp.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":"a","code":"KeyA","modifiers":if cfg!(target_os="macos"){4}else{2},"commands":["selectAll"]}), Some(&self.session))?;
                             self.begin_input("before_key_up", guard)?;
@@ -3048,13 +3066,7 @@ impl MatrixPage {
                                 Some(&self.session),
                             )?;
                             self.input_release_acknowledged = true;
-                            if editable {
-                                self.check_editable_focus(
-                                    &element,
-                                    &geometry_expression,
-                                    &geometry,
-                                )?;
-                            }
+                            check_field(self)?;
                             self.begin_input("before_insert_text", guard)?;
                             self.cdp.call(
                                 "Input.insertText",
@@ -3294,11 +3306,18 @@ impl MatrixPage {
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        self.revalidate_navigation_at(self.observation_stage(), guard)
+    }
+
+    fn revalidate_navigation_at(
+        &mut self,
+        stage: &'static str,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         let deadline = self
             .cdp
             .deadline
             .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
-        let stage = self.observation_stage();
         loop {
             let started = Instant::now();
             let drained = self
@@ -3309,7 +3328,12 @@ impl MatrixPage {
             let started = Instant::now();
             let live = self.check_navigation_document(deadline, guard);
             self.timings.verify += started.elapsed();
-            live.map_err(|error| at_browser_stage(stage, "public_checks_failed", error))?;
+            live.map_err(|error| {
+                if stage == "action_dispatch" && destroyed_context(error.as_ref()) {
+                    return failure("document changed before input");
+                }
+                at_browser_stage(stage, "public_checks_failed", error)
+            })?;
             if self.cdp.still_settled() {
                 return guard();
             }
