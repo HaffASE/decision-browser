@@ -1978,15 +1978,43 @@ fn simple_generated_text_stops_after_focus_changes_instructions() {
     generated_text_observes_current_page("focus");
 }
 
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_generated_text_accepts_native_focus_resize() {
+    generated_text_observes_current_page("resize");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_generated_text_accepts_an_unrelated_form_becoming_visible() {
+    generated_text_observes_current_page("form-order");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_generated_text_rejects_focus_redirected_to_another_field() {
+    generated_text_observes_current_page("redirect");
+}
+
 fn generated_text_observes_current_page(phase: &'static str) {
-    let field = if phase.contains("lineage") {
+    let field = if phase == "resize" {
+        r#"<style>input{width:120px}input:focus{width:240px}</style><input id="note" aria-label="Note">"#
+    } else if phase == "form-order" {
+        r#"<style>#extra{display:none;position:absolute;top:240px}body:focus-within #extra{display:block}</style>
+           <form id="extra"><input aria-label="Extra"></form><form><input id="note" aria-label="Note"></form>"#
+    } else if phase == "redirect" {
+        r#"<input id="note" aria-label="Note"><input id="other" aria-label="Other">"#
+    } else if phase.contains("lineage") {
         r#"<div id="left"><textarea id="note" aria-label="Note"></textarea></div><div id="right"></div>"#
     } else if phase == "approval" {
         r#"<div id="note" role="textbox" contenteditable="true" aria-label="Note"></div>"#
     } else {
         r#"<label>Note<textarea id="note"></textarea></label>"#
     };
-    let focus_handler = if phase == "focus" {
+    let focus_handler = if phase == "redirect" {
+        r#"note.onfocus=()=>{other.focus(); fetch('/event',{method:'POST',body:'"focused"'});};
+        other.oninput=()=>fetch('/event',{method:'POST',body:JSON.stringify({value:other.value})});"#
+    } else if phase == "focus" {
         "note.onfocus=()=>{instructions.textContent='new instructions';fetch('/event',{method:'POST',body:'\"focused\"'});};"
     } else {
         ""
@@ -1996,7 +2024,8 @@ fn generated_text_observes_current_page(phase: &'static str) {
             {field}<script>{focus_handler}note.oninput=()=>fetch('/event',{{method:'POST',
                 body:JSON.stringify({{value:note.value ?? note.innerText}})}});</script>"#
     ));
-    let temporary = std::env::temp_dir().join(format!("simple-text-{}", std::process::id()));
+    let temporary =
+        std::env::temp_dir().join(format!("simple-text-{}-{phase}", std::process::id()));
     std::fs::create_dir(&temporary).unwrap();
     let profile = temporary.clone();
     let url = format!("{}/", page.server.url);
@@ -2058,7 +2087,10 @@ fn generated_text_observes_current_page(phase: &'static str) {
     let generator_change = Arc::clone(&change_context);
     let helper_contexts = Arc::new(Mutex::new(Vec::new()));
     let recorded_contexts = Arc::clone(&helper_contexts);
-    let serviced = Arc::new(AtomicBool::new(matches!(phase, "unchanged" | "focus")));
+    let unchanged = matches!(phase, "unchanged" | "resize" | "form-order");
+    let serviced = Arc::new(AtomicBool::new(
+        unchanged || matches!(phase, "focus" | "redirect"),
+    ));
     let generated_service = Arc::clone(&serviced);
     let helper = Loopback::serve(move |path, body| {
         assert_eq!(path, "/text");
@@ -2125,7 +2157,7 @@ fn generated_text_observes_current_page(phase: &'static str) {
     std::fs::remove_dir_all(temporary).unwrap();
     assert!(serviced.load(Ordering::Acquire), "{phase}: {result}");
     let contexts = helper_contexts.lock().unwrap();
-    if phase == "focus" {
+    if matches!(phase, "focus" | "redirect") {
         let events = page.events.lock().unwrap();
         assert!(
             events.iter().any(|event| event == "focused"),
@@ -2161,7 +2193,7 @@ fn generated_text_observes_current_page(phase: &'static str) {
         assert!(contexts[0].contains("old instructions"), "{contexts:?}");
         assert!(contexts[1].contains("new instructions"), "{contexts:?}");
     }
-    let expected_decisions = if phase == "unchanged" { 2 } else { 3 };
+    let expected_decisions = if unchanged { 2 } else { 3 };
     assert_eq!(
         adapter.decisions.lock().unwrap().len(),
         expected_decisions,
@@ -2185,7 +2217,11 @@ fn generated_text_observes_current_page(phase: &'static str) {
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
 fn simple_input_waits_for_a_post_started_during_the_decision() {
-    for delay in [Duration::from_millis(700), Duration::from_secs(4)] {
+    for (delay, generated) in [
+        (Duration::from_millis(700), false),
+        (Duration::from_secs(4), false),
+        (Duration::from_secs(4), true),
+    ] {
         let pending = Arc::new(AtomicBool::new(false));
         let received = Arc::clone(&pending);
         let clicks = Arc::new(Mutex::new(Vec::new()));
@@ -2206,6 +2242,7 @@ fn simple_input_waits_for_a_post_started_during_the_decision() {
             _ => {
                 let html = r#"<!doctype html>
                     <label><input type="checkbox" id="option">Show options</label>
+                    <textarea aria-label="Note"></textarea>
                     <script>option.onclick=()=>fetch('/event',{
                         method:'POST',body:'"clicked"'});</script>"#;
                 ("text/html".to_owned(), html.to_owned())
@@ -2233,7 +2270,11 @@ fn simple_input_waits_for_a_post_started_during_the_decision() {
                     pending.load(Ordering::Acquire),
                     "POST did not reach the server"
                 );
-                "Check \"Show options\""
+                if generated {
+                    "Fill \"Note\""
+                } else {
+                    "Check \"Show options\""
+                }
             } else {
                 "DONE"
             };
@@ -2242,7 +2283,8 @@ fn simple_input_waits_for_a_post_started_during_the_decision() {
                 .position(|(_, label)| label.starts_with(prefix))
                 .unwrap_or_else(|| panic!("{options:?}"))
         });
-        let mut client = adapter.client_with_tmpdir(Some(&temporary));
+        let endpoint = format!("{}/text", server.url);
+        let mut client = adapter.client_with_text(Some(&temporary), generated.then_some(&endpoint));
         let request = json!({"start_url":format!("{}/",server.url),
             "goal":"Show options", "values":{}, "checks":[], "privacy":{},
             "limits":{"max_seconds":15,"max_steps":3,"max_provider_calls":3}});
@@ -2251,6 +2293,15 @@ fn simple_input_waits_for_a_post_started_during_the_decision() {
         std::fs::remove_dir_all(temporary).unwrap();
         assert!(!adapter.decisions.lock().unwrap().is_empty(), "{result}");
         assert!(clicks.lock().unwrap().is_empty(), "{result}");
+        if generated {
+            assert_eq!(result["usage"]["calls"], 1, "{result}");
+            assert!(
+                evidence_records(&result)
+                    .iter()
+                    .any(|line| line.ends_with("code=network_settlement_timeout")),
+                "{result}"
+            );
+        }
         assert_eq!(result["usage"]["steps"], 0, "{result}");
     }
 }

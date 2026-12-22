@@ -326,6 +326,26 @@ pub(crate) struct GeneratedFill {
     choice: Value,
 }
 
+impl GeneratedFill {
+    fn matches_choice(&self, current: &Value) -> bool {
+        if current == &self.choice {
+            return true;
+        }
+        // formOwner is numbered in visibility order in each snapshot.
+        // The stable nativeFormId and original target resolver still bind
+        // the field to the actual form.
+        if current["id"] != self.choice["id"]
+            || !self.choice["nativeFormId"].is_u64()
+            || !current["formOwner"].is_u64()
+        {
+            return false;
+        }
+        let mut normalized = current.clone();
+        normalized["formOwner"] = self.choice["formOwner"].clone();
+        normalized == self.choice
+    }
+}
+
 /// Renderer identity retained only by the driver while a human reviews a step.
 #[derive(Clone)]
 pub(crate) struct ActionApproval {
@@ -1842,7 +1862,17 @@ impl MatrixPage {
         }
     }
 
-    pub(crate) fn generated_fill_matches(
+    pub(crate) fn revalidate_generated_choice(
+        &mut self,
+        fill: &GeneratedFill,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
+        let stage = self.observation_stage();
+        self.generated_fill_matches(fill, false, guard)
+            .map_err(|error| at_browser_stage(stage, "snapshot_failed", error))
+    }
+
+    fn generated_fill_matches(
         &mut self,
         fill: &GeneratedFill,
         focused: bool,
@@ -1876,7 +1906,7 @@ impl MatrixPage {
             && current["text"] == fill.text
             && current["choices"]
                 .as_array()
-                .is_some_and(|choices| choices.contains(&fill.choice))
+                .is_some_and(|choices| choices.iter().any(|choice| fill.matches_choice(choice)))
             && self.navigation_frame_matches(deadline, guard)?
             && self.cdp.still_settled())
     }
@@ -3038,12 +3068,9 @@ impl MatrixPage {
                                 {
                                     return Err(failure("target semantics changed after snapshot"));
                                 }
-                                if editable
-                                    || matches!(
-                                        precondition,
-                                        Some(ActionPrecondition::GeneratedFill(_))
-                                    )
-                                {
+                                // The fresh observation checks native focus and
+                                // hit testing. Native inputs can resize on focus.
+                                if editable {
                                     page.check_editable_focus(
                                         &element,
                                         &geometry_expression,

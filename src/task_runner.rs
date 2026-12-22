@@ -2086,7 +2086,7 @@ pub(crate) fn execute_with_existing_tab(
                                 return Ok(true);
                             };
                             let current =
-                                page.generated_fill_matches(fill, false, &|| alive(deadline))?;
+                                page.revalidate_generated_choice(fill, &|| alive(deadline))?;
                             if !current && !std::mem::take(&mut reobserve_available) {
                                 return reject("action_outcome_unknown");
                             }
