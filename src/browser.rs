@@ -212,10 +212,9 @@ impl NetworkWait<'_> {
             && route.committed_loader.is_none()
         {
             if route.scripted_route == ScriptedRoute::Unseen {
-                // A click report alone cannot prove document navigation.
-                // A handler can remove href without cancelling the event.
-                return route.network_id.is_some()
-                    || now.duration_since(*start) >= SCRIPTED_ROUTE_WINDOW;
+                // A click can lose its href and a document request can
+                // return 204. Neither proves the source was replaced.
+                return now.duration_since(*start) >= SCRIPTED_ROUTE_WINDOW;
             }
             // Keep the render allowance across document.open() and later
             // changes. The first snapshot must still confirm the live URL.
@@ -3791,8 +3790,8 @@ mod cdp_probe_tests {
         }}));
         assert!(!click.quiet_window_complete(idle, start, Some(&native)));
         native.network_id = Some("request".into());
-        assert!(click.quiet_window_complete(idle, start, Some(&native)));
-        native.network_id = None;
+        assert!(!click.quiet_window_complete(idle, start, Some(&native)));
+        assert!(click.quiet_window_complete(start + SCRIPTED_ROUTE_WINDOW, start, Some(&native)));
         native.committed_loader = Some("new".into());
         assert!(click.quiet_window_complete(idle, start, Some(&native)));
         let prevented = json!({"method":"Runtime.bindingCalled","params":{

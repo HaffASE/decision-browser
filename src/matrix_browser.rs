@@ -7213,6 +7213,7 @@ mod tests {
         Cancel,
         StopPropagation,
         RemoveHref,
+        CaptureWithNoContent,
     }
 
     #[test]
@@ -7242,6 +7243,12 @@ mod tests {
         scripted_link_with_deferred_content(400, 100, LinkHandler::RemoveHref)
     }
 
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_wait_for_history_after_a_fast_204() -> BrowserResult<()> {
+        scripted_link_with_deferred_content(400, 300, LinkHandler::CaptureWithNoContent)
+    }
+
     fn scripted_link_with_deferred_content(
         route_ms: u32,
         render_ms: u32,
@@ -7257,22 +7264,26 @@ mod tests {
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
-                let capture = matches!(handler, LinkHandler::StopPropagation);
+                let no_content = matches!(handler, LinkHandler::CaptureWithNoContent);
+                let capture = no_content || matches!(handler, LinkHandler::StopPropagation);
                 let remove_href = matches!(handler, LinkHandler::RemoveHref);
                 page.eval(&format!(
-                    "globalThis.delays = [{route_ms}, {render_ms}, {capture}, {remove_href}]"
+                    "globalThis.delays = [{route_ms}, {render_ms}, {capture}, {remove_href}, {no_content}]"
                 ))?;
                 page.eval(
                     r#"(() => {
-                    const [routeDelay, renderDelay, capture, removeHref] = globalThis.delays;
+                    const [routeDelay, renderDelay, capture, removeHref, noContent] = globalThis.delays;
+                    const link = document.querySelector('a');
+                    if (noContent) link.href = '/empty-route';
+                    const destination = link.pathname;
                     globalThis.clicks = 0;
                     const handle = event => {
                         ++globalThis.clicks;
                         if (removeHref) event.currentTarget.removeAttribute('href');
-                        else event.preventDefault();
+                        else if (!noContent) event.preventDefault();
                         if (capture) event.stopPropagation();
                         const render = () => {
-                            history.pushState({}, '', '/route-destination');
+                            history.pushState({}, '', destination);
                             document.body.textContent = 'Loading';
                             setTimeout(() => { document.body.textContent = 'Details loaded'; }, renderDelay);
                         };
@@ -7280,12 +7291,17 @@ mod tests {
                         else render();
                     };
                     if (capture) window.addEventListener('click', handle, true);
-                    else document.querySelector('a').onclick = handle;
+                    else link.onclick = handle;
                     return true;
                 })()"#,
                 )?;
                 let target = offered_control(&page.snapshot()?, "Details")?.unwrap();
-                let expected = format!("{}/route-destination", server.url);
+                let path = if no_content {
+                    "/empty-route"
+                } else {
+                    "/route-destination"
+                };
+                let expected = format!("{}{path}", server.url);
                 let before = page.phase_timings();
                 page.act_guarded_with_precondition(
                     "click",
@@ -7301,6 +7317,13 @@ mod tests {
                 let route = page.cdp.route_navigation.as_ref().unwrap();
                 if capture {
                     assert_eq!(route.click_reports, 0);
+                }
+                if no_content {
+                    assert!(route.network_id.is_some());
+                    assert_eq!(
+                        server.route_hits.load(std::sync::atomic::Ordering::Acquire),
+                        1
+                    );
                 }
                 if !remove_href {
                     assert!(!route.native_default_click);
