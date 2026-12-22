@@ -201,6 +201,7 @@ impl NetworkWait<'_> {
         now: Instant,
         since: Instant,
         route: Option<&RouteNavigation>,
+        queue_drained: bool,
     ) -> bool {
         let quiet = now.duration_since(since);
         if quiet < NETWORK_QUIET_WINDOW {
@@ -211,15 +212,19 @@ impl NetworkWait<'_> {
             && route.unchecked
             && route.committed_loader.is_none()
         {
-            if route.scripted_route == ScriptedRoute::Unseen {
-                // A click can lose its href and a document request can
-                // return 204. Neither proves the source was replaced.
-                return now.duration_since(*start) >= SCRIPTED_ROUTE_WINDOW;
+            let elapsed = now.duration_since(*start);
+            // Bound the extra wait even under continuous unrelated events.
+            if elapsed >= SCRIPTED_ROUTE_WINDOW + SCRIPTED_RENDER_WINDOW {
+                return true;
             }
-            // Keep the render allowance across document.open() and later
-            // changes. The first snapshot must still confirm the live URL.
-            return quiet >= SCRIPTED_RENDER_WINDOW
-                || now.duration_since(*start) >= SCRIPTED_ROUTE_WINDOW + SCRIPTED_RENDER_WINDOW;
+            // A queued history event may follow an unrelated CDP message.
+            // A request can return 204, and a hover or an early script can
+            // visit the destination and return before the click takes effect.
+            let reached = route.scripted_route == ScriptedRoute::Current;
+            let visited = route.scripted_route != ScriptedRoute::Unseen;
+            return queue_drained
+                && (reached || elapsed >= SCRIPTED_ROUTE_WINDOW)
+                && (!visited || quiet >= SCRIPTED_RENDER_WINDOW);
         }
         true
     }
@@ -1918,6 +1923,7 @@ impl Cdp {
                             Instant::now(),
                             t,
                             self.route_navigation.as_ref(),
+                            true,
                         )
                     }) && self.drained_after_quiet_window()
                     {
@@ -1955,6 +1961,7 @@ impl Cdp {
                             Instant::now(),
                             t,
                             self.route_navigation.as_ref(),
+                            false,
                         )
                     })
                 {
@@ -3782,58 +3789,101 @@ mod cdp_probe_tests {
         let start = Instant::now();
         let click = NetworkWait::Navigation(start);
         let idle = start + NETWORK_QUIET_WINDOW;
-        assert!(click.quiet_window_complete(idle, start, None));
-        assert!(!click.quiet_window_complete(idle, start, Some(&route)));
+        assert!(click.quiet_window_complete(idle, start, None, true));
+        assert!(!click.quiet_window_complete(idle, start, Some(&route), true));
         let mut native = link_witness(true);
         native.observe(&json!({"method":"Runtime.bindingCalled","params":{
             "executionContextId":7,"name":"action-binding","payload":"native_default_click"
         }}));
-        assert!(!click.quiet_window_complete(idle, start, Some(&native)));
+        assert!(!click.quiet_window_complete(idle, start, Some(&native), true));
         native.network_id = Some("request".into());
-        assert!(!click.quiet_window_complete(idle, start, Some(&native)));
-        assert!(click.quiet_window_complete(start + SCRIPTED_ROUTE_WINDOW, start, Some(&native)));
+        assert!(!click.quiet_window_complete(idle, start, Some(&native), true));
+        assert!(click.quiet_window_complete(
+            start + SCRIPTED_ROUTE_WINDOW,
+            start,
+            Some(&native),
+            true
+        ));
         native.committed_loader = Some("new".into());
-        assert!(click.quiet_window_complete(idle, start, Some(&native)));
+        assert!(click.quiet_window_complete(idle, start, Some(&native), true));
         let prevented = json!({"method":"Runtime.bindingCalled","params":{
             "executionContextId":7,"name":"action-binding","payload":"invalid_click"
         }});
         route.observe(&prevented);
-        assert!(!click.quiet_window_complete(idle, start, Some(&route)));
-        assert!(NetworkWait::Fresh.quiet_window_complete(idle, start, Some(&route)));
-        assert!(NetworkWait::Resume.quiet_window_complete(idle, start, Some(&route)));
+        assert!(!click.quiet_window_complete(idle, start, Some(&route), true));
+        assert!(NetworkWait::Fresh.quiet_window_complete(idle, start, Some(&route), true));
+        assert!(NetworkWait::Resume.quiet_window_complete(idle, start, Some(&route), true));
         let latest = start + SCRIPTED_ROUTE_WINDOW;
         let tick = Duration::from_millis(1);
-        assert!(!click.quiet_window_complete(latest - tick, start, Some(&route)));
-        assert!(click.quiet_window_complete(latest, start, Some(&route)));
+        assert!(!click.quiet_window_complete(latest - tick, start, Some(&route), true));
+        assert!(click.quiet_window_complete(latest, start, Some(&route), true));
+        assert!(!click.quiet_window_complete(latest, start, Some(&route), false));
+        assert!(click.quiet_window_complete(
+            latest + SCRIPTED_RENDER_WINDOW,
+            start,
+            Some(&route),
+            false
+        ));
 
         let history = json!({"method":"Page.navigatedWithinDocument","params":{
             "frameId":"main","url":route.expected
         }});
         route.observe(&history);
         let rendered = idle + SCRIPTED_RENDER_WINDOW;
-        assert!(!click.quiet_window_complete(rendered - tick, idle, Some(&route)));
-        assert!(click.quiet_window_complete(rendered, idle, Some(&route)));
+        assert!(!click.quiet_window_complete(rendered - tick, idle, Some(&route), true));
+        assert!(click.quiet_window_complete(rendered, idle, Some(&route), true));
         let cap = latest + SCRIPTED_RENDER_WINDOW;
         let recent = cap - NETWORK_QUIET_WINDOW;
-        assert!(!click.quiet_window_complete(cap - tick, recent - tick, Some(&route)));
-        assert!(click.quiet_window_complete(cap, recent, Some(&route)));
-        assert!(!click.quiet_window_complete(cap, recent + tick, Some(&route)));
+        assert!(!click.quiet_window_complete(cap - tick, recent - tick, Some(&route), true));
+        assert!(click.quiet_window_complete(cap, recent, Some(&route), true));
+        assert!(!click.quiet_window_complete(cap, recent + tick, Some(&route), true));
         assert!(!route.native_navigation());
 
         let mut checked = link_witness(false);
         checked.observe(&prevented);
-        assert!(click.quiet_window_complete(idle, start, Some(&checked)));
+        assert!(click.quiet_window_complete(idle, start, Some(&checked), true));
         // A synchronous history change can precede the click report.
         let mut immediate = link_witness(true);
         immediate.observe(&history);
         immediate.observe(&prevented);
-        assert!(!click.quiet_window_complete(idle, start, Some(&immediate)));
+        assert!(!click.quiet_window_complete(idle, start, Some(&immediate), true));
         assert!(click.quiet_window_complete(
             start + SCRIPTED_RENDER_WINDOW,
             start,
-            Some(&immediate)
+            Some(&immediate),
+            true
         ));
         assert!(!immediate.native_navigation());
+    }
+
+    #[test]
+    fn transient_history_does_not_shorten_the_click_window() {
+        let mut route = link_witness(true);
+        let start = Instant::now();
+        let wait = NetworkWait::Navigation(start);
+        let history = json!({"method":"Page.navigatedWithinDocument","params":{
+            "frameId":"main","url":route.expected
+        }});
+        route.observe(&history);
+        route.observe(&json!({"method":"Page.navigatedWithinDocument","params":{
+            "frameId":"main","url":"https://example.test/"
+        }}));
+        assert!(route.scripted_route == ScriptedRoute::Left);
+        assert!(!wait.quiet_window_complete(
+            start + SCRIPTED_RENDER_WINDOW,
+            start,
+            Some(&route),
+            true
+        ));
+        let next = start + Duration::from_millis(500);
+        route.observe(&history);
+        assert!(!wait.quiet_window_complete(next + NETWORK_QUIET_WINDOW, next, Some(&route), true));
+        assert!(wait.quiet_window_complete(
+            next + SCRIPTED_RENDER_WINDOW,
+            next,
+            Some(&route),
+            true
+        ));
     }
 
     #[test]
@@ -3857,12 +3907,14 @@ mod cdp_probe_tests {
             assert!(!wait.quiet_window_complete(
                 change + NETWORK_QUIET_WINDOW,
                 change,
-                Some(&route)
+                Some(&route),
+                true
             ));
             assert!(wait.quiet_window_complete(
                 change + SCRIPTED_RENDER_WINDOW,
                 change,
-                Some(&route)
+                Some(&route),
+                true
             ));
             route.observe(&json!({"method":"Page.navigatedWithinDocument","params":{
                 "frameId":"main","url":"https://example.test/"
