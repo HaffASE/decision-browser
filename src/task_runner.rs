@@ -2474,7 +2474,8 @@ pub(crate) fn execute_with_existing_tab(
                         }
                         return reject("action_outcome_unknown");
                     }
-                    let scripted_destination = page.same_document_destination();
+                    // Even a transient visit must be checked before offering another action.
+                    let scripted_destination = page.saw_same_document_destination();
                     after_action = simple
                         && action_expires.is_none()
                         && scope["classification"] == "ordinary"

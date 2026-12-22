@@ -209,11 +209,14 @@ impl NetworkWait<'_> {
         if let Self::Navigation(start) = self
             && let Some(route) = route
             && route.unchecked
-            && route.prevented_click
+            // A window listener may cancel the click and stop propagation
+            // before the document listener sees it. A missing report never
+            // supplies evidence, but the page still needs time to navigate.
+            && !route.native_default_click
             && route.committed_loader.is_none()
             && route.network_id.is_none()
         {
-            if !route.same_document_destination {
+            if route.scripted_route != ScriptedRoute::Current {
                 return now.duration_since(*start) >= SCRIPTED_ROUTE_WINDOW;
             }
             // The history event restarts the quiet window. Bound the extra
@@ -304,7 +307,7 @@ const COUNTER_HTML: &str = include_str!("../examples/browser-control/counter.htm
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const NETWORK_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 const NETWORK_QUIET_WINDOW: Duration = Duration::from_millis(150);
-// A prevented click can schedule History API and DOM updates without any
+// An intercepted click can schedule History API and DOM updates without any
 // requests. Both allowances overlap the normal network wait.
 const SCRIPTED_ROUTE_WINDOW: Duration = Duration::from_millis(650);
 const SCRIPTED_RENDER_WINDOW: Duration = Duration::from_millis(400);
@@ -493,15 +496,33 @@ pub(crate) enum LinkWait<'a> {
     Navigation(&'a str),
 }
 
+// Once the exact URL has appeared, a later change cannot remove the
+// requirement to check the next snapshot against that destination.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptedRoute {
+    Unseen,
+    Current,
+    Left,
+}
+
+impl ScriptedRoute {
+    fn observe(&mut self, matches: bool) {
+        if matches {
+            *self = Self::Current;
+        } else if *self == Self::Current {
+            *self = Self::Left;
+        }
+    }
+}
+
 struct RouteNavigation {
     unchecked: bool,
     frame: String,
     initial_loader: String,
     expected: String,
-    same_document_destination: bool,
+    scripted_route: ScriptedRoute,
     anchor_requested: bool,
     native_default_click: bool,
-    prevented_click: bool,
     context: i64,
     binding: String,
     click_reports: u8,
@@ -567,12 +588,10 @@ impl RouteNavigation {
         let params = &event["params"];
         match event["method"].as_str() {
             Some("Runtime.bindingCalled") if params["name"] == self.binding => {
-                let first = params["executionContextId"].as_i64() == Some(self.context)
-                    && self.click_reports == 0;
-                // A cancellation is a timing hint only. Never let it supply
-                // native navigation or recovery evidence.
-                self.prevented_click = first && params["payload"] == "prevented_click";
-                if !first || params["payload"] != "native_default_click" {
+                if params["executionContextId"].as_i64() != Some(self.context)
+                    || self.click_reports != 0
+                    || params["payload"] != "native_default_click"
+                {
                     self.invalidated = true;
                 } else {
                     self.native_default_click = true;
@@ -623,7 +642,7 @@ impl RouteNavigation {
                 }
             }
             Some("Page.frameNavigated") if params["frame"]["id"] == self.frame => {
-                self.same_document_destination = false;
+                self.scripted_route.observe(false);
                 let frame = &params["frame"];
                 let loader = frame["loaderId"]
                     .as_str()
@@ -644,12 +663,14 @@ impl RouteNavigation {
             {
                 // The exact URL avoids another route poll. Rendering still
                 // needs a fresh quiet window and is never native click evidence.
-                self.same_document_destination = self.unchecked
-                    && event["method"] == "Page.navigatedWithinDocument"
-                    && params["frameId"] == self.frame
-                    && params["url"] == self.expected
-                    && self.committed_loader.is_none()
-                    && self.network_id.is_none();
+                self.scripted_route.observe(
+                    self.unchecked
+                        && event["method"] == "Page.navigatedWithinDocument"
+                        && params["frameId"] == self.frame
+                        && params["url"] == self.expected
+                        && self.committed_loader.is_none()
+                        && self.network_id.is_none(),
+                );
                 self.invalidated = true;
             }
             _ => {}
@@ -3726,10 +3747,9 @@ mod cdp_probe_tests {
             frame: "main".to_owned(),
             initial_loader: "original".to_owned(),
             expected: "https://example.test/details".to_owned(),
-            same_document_destination: false,
+            scripted_route: ScriptedRoute::Unseen,
             anchor_requested: false,
             native_default_click: false,
-            prevented_click: false,
             context: 7,
             binding: "action-binding".to_owned(),
             click_reports: 0,
@@ -3742,43 +3762,40 @@ mod cdp_probe_tests {
 
     #[test]
     fn route_navigation_binding_requires_the_exact_context_and_one_report() {
-        for (context, binding, payload, native, prevented) in [
-            (7, "action-binding", "native_default_click", true, false),
-            (8, "action-binding", "native_default_click", false, false),
-            (7, "other-binding", "native_default_click", false, false),
-            (7, "action-binding", "invalid_click", false, false),
-            (7, "action-binding", "prevented_click", false, true),
-            (8, "action-binding", "prevented_click", false, false),
-            (7, "other-binding", "prevented_click", false, false),
+        for (context, binding, payload, accepted) in [
+            (7, "action-binding", "native_default_click", true),
+            (8, "action-binding", "native_default_click", false),
+            (7, "other-binding", "native_default_click", false),
+            (7, "action-binding", "invalid_click", false),
         ] {
             let mut route = link_witness(false);
             let event = json!({"method":"Runtime.bindingCalled","params":{
                 "executionContextId":context,"name":binding,"payload":payload
             }});
             route.observe(&event);
-            assert_eq!(route.native_default_click && !route.invalidated, native);
-            assert_eq!(route.prevented_click, prevented);
-            if prevented {
-                assert!(route.invalidated);
-            }
-            if native || prevented {
+            assert_eq!(route.native_default_click && !route.invalidated, accepted);
+            if accepted {
                 route.observe(&event);
                 assert!(route.invalidated);
-                assert!(!route.prevented_click);
             }
         }
     }
 
     #[test]
-    fn scripted_link_grace_is_bounded_and_only_applies_to_simple_prevented_clicks() {
+    fn scripted_link_grace_is_bounded_and_keeps_the_native_click_fast_path() {
         let mut route = link_witness(true);
         let start = Instant::now();
         let click = NetworkWait::Navigation(start);
         let idle = start + NETWORK_QUIET_WINDOW;
         assert!(click.quiet_window_complete(idle, start, None));
-        assert!(click.quiet_window_complete(idle, start, Some(&route)));
+        assert!(!click.quiet_window_complete(idle, start, Some(&route)));
+        let mut native = link_witness(true);
+        native.observe(&json!({"method":"Runtime.bindingCalled","params":{
+            "executionContextId":7,"name":"action-binding","payload":"native_default_click"
+        }}));
+        assert!(click.quiet_window_complete(idle, start, Some(&native)));
         let prevented = json!({"method":"Runtime.bindingCalled","params":{
-            "executionContextId":7,"name":"action-binding","payload":"prevented_click"
+            "executionContextId":7,"name":"action-binding","payload":"invalid_click"
         }});
         route.observe(&prevented);
         assert!(!click.quiet_window_complete(idle, start, Some(&route)));
@@ -3835,7 +3852,7 @@ mod cdp_probe_tests {
         cdp.track_announcements = true;
         let mut route = link_witness(true);
         route.observe(&json!({"method":"Runtime.bindingCalled","params":{
-            "executionContextId":7,"name":"action-binding","payload":"prevented_click"
+            "executionContextId":7,"name":"action-binding","payload":"invalid_click"
         }}));
         let expected = route.expected.clone();
         cdp.route_navigation = Some(route);
@@ -3872,10 +3889,9 @@ mod cdp_probe_tests {
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
                 expected: expected.to_owned(),
-                same_document_destination: false,
+                scripted_route: ScriptedRoute::Unseen,
                 anchor_requested: false,
                 native_default_click: false,
-                prevented_click: false,
                 context: 1,
                 binding: "binding".to_owned(),
                 click_reports: 0,
@@ -3937,10 +3953,9 @@ mod cdp_probe_tests {
                 frame: "main".to_owned(),
                 initial_loader: "before".to_owned(),
                 expected: URL.to_owned(),
-                same_document_destination: false,
+                scripted_route: ScriptedRoute::Unseen,
                 anchor_requested: true,
                 native_default_click: true,
-                prevented_click: false,
                 context: 1,
                 binding: "binding".to_owned(),
                 click_reports: 1,
@@ -4037,8 +4052,7 @@ mod cdp_probe_tests {
                 initial_loader: "old".into(),
                 expected: expected.into(),
                 native_default_click: case != "no_click",
-                prevented_click: false,
-                same_document_destination: false,
+                scripted_route: ScriptedRoute::Unseen,
                 anchor_requested: true,
                 context: 7,
                 binding: "test".into(),

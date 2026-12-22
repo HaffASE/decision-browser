@@ -1728,11 +1728,18 @@ impl MatrixPage {
             .is_some_and(super::RouteNavigation::native_navigation)
     }
 
-    pub(crate) fn same_document_destination(&self) -> bool {
+    pub(crate) fn saw_same_document_destination(&self) -> bool {
         self.cdp
             .route_navigation
             .as_ref()
-            .is_some_and(|route| route.same_document_destination)
+            .is_some_and(|route| route.scripted_route != super::ScriptedRoute::Unseen)
+    }
+
+    fn same_document_destination(&self) -> bool {
+        self.cdp
+            .route_navigation
+            .as_ref()
+            .is_some_and(|route| route.scripted_route == super::ScriptedRoute::Current)
     }
 
     pub(crate) fn navigation_committed(&self) -> bool {
@@ -1803,7 +1810,8 @@ impl MatrixPage {
     ) -> BrowserResult<Value> {
         // A History API event confirms the URL but can precede rendering.
         // Keep a fresh quiet window even if the source link has disappeared.
-        let resume = self.can_resume_navigation_settlement() && !self.same_document_destination();
+        let resume =
+            self.can_resume_navigation_settlement() && !self.saw_same_document_destination();
         self.snapshot_with_settlement(guard, resume)
     }
 
@@ -2614,10 +2622,9 @@ impl MatrixPage {
             frame,
             initial_loader: loader,
             expected: expected.to_owned(),
-            same_document_destination: false,
+            scripted_route: super::ScriptedRoute::Unseen,
             anchor_requested: false,
             native_default_click: false,
-            prevented_click: false,
             context,
             binding: binding.clone(),
             click_reports: 0,
@@ -2643,11 +2650,9 @@ impl MatrixPage {
                 if (event.isTrusted && event.button === 0 && event.composedPath().includes(control)) {{
                     count = Math.min(count + 1, 2);
                     timer = setTimeout(() => {{
-                        const single = count === 1 && event.eventPhase === 0;
-                        const native = single && !event.defaultPrevented
+                        const valid = count === 1 && event.eventPhase === 0 && !event.defaultPrevented
                             && control.isConnected && control.ownerDocument === document;
-                        globalThis[{binding}](native ? 'native_default_click'
-                            : single && event.defaultPrevented ? 'prevented_click' : 'invalid_click');
+                        globalThis[{binding}](valid ? 'native_default_click' : 'invalid_click');
                         stop();
                     }}, 0);
                 }}
@@ -4061,10 +4066,9 @@ mod tests {
             frame: "main".to_owned(),
             initial_loader: "initial".to_owned(),
             expected: EXPECTED.to_owned(),
-            same_document_destination: false,
+            scripted_route: super::super::ScriptedRoute::Unseen,
             anchor_requested: true,
             native_default_click: true,
-            prevented_click: false,
             context: 1,
             binding: "binding".to_owned(),
             click_reports: 1,
@@ -7207,18 +7211,29 @@ mod tests {
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn simple_links_wait_for_deferred_scripted_content() -> BrowserResult<()> {
-        scripted_link_with_deferred_content(0, 220)?;
-        scripted_link_with_deferred_content(170, 220)?;
-        scripted_link_with_deferred_content(320, 220)
+        scripted_link_with_deferred_content(0, 220, false)?;
+        scripted_link_with_deferred_content(170, 220, false)?;
+        scripted_link_with_deferred_content(320, 220, false)
     }
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn simple_links_wait_for_render_after_immediate_history_change() -> BrowserResult<()> {
-        scripted_link_with_deferred_content(0, 390)
+        scripted_link_with_deferred_content(0, 390, false)
     }
 
-    fn scripted_link_with_deferred_content(route_ms: u32, render_ms: u32) -> BrowserResult<()> {
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_wait_for_history_when_capture_hides_the_click() -> BrowserResult<()> {
+        scripted_link_with_deferred_content(500, 100, true)?;
+        scripted_link_with_deferred_content(0, 390, true)
+    }
+
+    fn scripted_link_with_deferred_content(
+        route_ms: u32,
+        render_ms: u32,
+        capture: bool,
+    ) -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_navigation_scenario(
             &format!("{}/route-start", server.url),
@@ -7229,14 +7244,17 @@ mod tests {
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
-                page.eval(&format!("globalThis.delays = [{route_ms}, {render_ms}]"))?;
+                page.eval(&format!(
+                    "globalThis.delays = [{route_ms}, {render_ms}, {capture}]"
+                ))?;
                 page.eval(
                     r#"(() => {
-                    const [routeDelay, renderDelay] = globalThis.delays;
+                    const [routeDelay, renderDelay, capture] = globalThis.delays;
                     globalThis.clicks = 0;
-                    document.querySelector('a').onclick = event => {
+                    const handle = event => {
                         ++globalThis.clicks;
                         event.preventDefault();
+                        if (capture) event.stopPropagation();
                         const render = () => {
                             history.pushState({}, '', '/route-destination');
                             document.body.textContent = 'Loading';
@@ -7245,6 +7263,8 @@ mod tests {
                         if (routeDelay) setTimeout(render, routeDelay);
                         else render();
                     };
+                    if (capture) window.addEventListener('click', handle, true);
+                    else document.querySelector('a').onclick = handle;
                     return true;
                 })()"#,
                 )?;
@@ -7260,15 +7280,13 @@ mod tests {
                     &|| Ok(()),
                 )?;
                 let after = page.phase_timings();
-                // History may already have changed when the renderer probe
-                // starts. Check the click report and the first observation
-                // regardless of which UI polling path Chrome took.
-                assert!(
-                    page.cdp
-                        .route_navigation
-                        .as_ref()
-                        .is_some_and(|route| route.prevented_click)
-                );
+                // A capturing window listener can stop the event before the
+                // document sees the click. Timing must work in either case.
+                let route = page.cdp.route_navigation.as_ref().unwrap();
+                if capture {
+                    assert_eq!(route.click_reports, 0);
+                }
+                assert!(!route.native_default_click);
                 assert!(after.settle - before.settle >= super::super::NETWORK_QUIET_WINDOW);
                 assert!(
                     page.same_document_destination(),
@@ -7288,6 +7306,7 @@ mod tests {
                 page.eval("history.replaceState({}, '', '/other'); true")?;
                 page.cdp.resume_network_settlement(&|| Ok(()))?;
                 assert!(!page.same_document_destination());
+                assert!(page.saw_same_document_destination());
                 // A scroll must still reject a stale URL before any input.
                 assert!(page.act("scroll", "down", None).is_err());
                 assert!(!page.input_started());
