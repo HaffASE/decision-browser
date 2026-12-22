@@ -70,6 +70,18 @@ and the usual policy and geometry checks. A stale link refused before scrolling
 can use the task's single re-observation. Calls and dispatched steps still count
 against the task budget.
 
+Simple navigation in a fresh isolated context lets Chrome reuse resources
+according to their HTTP cache headers for the lifetime of that task. Existing
+Chrome, extraction, and tasks with checks, blocked literals, visual capture
+or explicit confirmation keep the cache disabled. The origin filter, document
+response policy and service worker bypass stay active.
+
+While one model request is in flight, the browser thread continues handling
+intercepted requests under the task guard. This lets page loads and network
+settlement progress during the decision. A model reply cannot complete an
+unfinished quiet interval. No extra model request or browser input is issued
+to anticipate the next step.
+
 For an ordinary link in a simple isolated task, the browser can wait once
 more for a slow, direct document request. If the destination committed
 just before the timeout, the browser can take up to 200 ms to finish the
@@ -82,8 +94,9 @@ commits. Before asking the model for a decision, the runner checks the
 snapshot URL and document loader. A mismatch stops the task. If a write
 or navigation overlapped the read and the document still matches, the
 runner waits and reads the page once more. It stops if that read is also
-unstable. After input, a finish decision requires another live document
-check. These checks respect cancellation and the task deadline.
+unstable. Every finish decision in simple navigation requires another live
+document check, including a finish on the first response. These checks
+respect cancellation and the task deadline.
 Transport events never verify the goal or an external effect.
 
 Open shadow roots and assigned slots participate in observation. Before input,

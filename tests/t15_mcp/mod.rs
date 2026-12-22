@@ -1939,6 +1939,64 @@ document.querySelector('#status').textContent='Complete';};</script>"#;
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn simple_decision_services_paused_requests_and_still_rejects_a_stale_finish() {
+    for steps in [0, 1] {
+        stale_finish_during_decision(steps);
+    }
+}
+
+fn stale_finish_during_decision(steps: u32) {
+    let page = Page::new("<!doctype html><p>Read this page</p>");
+    let temporary = std::env::temp_dir().join(format!("simple-overlap-{}", std::process::id()));
+    std::fs::create_dir(&temporary).unwrap();
+    let profile = temporary.clone();
+    let events = Arc::clone(&page.events);
+    let overlapped = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&overlapped);
+    let url = format!("{}/", page.server.url);
+    let mut calls = 0;
+    let adapter = Adapter::new(move |options| {
+        calls += 1;
+        let prefix = match calls {
+            1 if steps == 1 => "Wait",
+            n if n == steps + 1 => {
+                // The provider has received the snapshot, but withholds DONE
+                // until the same-origin POST has passed the browser guard.
+                evaluate_owned_chrome(
+                    &profile,
+                    &url,
+                    r#"fetch('/event', {method:'POST', body:'"ready"'})
+                        .then(() => history.replaceState({}, '', '/changed')); true"#,
+                );
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while events.lock().unwrap().is_empty() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                observed.store(!events.lock().unwrap().is_empty(), Ordering::Release);
+                "DONE"
+            }
+            _ => panic!("unexpected additional provider call"),
+        };
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with(prefix))
+            .unwrap()
+    });
+    let mut client = adapter.client_with_tmpdir(Some(&temporary));
+    let mut request = page.request("Wait, then read the page", json!({}));
+    request["checks"] = json!([]);
+    let result = run(&mut client, request, &[]).result;
+    drop(client);
+    std::fs::remove_dir_all(temporary).unwrap();
+    assert!(overlapped.load(Ordering::Acquire), "{result}");
+    assert_eq!(*page.events.lock().unwrap(), vec![json!("ready")]);
+    assert_eq!(result["usage"]["calls"], steps + 1, "{result}");
+    assert_eq!(result["usage"]["steps"], steps, "{result}");
+    assert_eq!(result["reason"], "action_outcome_unknown", "{result}");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn simple_scroll_reobserves_a_changed_document_without_charging_input() {
     let page = Page::new(r#"<!doctype html><body style="height:3000px">Top</body>"#);
     let temporary = std::env::temp_dir().join(format!("simple-stale-wheel-{}", std::process::id()));

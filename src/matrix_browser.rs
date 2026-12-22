@@ -1,7 +1,7 @@
 use super::{
     BrowserResult, COMMAND_TIMEOUT, Cdp, CdpProbeTimeout, CdpProtocolError, InitialNavigation,
-    NetworkGuardCommandError, NetworkSettlementTimeout, OwnedChrome, OwnedChromeCleanupFailure,
-    combine_owned_cleanup, failure, number_field, string_field,
+    NetworkGuardCommandError, NetworkSettlementTimeout, NetworkWait, OwnedChrome,
+    OwnedChromeCleanupFailure, combine_owned_cleanup, failure, number_field, string_field,
 };
 use serde_json::{Value, json};
 use std::error::Error;
@@ -292,6 +292,11 @@ enum PageAccess {
     Extraction,
 }
 
+struct Navigation<'a> {
+    goal: &'a str,
+    simple: bool,
+}
+
 struct ExtractionCapture {
     frame: String,
     loader: String,
@@ -367,6 +372,7 @@ pub(crate) fn run_navigation_scenario<T>(
     timeout: Duration,
     guard: &dyn Fn() -> BrowserResult<()>,
     goal: &str,
+    simple: bool,
     run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
 ) -> BrowserResult<T> {
     run_page_with_access(
@@ -375,7 +381,7 @@ pub(crate) fn run_navigation_scenario<T>(
         true,
         guard,
         PageAccess::Interactive,
-        Some(goal),
+        Some(Navigation { goal, simple }),
         run,
     )
 }
@@ -756,7 +762,7 @@ fn run_existing_endpoint_with_access<T>(
             && !enable_focus(&mut cdp, &session)?;
         match access {
             PageAccess::Interactive => {
-                cdp.restrict_origin(&session, &parsed.origin().ascii_serialization())?
+                cdp.restrict_origin(&session, &parsed.origin().ascii_serialization(), false)?
             }
             PageAccess::Extraction => cdp.restrict_extraction(&session, &parsed, guard)?,
         }
@@ -836,7 +842,7 @@ fn run_page_with_access<T>(
     task_scope: bool,
     guard: &dyn Fn() -> BrowserResult<()>,
     access: PageAccess,
-    navigation_goal: Option<&str>,
+    navigation: Option<Navigation<'_>>,
     run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
 ) -> BrowserResult<T> {
     guard()?;
@@ -851,7 +857,7 @@ fn run_page_with_access<T>(
     let deadline = Instant::now() + timeout;
     // Prefer visible desktop navigation to opening a scripted menu. Choose
     // the window before loading the page, without resizing existing Chrome.
-    let mut chrome = if navigation_goal.is_some() {
+    let mut chrome = if navigation.is_some() {
         OwnedChrome::launch_with_window(true, (1280, 900))
     } else {
         OwnedChrome::launch()
@@ -901,7 +907,13 @@ fn run_page_with_access<T>(
             match access {
                 PageAccess::Extraction => cdp.restrict_extraction(&session, &parsed, guard)?,
                 PageAccess::Interactive if task_scope => {
-                    cdp.restrict_origin(&session, &parsed.origin().ascii_serialization())?
+                    // A new, disposable context is the only place a simple
+                    // navigation may reuse fresh resources across documents.
+                    cdp.restrict_origin(
+                        &session,
+                        &parsed.origin().ascii_serialization(),
+                        navigation.as_ref().is_some_and(|nav| nav.simple),
+                    )?
                 }
                 PageAccess::Interactive => {}
             }
@@ -916,7 +928,7 @@ fn run_page_with_access<T>(
             world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
-            navigation_goal: navigation_goal.unwrap_or_default().to_owned(),
+            navigation_goal: navigation.map_or_else(String::new, |nav| nav.goal.to_owned()),
             task_scope,
             background_focus_emulation_unavailable: false,
             timings: MatrixPhaseTimings::default(),
@@ -1650,6 +1662,21 @@ impl MatrixPage {
 
     pub(crate) fn track_navigation_announcements(&mut self) {
         self.cdp.track_announcements = true;
+    }
+
+    // The browser pauses requests until we reply on its CDP session. Keep
+    // that single owner responsive without issuing speculative model calls.
+    pub(crate) fn service_during_decision(
+        &mut self,
+        done: &dyn Fn() -> bool,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        debug_assert!(self.cdp.track_announcements);
+        self.cdp
+            .wait_for_network(self.cdp.deadline, guard, NetworkWait::DuringDecision(done))
+            .map_err(|error| {
+                at_browser_stage(self.observation_stage(), "network_settlement_failed", error)
+            })
     }
 
     pub(crate) fn native_navigation(&self) -> bool {
@@ -2719,7 +2746,8 @@ impl MatrixPage {
             .deadline
             .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
         loop {
-            self.cdp.wait_for_network(deadline, guard, true)?;
+            self.cdp
+                .wait_for_network(deadline, guard, NetworkWait::Resume)?;
             if self.eval_until(expression, deadline, guard)? != *geometry {
                 return Err(failure("target semantics changed after snapshot"));
             }
@@ -2744,7 +2772,8 @@ impl MatrixPage {
             .deadline
             .min(Instant::now() + super::NETWORK_SETTLE_TIMEOUT);
         loop {
-            self.cdp.wait_for_network(deadline, guard, true)?;
+            self.cdp
+                .wait_for_network(deadline, guard, NetworkWait::Resume)?;
             // Check the loader before touching a possibly destroyed world.
             if !self.navigation_frame_matches(deadline, guard)? {
                 return Err(failure("document changed before input"));
@@ -3198,7 +3227,9 @@ impl MatrixPage {
         let stage = self.observation_stage();
         loop {
             let started = Instant::now();
-            let drained = self.cdp.wait_for_network(deadline, guard, true);
+            let drained = self
+                .cdp
+                .wait_for_network(deadline, guard, NetworkWait::Resume);
             self.timings.settle += started.elapsed();
             drained.map_err(|error| at_browser_stage(stage, "network_settlement_failed", error))?;
             let started = Instant::now();
@@ -5951,6 +5982,7 @@ mod tests {
     struct HttpProbe {
         url: String,
         hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        styles: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         posts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         reloads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         route_hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -5976,6 +6008,8 @@ mod tests {
             listener.set_nonblocking(true)?;
             let url = format!("http://{}", listener.local_addr()?);
             let hits = Arc::new(AtomicUsize::new(0));
+            let styles = Arc::new(AtomicUsize::new(0));
+            let served_styles = styles.clone();
             let posts = Arc::new(AtomicUsize::new(0));
             let reloads = Arc::new(AtomicUsize::new(0));
             let route_hits = Arc::new(AtomicUsize::new(0));
@@ -6033,6 +6067,9 @@ mod tests {
                                 navigated.fetch_add(1, Ordering::AcqRel);
                                 thread::sleep(route_delay);
                                 "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
+                            } else if request.starts_with("GET /shared.css ") {
+                                served_styles.fetch_add(1, Ordering::AcqRel);
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nCache-Control: private, max-age=3600\r\nConnection: close\r\n\r\n.mobile { display: none }".to_owned()
                             } else if request.starts_with("GET /delayed.css ") {
                                 thread::sleep(Duration::from_millis(550));
                                 "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nConnection: close\r\n\r\n.mobile { display: none }".to_owned()
@@ -6046,6 +6083,10 @@ mod tests {
                             } else {
                                 let body = if request.starts_with("GET /unstyled ") {
                                     "<!doctype html><style>body { padding: 0 }</style><link rel=stylesheet href=/delayed.css><button class=mobile>Menu</button><a href='/guide'>Guide</a>".to_owned()
+                                } else if request.starts_with("GET /cache-start ")
+                                    || request.starts_with("GET /cache-end ")
+                                {
+                                    "<!doctype html><link rel=stylesheet href='/shared.css'><button class=mobile>Menu</button><a href='/cache-end'>Details</a>".to_owned()
                                 } else if request.starts_with("GET /route-start ") {
                                     "<!doctype html><a id=details href='/route-destination'>Details</a><script>sessionStorage.press=0;sessionStorage.release=0;document.addEventListener('mousedown',()=>sessionStorage.press=Number(sessionStorage.press)+1);document.addEventListener('mouseup',()=>sessionStorage.release=Number(sessionStorage.release)+1);</script>".to_owned()
                                 } else if request.starts_with("GET /route-destination ") {
@@ -6096,6 +6137,7 @@ mod tests {
             Ok(Self {
                 url,
                 hits,
+                styles,
                 posts,
                 reloads,
                 route_hits,
@@ -6116,6 +6158,44 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_reuses_fresh_styles_only_within_the_same_task() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        for (simple, expected_hits) in [(true, 1), (true, 2), (false, 4)] {
+            run_navigation_scenario(
+                &format!("{}/cache-start", server.url),
+                Duration::from_secs(15),
+                &|| Ok(()),
+                "Open Details",
+                simple,
+                |page| {
+                    if simple {
+                        page.track_navigation_announcements();
+                    }
+                    let initial = page.snapshot()?;
+                    assert!(offered_control(&initial, "Menu")?.is_none());
+                    let target = offered_control(&initial, "Details")?.unwrap();
+                    let expected = format!("{}/cache-end", server.url);
+                    page.act_guarded_with_precondition(
+                        "click",
+                        &target,
+                        None,
+                        Some(super::super::LinkWait::Navigation(&expected)),
+                        None,
+                        &|| Ok(()),
+                    )?;
+                    let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                    assert_eq!(state["url"], expected);
+                    assert!(offered_control(&state, "Menu")?.is_none());
+                    assert_eq!(server.styles.load(Ordering::Acquire), expected_hits);
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
     fn navigation_snapshot_resumes_settlement_only_after_a_completed_action() -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_navigation_scenario(
@@ -6123,6 +6203,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Read this page",
+            true,
             |page| {
                 assert!(!page.can_resume_navigation_settlement());
                 let before = page.phase_timings().settle;
@@ -6579,6 +6660,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
@@ -6692,6 +6774,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Find the chapter",
+            true,
             |page| {
                 page.snapshot()?;
                 assert_eq!(page.eval("innerWidth >= 1200")?, true);
@@ -6868,6 +6951,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Read the next section",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
@@ -6915,6 +6999,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
@@ -7019,6 +7104,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 let initial = page.snapshot()?;
@@ -7063,6 +7149,7 @@ mod tests {
             Duration::from_secs(20),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
@@ -7103,6 +7190,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 let target = offered_control(&page.snapshot()?, "Details")?
@@ -7148,6 +7236,7 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             "Open Details",
+            true,
             |page| {
                 page.track_navigation_announcements();
                 let target = offered_control(&page.snapshot()?, "Details")?

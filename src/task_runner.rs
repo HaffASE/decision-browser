@@ -1534,6 +1534,12 @@ pub(crate) fn execute_with_existing_tab(
         alive(budget.deadline)?;
         let deadline = budget.deadline;
         let run = {
+            let simple = mode == "isolated"
+                && session.is_some()
+                && requested.is_empty()
+                && request["visual"] != true
+                && request["require_confirmation"] != true
+                && blocked.is_empty();
             let run_page = |page: &mut MatrixPage| {
                 if page.background_focus_emulation_unavailable() {
                     outcome
@@ -1547,12 +1553,6 @@ pub(crate) fn execute_with_existing_tab(
                 let mut ordered_unable_pending = None;
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
-                let simple = mode == "isolated"
-                    && session.is_some()
-                    && requested.is_empty()
-                    && request["visual"] != true
-                    && request["require_confirmation"] != true
-                    && blocked.is_empty();
                 if simple {
                     page.track_navigation_announcements();
                 }
@@ -1836,8 +1836,8 @@ pub(crate) fn execute_with_existing_tab(
                                 .evidence
                                 .push("ordered_submit:unable_reconsidered".to_owned());
                         }
-                        let answer = session
-                            .decide_with_timeout(
+                        let decide = || {
+                            session.decide_with_timeout(
                                 goal,
                                 &state,
                                 &labels,
@@ -1845,12 +1845,37 @@ pub(crate) fn execute_with_existing_tab(
                                 budget.max_output.saturating_sub(budget.output_bytes),
                                 budget.deadline.saturating_duration_since(Instant::now()),
                             )
-                            .inspect_err(note_provider_failure);
+                        };
+                        let (answer, network) = if simple {
+                            std::thread::scope(|scope| -> BrowserResult<_> {
+                                let pending =
+                                    std::thread::Builder::new().spawn_scoped(scope, decide)?;
+                                let network = page
+                                    .service_during_decision(&|| pending.is_finished(), &|| {
+                                        alive(budget.deadline)
+                                    });
+                                // Always join and account for a sent request, even
+                                // when the network guard stopped the browser.
+                                let answer =
+                                    pending.join().map_err(|_| "provider_request_failed")?;
+                                Ok((answer, network))
+                            })?
+                        } else {
+                            (decide(), Ok(()))
+                        };
+                        let answer = answer.inspect_err(note_provider_failure);
                         if let Ok(answer) = &answer {
                             budget.input_bytes += answer.request_bytes;
                             budget.output_bytes += answer.response_bytes;
                         }
                         alive(budget.deadline)?;
+                        if let Err(error) = network {
+                            if !history.is_empty() {
+                                outcome.note_browser_error(error.as_ref());
+                                return reject("action_outcome_unknown");
+                            }
+                            return Err(error);
+                        }
                         let answer = answer?;
                         let mut action =
                             offered.get(answer.choice).ok_or("invalid_choice")?.clone();
@@ -1965,9 +1990,9 @@ pub(crate) fn execute_with_existing_tab(
                                 continue;
                             }
                         }
-                        // An undispatched stale proposal resets last_dispatch,
-                        // but it cannot undo an earlier successful browser step.
-                        if simple && !history.is_empty() && selected.operation == "done" {
+                        // The page can navigate during even the first decision,
+                        // without any browser input from the runner.
+                        if simple && selected.operation == "done" {
                             let live =
                                 page.revalidate_navigation_guarded(&|| alive(budget.deadline));
                             alive(budget.deadline)?;
@@ -2391,7 +2416,7 @@ pub(crate) fn execute_with_existing_tab(
                 && session.is_some()
                 && request["require_confirmation"] != true
             {
-                run_navigation_scenario(url, timeout, &guard, goal, run_page)
+                run_navigation_scenario(url, timeout, &guard, goal, simple, run_page)
             } else {
                 run_task_scenario(url, timeout, &guard, run_page)
             }
