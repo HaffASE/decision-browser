@@ -2466,9 +2466,16 @@ impl MatrixPage {
         geometry_expression: &str,
         approved: &Value,
     ) -> BrowserResult<()> {
-        let current = self.eval(&format!(
+        let mut current = self.eval(&format!(
             "(globalThis.__matrixHasFocus({element}) ? {geometry_expression} : null)"
         ))?;
+        // Native fields may move or resize on focus. The geometry helper
+        // already hit-tested the new center. Keep every other comparison.
+        if approved["editable"] == false && current.is_object() {
+            for coordinate in ["x", "y"] {
+                current[coordinate] = approved[coordinate].clone();
+            }
+        }
         if current != *approved {
             return Err(failure(
                 "editable focus or target changed before text input",
@@ -3068,9 +3075,13 @@ impl MatrixPage {
                                 {
                                     return Err(failure("target semantics changed after snapshot"));
                                 }
-                                // The fresh observation checks native focus and
-                                // hit testing. Native inputs can resize on focus.
-                                if editable {
+                                // Focus can move while the frame check is in flight.
+                                if editable
+                                    || matches!(
+                                        precondition,
+                                        Some(ActionPrecondition::GeneratedFill(_))
+                                    )
+                                {
                                     page.check_editable_focus(
                                         &element,
                                         &geometry_expression,
@@ -5246,6 +5257,52 @@ mod tests {
                 page.eval("typeof globalThis.__matrixNativeSubmitGuard")?,
                 "undefined"
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn generated_fill_rechecks_focus_after_the_last_observation() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.snapshot()?;
+            page.eval(
+                r#"document.body.innerHTML =
+                '<input id="note" aria-label="Note"><input id="other" aria-label="Other">'; true"#,
+            )?;
+            let snapshot = page.snapshot()?;
+            let choice = snapshot["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|choice| choice["label"] == "Note")
+                .unwrap();
+            let fill = MatrixPage::generated_fill_binding(&snapshot, choice);
+            // In the isolated test world, schedule a focus change immediately
+            // after the post-keyup observation, before the next CDP command.
+            page.eval(
+                r#"addEventListener('keyup', () => {
+                const focused = globalThis.__matrixHasFocus;
+                globalThis.__matrixHasFocus = element => {
+                    globalThis.__matrixHasFocus = focused;
+                    queueMicrotask(() => document.querySelector('#other').focus());
+                    return focused(element);
+                };
+            }, {once: true}); true"#,
+            )?;
+            let result = page.act_guarded_with_precondition(
+                "fill",
+                choice["id"].as_str().unwrap(),
+                Some("generated"),
+                None,
+                Some(&ActionPrecondition::GeneratedFill(fill)),
+                &|| Ok(()),
+            );
+            assert_eq!(page.eval("document.activeElement.id")?, "other");
+            assert_eq!(page.eval("document.activeElement.value")?, "");
+            assert!(result.is_err());
+            assert!(page.input_started());
             Ok(())
         })
     }
