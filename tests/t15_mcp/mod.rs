@@ -1945,6 +1945,79 @@ fn simple_decision_services_paused_requests_and_still_rejects_a_stale_finish() {
     }
 }
 
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_input_waits_for_a_post_started_during_the_decision() {
+    for delay in [Duration::from_millis(700), Duration::from_secs(4)] {
+        let pending = Arc::new(AtomicBool::new(false));
+        let received = Arc::clone(&pending);
+        let clicks = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&clicks);
+        let server = Loopback::serve(move |path, body| match path {
+            "/pending" => {
+                received.store(true, Ordering::Release);
+                thread::sleep(delay);
+                ("application/json".to_owned(), "{}".to_owned())
+            }
+            "/event" => {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_slice::<Value>(body).unwrap());
+                ("application/json".to_owned(), "{}".to_owned())
+            }
+            _ => {
+                let html = r#"<!doctype html>
+                    <label><input type="checkbox" id="option">Show options</label>
+                    <script>option.onclick=()=>fetch('/event',{
+                        method:'POST',body:'"clicked"'});</script>"#;
+                ("text/html".to_owned(), html.to_owned())
+            }
+        });
+        let temporary =
+            std::env::temp_dir().join(format!("simple-pending-input-{}", std::process::id()));
+        std::fs::create_dir(&temporary).unwrap();
+        let profile = temporary.clone();
+        let url = format!("{}/", server.url);
+        let mut first = true;
+        let adapter = Adapter::new(move |options| {
+            let prefix = if first {
+                first = false;
+                evaluate_owned_chrome(
+                    &profile,
+                    &url,
+                    "fetch('/pending',{method:'POST'}).then(()=>option.disabled=true); true",
+                );
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !pending.load(Ordering::Acquire) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert!(
+                    pending.load(Ordering::Acquire),
+                    "POST did not reach the server"
+                );
+                "Check \"Show options\""
+            } else {
+                "DONE"
+            };
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{options:?}"))
+        });
+        let mut client = adapter.client_with_tmpdir(Some(&temporary));
+        let request = json!({"start_url":format!("{}/",server.url),
+            "goal":"Show options", "values":{}, "checks":[], "privacy":{},
+            "limits":{"max_seconds":15,"max_steps":3,"max_provider_calls":3}});
+        let result = run(&mut client, request, &[]).result;
+        drop(client);
+        std::fs::remove_dir_all(temporary).unwrap();
+        assert!(!adapter.decisions.lock().unwrap().is_empty(), "{result}");
+        assert!(clicks.lock().unwrap().is_empty(), "{result}");
+        assert_eq!(result["usage"]["steps"], 0, "{result}");
+    }
+}
+
 fn stale_finish_during_decision(steps: u32) {
     let page = Page::new("<!doctype html><p>Read this page</p>");
     let temporary = std::env::temp_dir().join(format!("simple-overlap-{}", std::process::id()));
@@ -1965,8 +2038,8 @@ fn stale_finish_during_decision(steps: u32) {
                 evaluate_owned_chrome(
                     &profile,
                     &url,
-                    r#"fetch('/event', {method:'POST', body:'"ready"'})
-                        .then(() => history.replaceState({}, '', '/changed')); true"#,
+                    r#"fetch('/event', {method:'POST', body:'"ready"'});
+                        history.replaceState({}, '', '/changed'); true"#,
                 );
                 let deadline = Instant::now() + Duration::from_secs(2);
                 while events.lock().unwrap().is_empty() && Instant::now() < deadline {

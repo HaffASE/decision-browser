@@ -29,7 +29,8 @@ JS
 
 Use a configured model provider and a client with form support. Ask your
 agent to run the [confirmed test](../README.md#confirm-a-test). Review the
-origin, actions and limits before accepting. A successful run reports
+origin, actions and limits before accepting. Keep the client open and review
+each click if prompted. A successful run reports
 `verified` for `#count` equal to `3`. This checks the final value. To establish
 the exact sequence of clicks, inspect the action evidence as well.
 Stop the server with Ctrl+C when finished.

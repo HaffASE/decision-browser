@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod preparation;
@@ -1300,6 +1301,36 @@ fn finish(outcome: &mut TaskOutcome, has_checks: bool, unable: bool) {
     );
 }
 
+fn begin_decision(stopped: &AtomicBool, deadline: Instant, calls: &mut u64) -> Option<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    // This is the handoff to the transport. An already dispatched request
+    // still counts, even if the browser stops before an answer arrives.
+    if stopped.load(Ordering::Acquire) {
+        return None;
+    }
+    if !remaining.is_zero() {
+        *calls += 1;
+    }
+    Some(remaining)
+}
+
+fn decision_with_service<T: Send>(
+    decide: impl FnOnce(&AtomicBool) -> T + Send,
+    service: impl FnOnce(&dyn Fn() -> bool) -> BrowserResult<()>,
+) -> BrowserResult<(T, BrowserResult<()>)> {
+    let stopped = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let pending = std::thread::Builder::new().spawn_scoped(scope, || decide(&stopped))?;
+        let network = service(&|| pending.is_finished());
+        if network.is_err() {
+            // Stop a pending send, but always join an in-flight request.
+            stopped.store(true, Ordering::Release);
+        }
+        let answer = pending.join().map_err(|_| "provider_request_failed")?;
+        Ok((answer, network))
+    })
+}
+
 pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) -> TaskOutcome {
     execute_with_existing_tab(
         request,
@@ -1830,38 +1861,28 @@ pub(crate) fn execute_with_existing_tab(
                             done_recovery = DoneRecovery::Used;
                             outcome.evidence.push("model:done_reconsidered".to_owned());
                         }
-                        budget.calls += 1;
+                        alive(budget.deadline)?;
                         if reconsidering_ordered_unable {
                             outcome
                                 .evidence
                                 .push("ordered_submit:unable_reconsidered".to_owned());
                         }
-                        let decide = || {
-                            session.decide_with_timeout(
+                        let mut decide = |stopped: &AtomicBool| {
+                            session.decide_guarded(
                                 goal,
                                 &state,
                                 &labels,
                                 remaining_input,
                                 budget.max_output.saturating_sub(budget.output_bytes),
-                                budget.deadline.saturating_duration_since(Instant::now()),
+                                || begin_decision(stopped, budget.deadline, &mut budget.calls),
                             )
                         };
                         let (answer, network) = if simple {
-                            std::thread::scope(|scope| -> BrowserResult<_> {
-                                let pending =
-                                    std::thread::Builder::new().spawn_scoped(scope, decide)?;
-                                let network = page
-                                    .service_during_decision(&|| pending.is_finished(), &|| {
-                                        alive(budget.deadline)
-                                    });
-                                // Always join and account for a sent request, even
-                                // when the network guard stopped the browser.
-                                let answer =
-                                    pending.join().map_err(|_| "provider_request_failed")?;
-                                Ok((answer, network))
+                            decision_with_service(decide, |done| {
+                                page.service_during_decision(done, &|| alive(budget.deadline))
                             })?
                         } else {
-                            (decide(), Ok(()))
+                            (decide(&AtomicBool::new(false)), Ok(()))
                         };
                         let answer = answer.inspect_err(note_provider_failure);
                         if let Ok(answer) = &answer {
@@ -2568,6 +2589,40 @@ pub(crate) fn execute_with_existing_tab(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decision_service_stops_unsent_work_and_joins_started_work() -> BrowserResult<()> {
+        for started in [false, true] {
+            let (signal, ready) = std::sync::mpsc::channel();
+            let mut calls = 0;
+            let (answer, network) = decision_with_service(
+                |stopped| {
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    if started {
+                        assert!(begin_decision(stopped, deadline, &mut calls).is_some());
+                    }
+                    signal.send(()).unwrap();
+                    while !stopped.load(Ordering::Acquire) {
+                        assert!(Instant::now() < deadline);
+                        std::thread::yield_now();
+                    }
+                    if !started {
+                        assert!(begin_decision(stopped, deadline, &mut calls).is_none());
+                    }
+                    started.then_some("response")
+                },
+                |done| {
+                    ready.recv_timeout(Duration::from_secs(3))?;
+                    assert!(!done());
+                    reject("cancelled")
+                },
+            )?;
+            assert_eq!(network.unwrap_err().to_string(), "cancelled");
+            assert_eq!(answer, started.then_some("response"));
+            assert_eq!(calls, u64::from(started));
+        }
+        Ok(())
+    }
 
     #[test]
     fn t15_trace_accepts_only_safe_correlation() {

@@ -134,6 +134,48 @@ const common = matched.filter(r => r.tool === 'db' && good(r) && good(old.get(id
 const before = sum(common, r => +old.get(id(r)).gaps_s), after = sum(common, r => +r.gaps_s);
 assert.equal(common.length, 70);
 assert(Math.abs(before - 93.378) < 1e-6 && Math.abs(after - 74.271) < 1e-6);
+const previousCalls = read('previous-calls.csv');
+assert.equal(previousCalls.length, 196);
+const previousWires = new Map(common.map(r => [id(r), []]));
+for (const c of previousCalls) {
+  assert(previousWires.has(id(c)), 'historical call must belong to a shared successful DB task');
+  previousWires.get(id(c)).push(c);
+}
+function individualGaps(r, ws) {
+  assert.equal(ws.length, +r.calls);
+  assert(ws.length > 0);
+  assert.deepEqual(ws.map(c => +c.call), Array.from({length: ws.length}, (_, i) => i + 1));
+  const ms = value => {
+    assert(/^\d+(?:\.\d{1,3})?$/.test(value), 'timing must be nonnegative seconds with millisecond precision');
+    const n = Math.round(+value * 1000);
+    assert(Number.isSafeInteger(n));
+    return n;
+  };
+  const gaps = [];
+  let end = ms(ws[0].at_s), api = 0;
+  for (const [i, c] of ws.entries()) {
+    const start = ms(c.at_s), duration = ms(c.api_s);
+    assert(start >= end, 'DB calls in these successful tasks must be serial');
+    const gap = start - end;
+    if (i) { assert.equal(ms(c.previous_gap_s), gap); gaps.push(gap); }
+    else assert.equal(c.previous_gap_s, '');
+    api += duration;
+    end = start + duration;
+  }
+  assert(end <= Math.round((+r.seconds - +r.startup_s) * 1000));
+  assert.equal(api, ms(r.api_s));
+  assert.equal(sum(gaps, n => n), ms(r.gaps_s));
+  return gaps;
+}
+const earlierGaps = common.flatMap(r => individualGaps(old.get(id(r)), previousWires.get(id(r))));
+const currentGaps = common.flatMap(r => individualGaps(r, wires.get(key(r))));
+assert.equal(earlierGaps.length, 126);
+assert.equal(currentGaps.length, 124);
+assert.equal(median(earlierGaps), 713.5);
+assert.equal(median(currentGaps), 575.5);
+console.log('DB individual gaps on shared tasks', earlierGaps.length, '->', currentGaps.length,
+  'intervals, median', median(earlierGaps), '->', median(currentGaps), 'ms (rounded',
+  Math.round(median(earlierGaps)), '->', Math.round(median(currentGaps)), 'ms)');
 for (const m of models) {
   const prevPairs = new Map(pairs(previous, m).map(ps => [id(ps[0]), ps]));
   const current = pairs(rows, m).filter(ps => prevPairs.has(id(ps[0])));

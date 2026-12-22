@@ -596,6 +596,25 @@ impl ProviderSession {
         if timeout.is_zero() {
             return Err(failure("budget_limit"));
         }
+        self.decide_guarded(
+            goal,
+            state,
+            choices,
+            remaining_input_bytes,
+            remaining_output_bytes,
+            || Some(timeout),
+        )
+    }
+
+    pub(crate) fn decide_guarded(
+        &self,
+        goal: &str,
+        state: &Value,
+        choices: &[String],
+        remaining_input_bytes: usize,
+        remaining_output_bytes: usize,
+        before_send: impl FnOnce() -> Option<Duration>,
+    ) -> ProviderResult<MatrixDecision> {
         let limit = (remaining_output_bytes as u64).min(MAX_RESPONSE_BYTES);
         if limit == 0 {
             return Err(failure("output_limit"));
@@ -613,10 +632,15 @@ impl ProviderSession {
             Some(key) => request.bearer_auth(key),
             None => request,
         };
+        let request = request
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(bytes);
+        let timeout = before_send().ok_or_else(|| failure("cancelled"))?;
+        if timeout.is_zero() {
+            return Err(failure("budget_limit"));
+        }
         let response = request
             .timeout(timeout.min(Duration::from_secs(25)))
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes)
             .send()
             .map_err(|error| {
                 failure(if error.is_timeout() {
@@ -1108,6 +1132,21 @@ mod tests {
             }),
         };
         assert_eq!(session.max_choices(), 2);
+        assert_eq!(
+            session
+                .decide_guarded(
+                    "goal",
+                    &json!({}),
+                    &["a".into(), "b".into()],
+                    8000,
+                    8000,
+                    || None
+                )
+                .err()
+                .unwrap()
+                .to_string(),
+            "cancelled"
+        );
         assert_eq!(
             session
                 .decide_with_timeout(

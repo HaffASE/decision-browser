@@ -49,7 +49,8 @@ Try this prompt in your coding client on either version.
 > me the text from the `page_extract` artifact. Report the provider call count.
 
 A successful run reports `verified` and zero Decision Browser model calls.
-[See the exact request](examples/live-readonly-task.json).
+To call `start_task` directly, use [this JSON](examples/live-readonly-task.json)
+as the value of its `request` argument.
 
 ## Examples
 
@@ -97,9 +98,9 @@ extract [links, tables or all visible text](docs/mcp-tool-metadata.md#optional-p
 ### Confirm a test
 
 [Start the local counter](docs/browser-tasks.md#run-the-counter-example).
-Then call `start_task` from a client that supports forms. The agent asks for
-your approval before opening the page. The test passes when the page shows
-`3` in `#count`.
+Then call `start_task` from a client that supports forms. In our test the
+client asked for approval four times, once before opening the page and once
+for each click. The test passes when the page shows `3` in `#count`.
 
 ```json
 {

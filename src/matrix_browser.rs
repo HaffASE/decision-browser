@@ -2650,6 +2650,14 @@ impl MatrixPage {
                 self.validate_action_identity(approval, guard)?;
             }
             let navigation = matches!(link, Some(super::LinkWait::Navigation(_)));
+            if self.cdp.track_announcements
+                && !navigation
+                && matches!(operation, "click" | "fill" | "select" | "enter" | "submit")
+            {
+                // Decision-time servicing can leave a write unfinished. Drain
+                // it and check the document before sampling the input target.
+                self.revalidate_navigation_guarded(guard)?;
+            }
             // Navigation scrolls sample their position just before input.
             let probe = if operation == "scroll" && self.cdp.track_announcements {
                 None

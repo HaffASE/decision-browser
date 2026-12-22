@@ -130,7 +130,14 @@ That build finished 72/72 DB navigation attempts and 48/72 jev-ra attempts.
 
 On the 70 tasks DB finished in both builds, total inter-request gaps fell
 from **93.378 to 74.271 seconds**, a 20.5% reduction. Median individual gaps
-fell from 714 to 576 ms. Books accounted for 8.660 seconds of the reduction,
+fell from **713.5 to 575.5 ms**, or 714 to 576 ms rounded to whole milliseconds.
+These are 126 earlier intervals and 124 current intervals on the same 70
+successful tasks. The number of intervals differs because the builds made
+different numbers of calls. [previous-calls.csv](previous-calls.csv) preserves
+the earlier DB call numbers and timings for exactly these tasks. Together
+with [calls.csv](calls.csv), it lets [verify.mjs](verify.mjs) check the task
+coverage, call order, individual gaps, per-task totals and both medians.
+Books accounted for 8.660 seconds of the reduction,
 GitHub 4.383 seconds and MDN 3.921 seconds. Nevertheless, DB's full elapsed
 time rose 10.6% on those tasks and jev-ra's rose 31.7% on its 47 common
 finishes. Host load and time before the first request increased.

@@ -1869,7 +1869,13 @@ impl Cdp {
                     .as_str()
                     .is_some_and(|id| self.pending_network.contains_key(id));
                 let effect = self.starts_activity(&event);
-                self.process_network_event(&event, Some(limits))?;
+                // A decision may take longer than a settlement window. A
+                // single blocked Fetch reply must still respect that window.
+                let mut event_limits = limits;
+                if matches!(wait, NetworkWait::DuringDecision(_)) {
+                    event_limits.deadline = deadline.min(Instant::now() + NETWORK_SETTLE_TIMEOUT);
+                }
+                self.process_call_event(&event, Some(event_limits))?;
                 if completing || effect {
                     quiet_since = Some(Instant::now());
                 }
@@ -4548,6 +4554,46 @@ mod cdp_probe_tests {
         } else {
             Err(io::Error::last_os_error().into())
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decision_network_write_has_a_local_deadline() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let (release, wait) = std::sync::mpsc::channel();
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            let mut socket = tungstenite::accept(stream)?;
+            set_socket_buffer(socket.get_ref(), libc::SO_RCVBUF)?;
+            // We echo this ID in the guard command. Make the reply too
+            // large to flush, then deliberately leave the socket unread.
+            socket.send(Message::Text(
+                json!({
+                    "method":"Fetch.requestPaused", "sessionId":"owned", "params":{
+                        "requestId":"x".repeat(1024 * 1024), "resourceType":"Image", "request":{
+                            "url":"https://example.test/image.png", "method":"GET"
+                        }
+                    }
+                })
+                .to_string()
+                .into(),
+            ))?;
+            wait.recv_timeout(Duration::from_secs(9))?;
+            Ok(())
+        });
+        let deadline = Instant::now() + Duration::from_secs(7);
+        let mut cdp = Cdp::connect(&endpoint, deadline)?;
+        set_socket_buffer(cdp.socket.get_ref(), libc::SO_SNDBUF)?;
+        cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
+        let error = cdp
+            .wait_for_network(deadline, &|| Ok(()), NetworkWait::DuringDecision(&|| false))
+            .unwrap_err();
+        release.send(())?;
+        peer.join().expect("test WebSocket peer panicked")?;
+        assert_eq!(error.to_string(), "CDP probe write deadline exceeded");
+        assert!(Instant::now() < deadline);
+        Ok(())
     }
 
     #[cfg(unix)]
