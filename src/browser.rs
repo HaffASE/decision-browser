@@ -209,16 +209,16 @@ impl NetworkWait<'_> {
         if let Self::Navigation(start) = self
             && let Some(route) = route
             && route.unchecked
-            // A page can hide a click or remove href without cancelling
-            // the event. Only a document request or commit rules out this wait.
             && route.committed_loader.is_none()
-            && route.network_id.is_none()
         {
-            if route.scripted_route != ScriptedRoute::Current {
-                return now.duration_since(*start) >= SCRIPTED_ROUTE_WINDOW;
+            if route.scripted_route == ScriptedRoute::Unseen {
+                // A click report alone cannot prove document navigation.
+                // A handler can remove href without cancelling the event.
+                return route.network_id.is_some()
+                    || now.duration_since(*start) >= SCRIPTED_ROUTE_WINDOW;
             }
-            // The history event restarts the quiet window. Bound the extra
-            // allowance even if more requests keep arriving after the change.
+            // Keep the render allowance across document.open() and later
+            // changes. The first snapshot must still confirm the live URL.
             return quiet >= SCRIPTED_RENDER_WINDOW
                 || now.duration_since(*start) >= SCRIPTED_ROUTE_WINDOW + SCRIPTED_RENDER_WINDOW;
         }
@@ -659,15 +659,13 @@ impl RouteNavigation {
             Some("Page.navigatedWithinDocument" | "Page.documentOpened")
                 if params["frameId"] == self.frame || params["frame"]["id"] == self.frame =>
             {
-                // The exact URL avoids another route poll. Rendering still
-                // needs a fresh quiet window and is never native click evidence.
+                // A document request can return 204. Its ID must not mask
+                // a same-document visit or a later return to the source.
                 self.scripted_route.observe(
                     self.unchecked
                         && event["method"] == "Page.navigatedWithinDocument"
                         && params["frameId"] == self.frame
-                        && params["url"] == self.expected
-                        && self.committed_loader.is_none()
-                        && self.network_id.is_none(),
+                        && params["url"] == self.expected,
                 );
                 self.invalidated = true;
             }
@@ -3837,6 +3835,43 @@ mod cdp_probe_tests {
             Some(&immediate)
         ));
         assert!(!immediate.native_navigation());
+    }
+
+    #[test]
+    fn scripted_link_grace_survives_document_open_and_a_request_without_commit() {
+        let start = Instant::now();
+        let change = start + SCRIPTED_ROUTE_WINDOW;
+        let wait = NetworkWait::Navigation(start);
+        for requested in [false, true] {
+            let mut route = link_witness(true);
+            if requested {
+                // A 204 can leave a request ID but no committed loader.
+                route.network_id = Some("request".into());
+            }
+            route.observe(&json!({"method":"Page.navigatedWithinDocument","params":{
+                "frameId":"main","url":route.expected
+            }}));
+            assert!(route.scripted_route == ScriptedRoute::Current);
+            route.observe(&json!({"method":"Page.documentOpened","params":{
+                "frame":{"id":"main","url":route.expected,"loaderId":"original"}
+            }}));
+            assert!(!wait.quiet_window_complete(
+                change + NETWORK_QUIET_WINDOW,
+                change,
+                Some(&route)
+            ));
+            assert!(wait.quiet_window_complete(
+                change + SCRIPTED_RENDER_WINDOW,
+                change,
+                Some(&route)
+            ));
+            route.observe(&json!({"method":"Page.navigatedWithinDocument","params":{
+                "frameId":"main","url":"https://example.test/"
+            }}));
+            assert!(route.scripted_route == ScriptedRoute::Left);
+            assert!(!route.native_navigation());
+            assert!(route.invalidated);
+        }
     }
 
     #[test]
