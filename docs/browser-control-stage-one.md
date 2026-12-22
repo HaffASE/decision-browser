@@ -96,6 +96,16 @@ generated-text checks. In all model-driven tasks, cancellation can prevent
 a pending send. The runner waits for a request already handed to the
 transport and accounts for its response.
 
+If a page script prevents the default action of an ordinary link in simple
+navigation, it may update the URL and render the destination on separate
+timers. When Chrome reports that cancellation, the server allows up to
+650 ms for the expected History API change. Once the URL matches, it gives
+the page up to 400 ms of quiet time to render. These windows overlap the
+network wait. The extra wait ends after 1,050 ms at the latest and respects
+the task deadline. The server still needs network settlement and a fresh
+snapshot. A late update can still appear after that snapshot. The cancellation
+cannot verify the destination or justify repeating the click.
+
 For an ordinary link in a simple isolated task, the browser can wait once
 more for a slow, direct document request. If the destination committed
 just before the timeout, the browser can take up to 200 ms to finish the

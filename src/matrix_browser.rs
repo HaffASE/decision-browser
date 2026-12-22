@@ -2617,6 +2617,7 @@ impl MatrixPage {
             same_document_destination: false,
             anchor_requested: false,
             native_default_click: false,
+            prevented_click: false,
             context,
             binding: binding.clone(),
             click_reports: 0,
@@ -2642,9 +2643,11 @@ impl MatrixPage {
                 if (event.isTrusted && event.button === 0 && event.composedPath().includes(control)) {{
                     count = Math.min(count + 1, 2);
                     timer = setTimeout(() => {{
-                        const valid = count === 1 && event.eventPhase === 0 && !event.defaultPrevented
+                        const single = count === 1 && event.eventPhase === 0;
+                        const native = single && !event.defaultPrevented
                             && control.isConnected && control.ownerDocument === document;
-                        globalThis[{binding}](valid ? 'native_default_click' : 'invalid_click');
+                        globalThis[{binding}](native ? 'native_default_click'
+                            : single && event.defaultPrevented ? 'prevented_click' : 'invalid_click');
                         stop();
                     }}, 0);
                 }}
@@ -4061,6 +4064,7 @@ mod tests {
             same_document_destination: false,
             anchor_requested: true,
             native_default_click: true,
+            prevented_click: false,
             context: 1,
             binding: "binding".to_owned(),
             click_reports: 1,
@@ -7203,13 +7207,18 @@ mod tests {
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn simple_links_wait_for_deferred_scripted_content() -> BrowserResult<()> {
-        for delayed in [false, true] {
-            scripted_link_with_deferred_content(delayed)?;
-        }
-        Ok(())
+        scripted_link_with_deferred_content(0, 220)?;
+        scripted_link_with_deferred_content(170, 220)?;
+        scripted_link_with_deferred_content(320, 220)
     }
 
-    fn scripted_link_with_deferred_content(delayed: bool) -> BrowserResult<()> {
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_wait_for_render_after_immediate_history_change() -> BrowserResult<()> {
+        scripted_link_with_deferred_content(0, 390)
+    }
+
+    fn scripted_link_with_deferred_content(route_ms: u32, render_ms: u32) -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_navigation_scenario(
             &format!("{}/route-start", server.url),
@@ -7220,21 +7229,20 @@ mod tests {
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
-                page.eval(if delayed {
-                    "globalThis.delayed = true"
-                } else {
-                    "globalThis.delayed = false"
-                })?;
+                page.eval(&format!("globalThis.delays = [{route_ms}, {render_ms}]"))?;
                 page.eval(
                     r#"(() => {
+                    const [routeDelay, renderDelay] = globalThis.delays;
+                    globalThis.clicks = 0;
                     document.querySelector('a').onclick = event => {
+                        ++globalThis.clicks;
                         event.preventDefault();
                         const render = () => {
                             history.pushState({}, '', '/route-destination');
                             document.body.textContent = 'Loading';
-                            setTimeout(() => { document.body.textContent = 'Details loaded'; }, 220);
+                            setTimeout(() => { document.body.textContent = 'Details loaded'; }, renderDelay);
                         };
-                        if (globalThis.delayed) setTimeout(render, 170);
+                        if (routeDelay) setTimeout(render, routeDelay);
                         else render();
                     };
                     return true;
@@ -7252,17 +7260,25 @@ mod tests {
                     &|| Ok(()),
                 )?;
                 let after = page.phase_timings();
-                if delayed {
+                if route_ms > 0 {
                     assert_eq!(after.ui_window_elapsed, before.ui_window_elapsed + 1);
                 }
                 assert!(after.settle - before.settle >= super::super::NETWORK_QUIET_WINDOW);
-                assert!(page.same_document_destination());
+                assert!(
+                    page.same_document_destination(),
+                    "route={route_ms}ms render={render_ms}ms"
+                );
                 assert!(!page.navigation_committed());
                 assert!(!page.native_navigation());
                 assert_eq!(page.recovery_evidence().effect_correlation, "unknown");
                 let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
                 assert_eq!(state["url"], expected);
-                assert!(state["text"].as_str().unwrap().contains("Details loaded"));
+                assert!(
+                    state["text"].as_str().unwrap().contains("Details loaded"),
+                    "route={route_ms}ms render={render_ms}ms text={}",
+                    state["text"]
+                );
+                assert_eq!(page.eval("globalThis.clicks")?, 1);
                 page.eval("history.replaceState({}, '', '/other'); true")?;
                 page.cdp.resume_network_settlement(&|| Ok(()))?;
                 assert!(!page.same_document_destination());
