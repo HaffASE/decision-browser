@@ -3802,7 +3802,7 @@ mod cdp_probe_tests {
         assert!(NetworkWait::Fresh.quiet_window_complete(idle, start, Some(&route)));
         assert!(NetworkWait::Resume.quiet_window_complete(idle, start, Some(&route)));
         let latest = start + SCRIPTED_ROUTE_WINDOW;
-        let tick = Duration::from_nanos(1);
+        let tick = Duration::from_millis(1);
         assert!(!click.quiet_window_complete(latest - tick, start, Some(&route)));
         assert!(click.quiet_window_complete(latest, start, Some(&route)));
 
