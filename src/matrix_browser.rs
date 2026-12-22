@@ -2465,6 +2465,7 @@ impl MatrixPage {
         element: &str,
         geometry_expression: &str,
         approved: &Value,
+        generated: bool,
     ) -> BrowserResult<()> {
         let mut current = self.eval(&format!(
             "(globalThis.__matrixHasFocus({element}) ? {geometry_expression} : null)"
@@ -2476,7 +2477,8 @@ impl MatrixPage {
                 current[coordinate] = approved[coordinate].clone();
             }
         }
-        if current != *approved {
+        // The last focus probe can itself receive a pending write.
+        if current != *approved || (generated && !self.cdp.still_settled()) {
             return Err(failure(
                 "editable focus or target changed before text input",
             ));
@@ -3076,16 +3078,16 @@ impl MatrixPage {
                                     return Err(failure("target semantics changed after snapshot"));
                                 }
                                 // Focus can move while the frame check is in flight.
-                                if editable
-                                    || matches!(
-                                        precondition,
-                                        Some(ActionPrecondition::GeneratedFill(_))
-                                    )
-                                {
+                                let generated = matches!(
+                                    precondition,
+                                    Some(ActionPrecondition::GeneratedFill(_))
+                                );
+                                if editable || generated {
                                     page.check_editable_focus(
                                         &element,
                                         &geometry_expression,
                                         &geometry,
+                                        generated,
                                     )?;
                                 }
                                 Ok(())
@@ -5305,6 +5307,39 @@ mod tests {
             assert!(page.input_started());
             Ok(())
         })
+    }
+
+    #[test]
+    fn generated_fill_rejects_a_write_announced_during_the_final_focus_check() -> BrowserResult<()>
+    {
+        let (result, _) = stub_navigation_with_events(
+            ExistingTabPresentation::Foreground,
+            None,
+            json!({}),
+            None,
+            |request| {
+                if request["method"] != "Runtime.evaluate" || request["params"]["contextId"] != 17 {
+                    return None;
+                }
+                Some(vec![
+                    json!({"method":"Network.requestWillBeSent","sessionId":"owned-session",
+                           "params":{"requestId":"save","type":"XHR",
+                           "request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
+                    json!({"id":request["id"],"result":{"result":{"value":{"editable":false,"x":2,"y":3}}}}),
+                ])
+            },
+            |page| {
+                page.track_navigation_announcements();
+                page.world = Some(17);
+                assert!(page.cdp.still_settled());
+                let geometry = json!({"editable":false,"x":2,"y":3});
+                let result = page.check_editable_focus("field", "geometry", &geometry, true);
+                assert!(!page.cdp.still_settled());
+                result
+            },
+        )?;
+        assert!(result.is_err());
+        Ok(())
     }
 
     #[test]
