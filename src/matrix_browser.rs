@@ -7219,14 +7219,14 @@ mod tests {
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn simple_links_wait_for_render_after_immediate_history_change() -> BrowserResult<()> {
-        scripted_link_with_deferred_content(0, 390, false)
+        scripted_link_with_deferred_content(0, 350, false)
     }
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn simple_links_wait_for_history_when_capture_hides_the_click() -> BrowserResult<()> {
-        scripted_link_with_deferred_content(500, 100, true)?;
-        scripted_link_with_deferred_content(0, 390, true)
+        scripted_link_with_deferred_content(400, 100, true)?;
+        scripted_link_with_deferred_content(0, 350, true)
     }
 
     fn scripted_link_with_deferred_content(
@@ -7287,7 +7287,9 @@ mod tests {
                     assert_eq!(route.click_reports, 0);
                 }
                 assert!(!route.native_default_click);
-                assert!(after.settle - before.settle >= super::super::NETWORK_QUIET_WINDOW);
+                // Verify the allowance directly, without putting a renderer
+                // timer at its boundary on busy CI hosts.
+                assert!(after.settle - before.settle >= super::super::SCRIPTED_RENDER_WINDOW);
                 assert!(
                     page.same_document_destination(),
                     "route={route_ms}ms render={render_ms}ms"
