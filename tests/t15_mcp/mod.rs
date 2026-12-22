@@ -164,6 +164,10 @@ impl Adapter {
     }
 
     fn client_with_tmpdir(&self, temp: Option<&std::path::Path>) -> Client {
+        self.client_with_text(temp, None)
+    }
+
+    fn client_with_text(&self, temp: Option<&std::path::Path>, text: Option<&str>) -> Client {
         let binary = std::env::var_os("T15_TEST_DECISION_BROWSER")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_decision-browser")));
@@ -181,6 +185,11 @@ impl Adapter {
             .env("DECISION_BROWSER_CHROME", chrome_executable());
         if let Some(temp) = temp {
             command.env("TMPDIR", temp);
+        }
+        if let Some(endpoint) = text {
+            command
+                .env("DECISION_BROWSER_TEXT_ENDPOINT", endpoint)
+                .env("DECISION_BROWSER_TEXT_MODEL", "local-text");
         }
         Client::spawn(command, json!({"elicitation":{"form":{}}}))
     }
@@ -1941,7 +1950,141 @@ document.querySelector('#status').textContent='Complete';};</script>"#;
 #[ignore = "requires installed sandboxed Chrome"]
 fn simple_decision_services_paused_requests_and_still_rejects_a_stale_finish() {
     for steps in [0, 1] {
-        stale_finish_during_decision(steps);
+        for finish in ["DONE", "UNABLE"] {
+            stale_finish_during_decision(steps, finish);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_text_helper_reobserves_changed_instructions_before_input() {
+    for phase in ["decision", "generation", "unchanged"] {
+        let page = Page::new(
+            r#"<!doctype html><p id="instructions">old instructions</p>
+            <label>Note<textarea id="note"></textarea></label>
+            <script>note.oninput=()=>fetch('/event',{method:'POST',
+                body:JSON.stringify({value:note.value})});</script>"#,
+        );
+        let temporary = std::env::temp_dir().join(format!("simple-text-{}", std::process::id()));
+        std::fs::create_dir(&temporary).unwrap();
+        let profile = temporary.clone();
+        let url = format!("{}/", page.server.url);
+        let change_events = Arc::clone(&page.events);
+        let change_context = move || {
+            evaluate_owned_chrome(
+                &profile,
+                &url,
+                r#"fetch('/event',{method:'POST',body:'"context changed"'})
+                    .then(()=>instructions.textContent='new instructions'); true"#,
+            );
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if !change_events.lock().unwrap().is_empty()
+                    && inspect_owned_chrome(
+                        &profile,
+                        &url,
+                        "instructions.textContent==='new instructions'",
+                    ) == true
+                {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            false
+        };
+        let change_context = Arc::new(change_context);
+        let generator_change = Arc::clone(&change_context);
+        let helper_contexts = Arc::new(Mutex::new(Vec::new()));
+        let recorded_contexts = Arc::clone(&helper_contexts);
+        let serviced = Arc::new(AtomicBool::new(phase == "unchanged"));
+        let generated_service = Arc::clone(&serviced);
+        let helper = Loopback::serve(move |path, body| {
+            assert_eq!(path, "/text");
+            let payload: Value = serde_json::from_slice(body).unwrap();
+            let prompt: Value =
+                serde_json::from_str(payload["messages"][0]["content"].as_str().unwrap()).unwrap();
+            let context = prompt["page_context"].as_str().unwrap().to_owned();
+            let mut contexts = recorded_contexts.lock().unwrap();
+            contexts.push(context);
+            let stale = phase == "generation" && contexts.len() == 1;
+            if stale {
+                generated_service.store(generator_change(), Ordering::Release);
+            }
+            (
+                "application/json".to_owned(),
+                json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant",
+                "content":if stale {"stale text"} else {"fresh text"}}}]})
+                .to_string(),
+            )
+        });
+        let input_events = Arc::clone(&page.events);
+        let decision_service = Arc::clone(&serviced);
+        let mut decisions = 0;
+        let adapter = Adapter::new(move |options| {
+            decisions += 1;
+            assert!(decisions <= 4, "unexpected repeated decisions: {options:?}");
+            if phase == "decision" && decisions == 1 {
+                decision_service.store(change_context(), Ordering::Release);
+            }
+            let filled = input_events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| event["value"].is_string());
+            let prefix = if filled { "DONE" } else { "Fill \"Note\"" };
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{options:?}"))
+        });
+        let mut client =
+            adapter.client_with_text(Some(&temporary), Some(&format!("{}/text", helper.url)));
+        let mut request = page.request("Write fresh text in Note", json!({}));
+        request["checks"] = json!([]);
+        request["limits"]["max_provider_calls"] = json!(8);
+        let result = run_answering(
+            &mut client,
+            request,
+            |_, _| json!({"action":"accept","content":{"reviewed":true}}),
+        )
+        .result;
+        drop(client);
+        std::fs::remove_dir_all(temporary).unwrap();
+        assert!(serviced.load(Ordering::Acquire), "{phase}: {result}");
+        let contexts = helper_contexts.lock().unwrap();
+        let expected_helpers = if phase == "generation" { 2 } else { 1 };
+        assert_eq!(
+            contexts.len(),
+            expected_helpers,
+            "{phase}: {contexts:?}; {result}"
+        );
+        if phase == "decision" {
+            assert!(contexts[0].contains("new instructions"), "{contexts:?}");
+            assert!(!contexts[0].contains("old instructions"), "{contexts:?}");
+        } else if phase == "generation" {
+            assert!(contexts[0].contains("old instructions"), "{contexts:?}");
+            assert!(contexts[1].contains("new instructions"), "{contexts:?}");
+        }
+        let expected_decisions = if phase == "unchanged" { 2 } else { 3 };
+        assert_eq!(
+            adapter.decisions.lock().unwrap().len(),
+            expected_decisions,
+            "{phase}: {result}"
+        );
+        let values = page
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| event["value"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert_eq!(values, ["fresh text"], "{phase}: {result}");
+        assert_eq!(result["usage"]["steps"], 1, "{phase}: {result}");
+        assert_eq!(
+            result["reason"], "completed_unverified",
+            "{phase}: {result}"
+        );
     }
 }
 
@@ -2018,7 +2161,7 @@ fn simple_input_waits_for_a_post_started_during_the_decision() {
     }
 }
 
-fn stale_finish_during_decision(steps: u32) {
+fn stale_finish_during_decision(steps: u32, finish: &'static str) {
     let page = Page::new("<!doctype html><p>Read this page</p>");
     let temporary = std::env::temp_dir().join(format!("simple-overlap-{}", std::process::id()));
     std::fs::create_dir(&temporary).unwrap();
@@ -2033,7 +2176,7 @@ fn stale_finish_during_decision(steps: u32) {
         let prefix = match calls {
             1 if steps == 1 => "Wait",
             n if n == steps + 1 => {
-                // The provider has received the snapshot, but withholds DONE
+                // The provider has received the snapshot, but withholds its answer
                 // until the same-origin POST has passed the browser guard.
                 evaluate_owned_chrome(
                     &profile,
@@ -2046,7 +2189,7 @@ fn stale_finish_during_decision(steps: u32) {
                     thread::sleep(Duration::from_millis(5));
                 }
                 observed.store(!events.lock().unwrap().is_empty(), Ordering::Release);
-                "DONE"
+                finish
             }
             _ => panic!("unexpected additional provider call"),
         };

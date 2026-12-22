@@ -79,8 +79,14 @@ response policy and service worker bypass stay active.
 While one model request is in flight, the browser thread continues handling
 intercepted requests under the task guard. This lets page loads and network
 settlement progress during the decision. A model reply cannot complete an
-unfinished quiet interval. No extra model request or browser input is issued
-to anticipate the next step.
+unfinished quiet interval. Each intercepted reply has a three-second write
+limit within the task deadline. Cancellation stops a pending send. The
+runner waits for requests already sent and accounts for their responses.
+
+If a fill needs a generated value, the runner checks the page text, document
+and field before requesting the value and again before using it. A stale
+choice or value is discarded. The runner can ask for a fresh decision once
+within the existing budget for recovering from a changed target.
 
 For an ordinary link in a simple isolated task, the browser can wait once
 more for a slow, direct document request. If the destination committed
@@ -95,7 +101,7 @@ snapshot URL and document loader. A mismatch stops the task. If a write
 or navigation overlapped the read and the document still matches, the
 runner waits and reads the page once more. It stops if that read is also
 unstable. Every finish decision in simple navigation requires another live
-document check, including a finish on the first response. These checks
+document check, including `DONE` or `UNABLE` on the first response. These checks
 respect cancellation and the task deadline.
 Transport events never verify the goal or an external effect.
 

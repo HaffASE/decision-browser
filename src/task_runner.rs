@@ -280,6 +280,21 @@ pub struct TaskOutcome {
 }
 
 impl TaskOutcome {
+    fn check_provider_network(
+        &mut self,
+        network: BrowserResult<()>,
+        after_action: bool,
+    ) -> BrowserResult<()> {
+        if let Err(error) = network {
+            if after_action {
+                self.note_browser_error(error.as_ref());
+                return reject("action_outcome_unknown");
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn note_browser_diagnostic(&mut self, stage: &'static str, code: &'static str) {
         self.evidence
             .push(format!("browser:stage={stage} code={code}"));
@@ -1315,10 +1330,14 @@ fn begin_decision(stopped: &AtomicBool, deadline: Instant, calls: &mut u64) -> O
 }
 
 fn decision_with_service<T: Send>(
+    simple: bool,
     decide: impl FnOnce(&AtomicBool) -> T + Send,
     service: impl FnOnce(&dyn Fn() -> bool) -> BrowserResult<()>,
 ) -> BrowserResult<(T, BrowserResult<()>)> {
     let stopped = AtomicBool::new(false);
+    if !simple {
+        return Ok((decide(&stopped), Ok(())));
+    }
     std::thread::scope(|scope| {
         let pending = std::thread::Builder::new().spawn_scoped(scope, || decide(&stopped))?;
         let network = service(&|| pending.is_finished());
@@ -1867,7 +1886,7 @@ pub(crate) fn execute_with_existing_tab(
                                 .evidence
                                 .push("ordered_submit:unable_reconsidered".to_owned());
                         }
-                        let mut decide = |stopped: &AtomicBool| {
+                        let decide = |stopped: &AtomicBool| {
                             session.decide_guarded(
                                 goal,
                                 &state,
@@ -1877,26 +1896,16 @@ pub(crate) fn execute_with_existing_tab(
                                 || begin_decision(stopped, budget.deadline, &mut budget.calls),
                             )
                         };
-                        let (answer, network) = if simple {
-                            decision_with_service(decide, |done| {
-                                page.service_during_decision(done, &|| alive(budget.deadline))
-                            })?
-                        } else {
-                            (decide(&AtomicBool::new(false)), Ok(()))
-                        };
+                        let (answer, network) = decision_with_service(simple, decide, |done| {
+                            page.service_during_decision(done, &|| alive(budget.deadline))
+                        })?;
                         let answer = answer.inspect_err(note_provider_failure);
                         if let Ok(answer) = &answer {
                             budget.input_bytes += answer.request_bytes;
                             budget.output_bytes += answer.response_bytes;
                         }
                         alive(budget.deadline)?;
-                        if let Err(error) = network {
-                            if !history.is_empty() {
-                                outcome.note_browser_error(error.as_ref());
-                                return reject("action_outcome_unknown");
-                            }
-                            return Err(error);
-                        }
+                        outcome.check_provider_network(network, !history.is_empty())?;
                         let answer = answer?;
                         let mut action =
                             offered.get(answer.choice).ok_or("invalid_choice")?.clone();
@@ -2013,7 +2022,7 @@ pub(crate) fn execute_with_existing_tab(
                         }
                         // The page can navigate during even the first decision,
                         // without any browser input from the runner.
-                        if simple && selected.operation == "done" {
+                        if simple {
                             let live =
                                 page.revalidate_navigation_guarded(&|| alive(budget.deadline));
                             alive(budget.deadline)?;
@@ -2045,9 +2054,27 @@ pub(crate) fn execute_with_existing_tab(
                             })
                             .ok_or("observation_failed")?;
                         let session = session.as_ref().ok_or("text_helper_unavailable")?;
-                        budget.calls += 1;
-                        let generated = session
-                            .generate_text_with_timeout(
+                        // A choice and the value generated for it are separate
+                        // requests. Neither may act on stale instructions.
+                        let mut still_current = |page: &mut MatrixPage| -> BrowserResult<bool> {
+                            alive(deadline)?;
+                            if !simple {
+                                return Ok(true);
+                            }
+                            let current =
+                                page.generated_fill_matches(&snapshot, choice, &|| {
+                                    alive(deadline)
+                                })?;
+                            if !current && !std::mem::take(&mut reobserve_available) {
+                                return reject("action_outcome_unknown");
+                            }
+                            Ok(current)
+                        };
+                        if !still_current(page)? {
+                            continue;
+                        }
+                        let generate = |stopped: &AtomicBool| {
+                            session.generate_text_guarded(
                                 goal,
                                 choice["label"].as_str().unwrap_or_default(),
                                 snapshot["text"].as_str().unwrap_or_default(),
@@ -2056,17 +2083,25 @@ pub(crate) fn execute_with_existing_tab(
                                     budget.max_input.saturating_sub(budget.input_bytes),
                                     budget.max_output.saturating_sub(budget.output_bytes),
                                 ),
-                                budget.deadline.saturating_duration_since(Instant::now()),
+                                || begin_decision(stopped, budget.deadline, &mut budget.calls),
                             )
-                            .inspect_err(note_provider_failure);
+                        };
+                        let (generated, network) =
+                            decision_with_service(simple, generate, |done| {
+                                page.service_during_decision(done, &|| alive(deadline))
+                            })?;
+                        let generated = generated.inspect_err(note_provider_failure);
                         if let Ok(generated) = &generated {
                             budget.input_bytes += generated.request_bytes;
                             budget.output_bytes += generated.response_bytes;
                         }
                         alive(budget.deadline)?;
+                        outcome.check_provider_network(network, !history.is_empty())?;
                         let generated = generated?;
+                        if !still_current(page)? {
+                            continue;
+                        }
                         selected.value = Some(generated.value);
-                        alive(budget.deadline)?;
                     }
                     action_attempt += 1;
                     let action_ordinal = action_attempt;
@@ -2596,6 +2631,7 @@ mod tests {
             let (signal, ready) = std::sync::mpsc::channel();
             let mut calls = 0;
             let (answer, network) = decision_with_service(
+                true,
                 |stopped| {
                     let deadline = Instant::now() + Duration::from_secs(3);
                     if started {

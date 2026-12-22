@@ -1813,6 +1813,25 @@ impl MatrixPage {
         .map_err(|error| at_browser_stage(stage, "snapshot_failed", error))
     }
 
+    pub(crate) fn generated_fill_matches(
+        &mut self,
+        snapshot: &Value,
+        choice: &Value,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
+        let (world, loader) = self
+            .observation_context()
+            .map(|(world, loader)| (world, loader.to_owned()))
+            .ok_or_else(|| failure("document changed before input"))?;
+        let current = self.snapshot_guarded(guard)?;
+        // Control IDs are stable only within their original document.
+        Ok(self.observation_context() == Some((world, loader.as_str()))
+            && current["url"] == snapshot["url"]
+            && current["oversized"] != true
+            && current["text"] == snapshot["text"]
+            && self.observed_choices.contains(choice))
+    }
+
     fn observation_stage(&self) -> &'static str {
         if self.observed_url.is_empty() {
             "first_observation"

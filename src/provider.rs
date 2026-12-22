@@ -632,43 +632,7 @@ impl ProviderSession {
             Some(key) => request.bearer_auth(key),
             None => request,
         };
-        let request = request
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes);
-        let timeout = before_send().ok_or_else(|| failure("cancelled"))?;
-        if timeout.is_zero() {
-            return Err(failure("budget_limit"));
-        }
-        let response = request
-            .timeout(timeout.min(Duration::from_secs(25)))
-            .send()
-            .map_err(|error| {
-                failure(if error.is_timeout() {
-                    "budget_limit"
-                } else {
-                    "provider_request_failed"
-                })
-            })?;
-        if !response.status().is_success() {
-            return Err(failure(&format!(
-                "provider_http_{}",
-                response.status().as_u16()
-            )));
-        }
-        if response
-            .content_length()
-            .is_some_and(|length| length > limit)
-        {
-            return Err(failure("output_limit"));
-        }
-        let mut body = Vec::new();
-        response
-            .take(limit + 1)
-            .read_to_end(&mut body)
-            .map_err(response_read_error)?;
-        if body.len() as u64 > limit {
-            return Err(failure("output_limit"));
-        }
+        let body = send_bounded(request, bytes, limit, before_send)?;
         let mut response: Value =
             serde_json::from_slice(&body).map_err(|_| failure("provider_response_invalid_json"))?;
         if self.model != self.provider.model() {
@@ -685,6 +649,52 @@ impl ProviderSession {
         }
         Ok(decision)
     }
+}
+
+fn send_bounded(
+    request: reqwest::blocking::RequestBuilder,
+    bytes: Vec<u8>,
+    limit: u64,
+    before_send: impl FnOnce() -> Option<Duration>,
+) -> ProviderResult<Vec<u8>> {
+    let request = request
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(bytes);
+    let timeout = before_send().ok_or_else(|| failure("cancelled"))?;
+    if timeout.is_zero() {
+        return Err(failure("budget_limit"));
+    }
+    let response = request
+        .timeout(timeout.min(Duration::from_secs(25)))
+        .send()
+        .map_err(|error| {
+            failure(if error.is_timeout() {
+                "budget_limit"
+            } else {
+                "provider_request_failed"
+            })
+        })?;
+    if !response.status().is_success() {
+        return Err(failure(&format!(
+            "provider_http_{}",
+            response.status().as_u16()
+        )));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
+        return Err(failure("output_limit"));
+    }
+    let mut body = Vec::new();
+    response
+        .take(limit + 1)
+        .read_to_end(&mut body)
+        .map_err(response_read_error)?;
+    if body.len() as u64 > limit {
+        return Err(failure("output_limit"));
+    }
+    Ok(body)
 }
 
 pub fn production_provider_status() -> Value {
