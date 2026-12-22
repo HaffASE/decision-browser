@@ -118,6 +118,9 @@ impl Gate {
     }
 }
 impl RunControl for Gate {
+    fn cancellation_flag(&self) -> Option<&AtomicBool> {
+        Some(&self.cancelled)
+    }
     fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }

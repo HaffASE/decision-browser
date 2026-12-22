@@ -17,6 +17,11 @@ use std::time::{Duration, Instant};
 mod preparation;
 
 pub trait RunControl {
+    /// Allow a provider worker to see cancellation while the browser thread
+    /// is busy. A synchronous controller may implement only cancelled().
+    fn cancellation_flag(&self) -> Option<&AtomicBool> {
+        None
+    }
     fn cancelled(&self) -> bool;
     fn approve(&self, proposal: Value) -> Result<(), &'static str>;
     fn approve_step(&self, proposal: Value) -> Result<Option<Instant>, &'static str> {
@@ -1316,11 +1321,17 @@ fn finish(outcome: &mut TaskOutcome, has_checks: bool, unable: bool) {
     );
 }
 
-fn begin_decision(stopped: &AtomicBool, deadline: Instant, calls: &mut u64) -> Option<Duration> {
+fn begin_decision(
+    stopped: &AtomicBool,
+    cancelled: Option<&AtomicBool>,
+    deadline: Instant,
+    calls: &mut u64,
+) -> Option<Duration> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     // This is the handoff to the transport. An already dispatched request
     // still counts, even if the browser stops before an answer arrives.
-    if stopped.load(Ordering::Acquire) {
+    if stopped.load(Ordering::Acquire) || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
         return None;
     }
     if !remaining.is_zero() {
@@ -1583,6 +1594,7 @@ pub(crate) fn execute_with_existing_tab(
             route_only && request["visual"] != true && blocked.is_empty();
         alive(budget.deadline)?;
         let deadline = budget.deadline;
+        let cancelled = control.cancellation_flag();
         let run = {
             let simple = mode == "isolated"
                 && session.is_some()
@@ -1893,7 +1905,14 @@ pub(crate) fn execute_with_existing_tab(
                                 &labels,
                                 remaining_input,
                                 budget.max_output.saturating_sub(budget.output_bytes),
-                                || begin_decision(stopped, budget.deadline, &mut budget.calls),
+                                || {
+                                    begin_decision(
+                                        stopped,
+                                        cancelled,
+                                        budget.deadline,
+                                        &mut budget.calls,
+                                    )
+                                },
                             )
                         };
                         let (answer, network) = decision_with_service(simple, decide, |done| {
@@ -2040,6 +2059,7 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     let scope = proposal(&snapshot, &selected)?;
                     private_text(&scope, &blocked)?;
+                    let mut generated_fill = None;
                     if selected.operation == "fill" && selected.value.is_none() {
                         if budget.calls >= budget.max_calls {
                             exhausted.set("provider_calls");
@@ -2054,17 +2074,21 @@ pub(crate) fn execute_with_existing_tab(
                             })
                             .ok_or("observation_failed")?;
                         let session = session.as_ref().ok_or("text_helper_unavailable")?;
+                        if simple {
+                            generated_fill = Some(page.bind_generated_fill(
+                                &snapshot,
+                                choice,
+                                &|| alive(deadline),
+                            )?);
+                        }
                         // A choice and the value generated for it are separate
                         // requests. Neither may act on stale instructions.
                         let mut still_current = |page: &mut MatrixPage| -> BrowserResult<bool> {
                             alive(deadline)?;
-                            if !simple {
+                            let Some(fill) = &generated_fill else {
                                 return Ok(true);
-                            }
-                            let current =
-                                page.generated_fill_matches(&snapshot, choice, &|| {
-                                    alive(deadline)
-                                })?;
+                            };
+                            let current = page.generated_fill_matches(fill, &|| alive(deadline))?;
                             if !current && !std::mem::take(&mut reobserve_available) {
                                 return reject("action_outcome_unknown");
                             }
@@ -2083,7 +2107,14 @@ pub(crate) fn execute_with_existing_tab(
                                     budget.max_input.saturating_sub(budget.input_bytes),
                                     budget.max_output.saturating_sub(budget.output_bytes),
                                 ),
-                                || begin_decision(stopped, budget.deadline, &mut budget.calls),
+                                || {
+                                    begin_decision(
+                                        stopped,
+                                        cancelled,
+                                        budget.deadline,
+                                        &mut budget.calls,
+                                    )
+                                },
                             )
                         };
                         let (generated, network) =
@@ -2179,7 +2210,11 @@ pub(crate) fn execute_with_existing_tab(
                             }
                             #[cfg(test)]
                             revalidating.set(true);
-                            let revalidated = page.revalidate_action_approval(approval, &guard);
+                            let revalidated = page.revalidate_action_approval(
+                                approval,
+                                generated_fill.as_ref(),
+                                &guard,
+                            );
                             #[cfg(test)]
                             revalidating.set(false);
                             if let Some(trace) = &action_trace {
@@ -2626,6 +2661,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancellation_prevents_send_before_browser_service_returns() -> BrowserResult<()> {
+        let (release, pending) = std::sync::mpsc::channel();
+        let (sent, observed) = std::sync::mpsc::channel();
+        let cancelled = AtomicBool::new(false);
+        let mut calls = 0;
+        let timeout = Duration::from_secs(3);
+        let flag = &cancelled;
+        let count = &mut calls;
+        let (permit, network) = decision_with_service(
+            true,
+            move |stopped| {
+                pending.recv_timeout(timeout).unwrap();
+                assert!(!stopped.load(Ordering::Acquire));
+                let permit = begin_decision(stopped, Some(flag), Instant::now() + timeout, count);
+                sent.send(()).unwrap();
+                permit
+            },
+            |_| {
+                cancelled.store(true, Ordering::Release);
+                release.send(())?;
+                observed.recv_timeout(timeout)?;
+                reject("cancelled")
+            },
+        )?;
+        assert_eq!(network.unwrap_err().to_string(), "cancelled");
+        assert_eq!(permit, None);
+        assert_eq!(calls, 0);
+        Ok(())
+    }
+
+    #[test]
     fn decision_service_stops_unsent_work_and_joins_started_work() -> BrowserResult<()> {
         for started in [false, true] {
             let (signal, ready) = std::sync::mpsc::channel();
@@ -2635,7 +2701,7 @@ mod tests {
                 |stopped| {
                     let deadline = Instant::now() + Duration::from_secs(3);
                     if started {
-                        assert!(begin_decision(stopped, deadline, &mut calls).is_some());
+                        assert!(begin_decision(stopped, None, deadline, &mut calls).is_some());
                     }
                     signal.send(()).unwrap();
                     while !stopped.load(Ordering::Acquire) {
@@ -2643,7 +2709,7 @@ mod tests {
                         std::thread::yield_now();
                     }
                     if !started {
-                        assert!(begin_decision(stopped, deadline, &mut calls).is_none());
+                        assert!(begin_decision(stopped, None, deadline, &mut calls).is_none());
                     }
                     started.then_some("response")
                 },

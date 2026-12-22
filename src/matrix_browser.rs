@@ -304,6 +304,14 @@ struct ExtractionCapture {
     generation: u64,
 }
 
+pub(crate) struct GeneratedFill<'a> {
+    snapshot: &'a Value,
+    choice: &'a Value,
+    world: i64,
+    loader: String,
+    targets_token: String,
+}
+
 /// Renderer identity retained only by the driver while a human reviews a step.
 #[derive(Clone)]
 pub(crate) struct ActionApproval {
@@ -1813,23 +1821,66 @@ impl MatrixPage {
         .map_err(|error| at_browser_stage(stage, "snapshot_failed", error))
     }
 
-    pub(crate) fn generated_fill_matches(
+    // Retain the original resolver across observations. A moved element
+    // keeps its ID but no longer has the same parents, form owner or slot.
+    fn retain_observed_targets(
         &mut self,
-        snapshot: &Value,
-        choice: &Value,
         guard: &dyn Fn() -> BrowserResult<()>,
-    ) -> BrowserResult<bool> {
+    ) -> BrowserResult<String> {
+        let token = APPROVAL_TARGET_TOKEN
+            .fetch_add(1, Ordering::Relaxed)
+            .to_string();
+        let binding = format!(
+            "(globalThis.__matrixApprovalTargets = {{token:{}, target:globalThis.__matrixTarget}}, true)",
+            serde_json::to_string(&token)?
+        );
+        self.eval_until(&binding, self.cdp.deadline, guard)?;
+        Ok(token)
+    }
+
+    pub(crate) fn bind_generated_fill<'a>(
+        &mut self,
+        snapshot: &'a Value,
+        choice: &'a Value,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<GeneratedFill<'a>> {
         let (world, loader) = self
             .observation_context()
-            .map(|(world, loader)| (world, loader.to_owned()))
             .ok_or_else(|| failure("document changed before input"))?;
+        Ok(GeneratedFill {
+            snapshot,
+            choice,
+            world,
+            loader: loader.to_owned(),
+            targets_token: self.retain_observed_targets(guard)?,
+        })
+    }
+
+    pub(crate) fn generated_fill_matches(
+        &mut self,
+        fill: &GeneratedFill<'_>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
         let current = self.snapshot_guarded(guard)?;
-        // Control IDs are stable only within their original document.
-        Ok(self.observation_context() == Some((world, loader.as_str()))
-            && current["url"] == snapshot["url"]
-            && current["oversized"] != true
-            && current["text"] == snapshot["text"]
-            && self.observed_choices.contains(choice))
+        if self.observation_context() != Some((fill.world, fill.loader.as_str()))
+            || current["url"] != fill.snapshot["url"]
+            || current["oversized"] == true
+            || current["text"] != fill.snapshot["text"]
+            || !self.observed_choices.contains(fill.choice)
+        {
+            return Ok(false);
+        }
+        let token = serde_json::to_string(&fill.targets_token)?;
+        let id = serde_json::to_string(&fill.choice["id"])?;
+        let check = format!(
+            r#"(() => {{
+                const saved = globalThis.__matrixApprovalTargets;
+                if (saved?.token !== {token}) return false;
+                const original = saved.target({id});
+                return !!original && original === globalThis.__matrixTarget({id});
+            }})()"#
+        );
+        Ok(self.eval_until(&check, self.cdp.deadline, guard)? == true && self.cdp.still_settled())
     }
 
     fn observation_stage(&self) -> &'static str {
@@ -1889,18 +1940,7 @@ impl MatrixPage {
         // Keep the original target resolver through the approval refresh. Its
         // descriptors retain each supporting control's document and lineage.
         let targets_token = if matches!(precondition, Some(ActionPrecondition::Controls(_))) {
-            let token = APPROVAL_TARGET_TOKEN
-                .fetch_add(1, Ordering::Relaxed)
-                .to_string();
-            self.eval_until(
-                &format!(
-                    "(globalThis.__matrixApprovalTargets = {{token:{}, target:globalThis.__matrixTarget}}, true)",
-                    serde_json::to_string(&token)?
-                ),
-                self.cdp.deadline,
-                guard,
-            )?;
-            Some(token)
+            Some(self.retain_observed_targets(guard)?)
         } else {
             None
         };
@@ -1921,16 +1961,23 @@ impl MatrixPage {
     pub(crate) fn revalidate_action_approval(
         &mut self,
         approval: &ActionApproval,
+        generated: Option<&GeneratedFill<'_>>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         self.action_approval = None;
         (|| {
             guard()?;
-            self.settle_network(Some(guard), None)?;
-            let started = Instant::now();
-            let observed = self.observe_with_guard(guard);
-            self.timings.observe += started.elapsed();
-            observed?;
+            if let Some(fill) = generated {
+                if !self.generated_fill_matches(fill, guard)? {
+                    return Err(failure("target semantics changed after snapshot"));
+                }
+            } else {
+                self.settle_network(Some(guard), None)?;
+                let started = Instant::now();
+                let observed = self.observe_with_guard(guard);
+                self.timings.observe += started.elapsed();
+                observed?;
+            }
             self.validate_action_identity(approval, guard)?;
             self.action_approval = Some(approval.clone());
             Ok(())
@@ -4884,7 +4931,7 @@ mod tests {
                     &format!("(() => {{ {mutation}; return true }})()"),
                     &page.session,
                 )?;
-                page.revalidate_action_approval(&approval, &|| Ok(()))?;
+                page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
                 let error = page
                     .act_guarded_with_precondition(
                         "click",
@@ -4916,7 +4963,7 @@ mod tests {
                     &|| Ok(()),
                 )?
                 .unwrap();
-            page.revalidate_action_approval(&approval, &|| Ok(()))?;
+            page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
             page.act_guarded_with_precondition(
                 "click",
                 &target,
@@ -5162,7 +5209,7 @@ mod tests {
             let approval = page
                 .capture_action_approval("click", &target, None, &|| Ok(()))?
                 .ok_or_else(|| failure("approval identity missing"))?;
-            page.revalidate_action_approval(&approval, &|| Ok(()))?;
+            page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
             assert_eq!(page.input_phase(), "before_input");
             assert!(!page.input_started());
             page.act("click", &target, None)?;
@@ -5191,7 +5238,7 @@ mod tests {
                     page.eval("(() => {const e=document.querySelector('#activate');e.replaceWith(e.cloneNode(true));return true})()")?;
                 }
                 let error = page
-                    .revalidate_action_approval(&approval, &|| Ok(()))
+                    .revalidate_action_approval(&approval, None, &|| Ok(()))
                     .unwrap_err();
                 assert_eq!(
                     error.to_string(),
@@ -5226,7 +5273,7 @@ mod tests {
                 let approval = page
                     .capture_action_approval("click", &target, None, &|| Ok(()))?
                     .ok_or_else(|| failure("approval identity missing"))?;
-                page.revalidate_action_approval(&approval, &|| Ok(()))?;
+                page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
                 let change = if on_hover {
                     "(() => {const e=document.querySelector('#activate');e.addEventListener('mouseover',()=>e.replaceWith(e.cloneNode(true)),{once:true});return true})()"
                 } else {
@@ -6836,7 +6883,7 @@ mod tests {
                     .unwrap();
                 page.eval("document.querySelector('#panel').replaceWith(document.querySelector('#panel').cloneNode(true));true")?;
                 assert!(
-                    page.revalidate_action_approval(&approval, &|| Ok(()))
+                    page.revalidate_action_approval(&approval, None, &|| Ok(()))
                         .is_err()
                 );
                 assert!(!page.input_started());
@@ -6845,7 +6892,7 @@ mod tests {
                 let approval = page
                     .capture_action_approval("click", &id, None, &|| Ok(()))?
                     .unwrap();
-                page.revalidate_action_approval(&approval, &|| Ok(()))?;
+                page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
                 page.act("click", &id, None)?;
                 assert!(offered_control(&page.snapshot()?, "Chapter")?.is_some());
                 Ok(())

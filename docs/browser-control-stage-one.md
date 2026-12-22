@@ -84,8 +84,10 @@ limit within the task deadline. Cancellation stops a pending send. The
 runner waits for requests already sent and accounts for their responses.
 
 If a fill needs a generated value, the runner checks the page text, document
-and field before requesting the value and again before using it. A stale
-choice or value is discarded. The runner can ask for a fresh decision once
+and field before requesting the value and again before using it. A field
+moved to a different parent, form or slot needs a fresh decision even if its
+label and ID are unchanged. If the user must approve the action, the runner
+repeats the check after the form closes. A stale choice or value is discarded. The runner can ask for a fresh decision once
 within the existing budget for recovering from a changed target.
 
 For an ordinary link in a simple isolated task, the browser can wait once

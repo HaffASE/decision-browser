@@ -1959,24 +1959,43 @@ fn simple_decision_services_paused_requests_and_still_rejects_a_stale_finish() {
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
 fn simple_text_helper_reobserves_changed_instructions_before_input() {
-    for phase in ["decision", "generation", "unchanged"] {
-        let page = Page::new(
+    for phase in [
+        "decision-lineage",
+        "generation-lineage",
+        "approval",
+        "decision",
+        "generation",
+        "unchanged",
+    ] {
+        let field = if phase.contains("lineage") {
+            r#"<div id="left"><textarea id="note" aria-label="Note"></textarea></div><div id="right"></div>"#
+        } else if phase == "approval" {
+            r#"<div id="note" role="textbox" contenteditable="true" aria-label="Note"></div>"#
+        } else {
+            r#"<label>Note<textarea id="note"></textarea></label>"#
+        };
+        let page = Page::new(&format!(
             r#"<!doctype html><p id="instructions">old instructions</p>
-            <label>Note<textarea id="note"></textarea></label>
-            <script>note.oninput=()=>fetch('/event',{method:'POST',
-                body:JSON.stringify({value:note.value})});</script>"#,
-        );
+            {field}<script>note.oninput=()=>fetch('/event',{{method:'POST',
+                body:JSON.stringify({{value:note.value ?? note.innerText}})}});</script>"#
+        ));
         let temporary = std::env::temp_dir().join(format!("simple-text-{}", std::process::id()));
         std::fs::create_dir(&temporary).unwrap();
         let profile = temporary.clone();
         let url = format!("{}/", page.server.url);
         let change_events = Arc::clone(&page.events);
         let change_context = move || {
+            let mutation = if phase.contains("lineage") {
+                "right.append(note)"
+            } else {
+                "instructions.textContent='new instructions'"
+            };
             evaluate_owned_chrome(
                 &profile,
                 &url,
-                r#"fetch('/event',{method:'POST',body:'"context changed"'})
-                    .then(()=>instructions.textContent='new instructions'); true"#,
+                &format!(
+                    "fetch('/event',{{method:'POST',body:'\"context changed\"'}}).then(()=>{{{mutation}}}); true"
+                ),
             );
             let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline {
@@ -1984,7 +2003,11 @@ fn simple_text_helper_reobserves_changed_instructions_before_input() {
                     && inspect_owned_chrome(
                         &profile,
                         &url,
-                        "instructions.textContent==='new instructions'",
+                        if phase.contains("lineage") {
+                            "note.parentElement.id==='right'"
+                        } else {
+                            "instructions.textContent==='new instructions'"
+                        },
                     ) == true
                 {
                     return true;
@@ -2007,8 +2030,9 @@ fn simple_text_helper_reobserves_changed_instructions_before_input() {
             let context = prompt["page_context"].as_str().unwrap().to_owned();
             let mut contexts = recorded_contexts.lock().unwrap();
             contexts.push(context);
-            let stale = phase == "generation" && contexts.len() == 1;
-            if stale {
+            let stale =
+                (phase.starts_with("generation") || phase == "approval") && contexts.len() == 1;
+            if stale && phase != "approval" {
                 generated_service.store(generator_change(), Ordering::Release);
             }
             (
@@ -2024,7 +2048,7 @@ fn simple_text_helper_reobserves_changed_instructions_before_input() {
         let adapter = Adapter::new(move |options| {
             decisions += 1;
             assert!(decisions <= 4, "unexpected repeated decisions: {options:?}");
-            if phase == "decision" && decisions == 1 {
+            if phase.starts_with("decision") && decisions == 1 {
                 decision_service.store(change_context(), Ordering::Release);
             }
             let filled = input_events
@@ -2043,17 +2067,34 @@ fn simple_text_helper_reobserves_changed_instructions_before_input() {
         let mut request = page.request("Write fresh text in Note", json!({}));
         request["checks"] = json!([]);
         request["limits"]["max_provider_calls"] = json!(8);
-        let result = run_answering(
-            &mut client,
-            request,
-            |_, _| json!({"action":"accept","content":{"reviewed":true}}),
-        )
-        .result;
+        let admission_profile = temporary.clone();
+        let admission_url = format!("{}/", page.server.url);
+        let mut admissions = 0;
+        let run = run_answering(&mut client, request, |_, _| {
+            admissions += 1;
+            if phase == "approval" && admissions == 1 {
+                evaluate_owned_chrome(
+                    &admission_profile,
+                    &admission_url,
+                    "instructions.textContent='new instructions';true",
+                );
+                serviced.store(true, Ordering::Release);
+            }
+            json!({"action":"accept","content":{"reviewed":true}})
+        });
+        let result = run.result;
         drop(client);
         std::fs::remove_dir_all(temporary).unwrap();
         assert!(serviced.load(Ordering::Acquire), "{phase}: {result}");
         let contexts = helper_contexts.lock().unwrap();
-        let expected_helpers = if phase == "generation" { 2 } else { 1 };
+        if phase == "approval" {
+            assert_eq!(admissions, 2, "new value requires fresh approval: {result}");
+        }
+        let expected_helpers = if phase.starts_with("generation") || phase == "approval" {
+            2
+        } else {
+            1
+        };
         assert_eq!(
             contexts.len(),
             expected_helpers,
@@ -2062,7 +2103,7 @@ fn simple_text_helper_reobserves_changed_instructions_before_input() {
         if phase == "decision" {
             assert!(contexts[0].contains("new instructions"), "{contexts:?}");
             assert!(!contexts[0].contains("old instructions"), "{contexts:?}");
-        } else if phase == "generation" {
+        } else if matches!(phase, "generation" | "approval") {
             assert!(contexts[0].contains("old instructions"), "{contexts:?}");
             assert!(contexts[1].contains("new instructions"), "{contexts:?}");
         }
