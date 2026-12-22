@@ -7260,9 +7260,15 @@ mod tests {
                     &|| Ok(()),
                 )?;
                 let after = page.phase_timings();
-                if route_ms > 0 {
-                    assert_eq!(after.ui_window_elapsed, before.ui_window_elapsed + 1);
-                }
+                // History may already have changed when the renderer probe
+                // starts. Check the click report and the first observation
+                // regardless of which UI polling path Chrome took.
+                assert!(
+                    page.cdp
+                        .route_navigation
+                        .as_ref()
+                        .is_some_and(|route| route.prevented_click)
+                );
                 assert!(after.settle - before.settle >= super::super::NETWORK_QUIET_WINDOW);
                 assert!(
                     page.same_document_destination(),
