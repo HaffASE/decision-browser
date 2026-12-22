@@ -209,10 +209,8 @@ impl NetworkWait<'_> {
         if let Self::Navigation(start) = self
             && let Some(route) = route
             && route.unchecked
-            // A window listener may cancel the click and stop propagation
-            // before the document listener sees it. A missing report never
-            // supplies evidence, but the page still needs time to navigate.
-            && !route.native_default_click
+            // A page can hide a click or remove href without cancelling
+            // the event. Only a document request or commit rules out this wait.
             && route.committed_loader.is_none()
             && route.network_id.is_none()
         {
@@ -3782,7 +3780,7 @@ mod cdp_probe_tests {
     }
 
     #[test]
-    fn scripted_link_grace_is_bounded_and_keeps_the_native_click_fast_path() {
+    fn scripted_link_grace_is_bounded_and_skipped_for_document_navigation() {
         let mut route = link_witness(true);
         let start = Instant::now();
         let click = NetworkWait::Navigation(start);
@@ -3793,6 +3791,11 @@ mod cdp_probe_tests {
         native.observe(&json!({"method":"Runtime.bindingCalled","params":{
             "executionContextId":7,"name":"action-binding","payload":"native_default_click"
         }}));
+        assert!(!click.quiet_window_complete(idle, start, Some(&native)));
+        native.network_id = Some("request".into());
+        assert!(click.quiet_window_complete(idle, start, Some(&native)));
+        native.network_id = None;
+        native.committed_loader = Some("new".into());
         assert!(click.quiet_window_complete(idle, start, Some(&native)));
         let prevented = json!({"method":"Runtime.bindingCalled","params":{
             "executionContextId":7,"name":"action-binding","payload":"invalid_click"

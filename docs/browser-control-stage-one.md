@@ -98,11 +98,12 @@ transport and accounts for its response.
 
 A page can intercept a link click, change the URL and render the destination
 on separate timers. In simple navigation, the server watches ordinary links.
-If it sees neither a native click report nor a document navigation, it allows
-up to 650 ms for the expected History API change. This also covers pages that
-stop the click before it reaches the document listener. After the URL matches,
-the server allows up to 400 ms of quiet time for rendering. Both intervals run
-inside the network wait and share a 1,050 ms cap and the task deadline.
+Until it sees the expected document request or a main-frame commit, it
+allows up to 650 ms for the expected same-document URL change. A click
+report alone cannot rule out a script removing the link target. After the
+URL matches, the server allows up to 400 ms of quiet time for rendering,
+including for fragment links. Both intervals run inside the network wait
+and share a 1,050 ms cap and the task deadline.
 
 These intervals cannot prove that a page is ready. The server still waits
 for network settlement and takes a fresh snapshot. Later updates can miss

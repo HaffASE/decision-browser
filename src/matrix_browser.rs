@@ -7208,31 +7208,44 @@ mod tests {
         )
     }
 
+    #[derive(Clone, Copy)]
+    enum LinkHandler {
+        Cancel,
+        StopPropagation,
+        RemoveHref,
+    }
+
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn simple_links_wait_for_deferred_scripted_content() -> BrowserResult<()> {
-        scripted_link_with_deferred_content(0, 220, false)?;
-        scripted_link_with_deferred_content(170, 220, false)?;
-        scripted_link_with_deferred_content(320, 220, false)
+        scripted_link_with_deferred_content(0, 220, LinkHandler::Cancel)?;
+        scripted_link_with_deferred_content(170, 220, LinkHandler::Cancel)?;
+        scripted_link_with_deferred_content(320, 220, LinkHandler::Cancel)
     }
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn simple_links_wait_for_render_after_immediate_history_change() -> BrowserResult<()> {
-        scripted_link_with_deferred_content(0, 350, false)
+        scripted_link_with_deferred_content(0, 350, LinkHandler::Cancel)
     }
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn simple_links_wait_for_history_when_capture_hides_the_click() -> BrowserResult<()> {
-        scripted_link_with_deferred_content(400, 100, true)?;
-        scripted_link_with_deferred_content(0, 350, true)
+        scripted_link_with_deferred_content(400, 100, LinkHandler::StopPropagation)?;
+        scripted_link_with_deferred_content(0, 350, LinkHandler::StopPropagation)
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_links_wait_when_the_handler_removes_href_without_cancelling() -> BrowserResult<()> {
+        scripted_link_with_deferred_content(400, 100, LinkHandler::RemoveHref)
     }
 
     fn scripted_link_with_deferred_content(
         route_ms: u32,
         render_ms: u32,
-        capture: bool,
+        handler: LinkHandler,
     ) -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_navigation_scenario(
@@ -7244,16 +7257,19 @@ mod tests {
             |page| {
                 page.track_navigation_announcements();
                 page.snapshot()?;
+                let capture = matches!(handler, LinkHandler::StopPropagation);
+                let remove_href = matches!(handler, LinkHandler::RemoveHref);
                 page.eval(&format!(
-                    "globalThis.delays = [{route_ms}, {render_ms}, {capture}]"
+                    "globalThis.delays = [{route_ms}, {render_ms}, {capture}, {remove_href}]"
                 ))?;
                 page.eval(
                     r#"(() => {
-                    const [routeDelay, renderDelay, capture] = globalThis.delays;
+                    const [routeDelay, renderDelay, capture, removeHref] = globalThis.delays;
                     globalThis.clicks = 0;
                     const handle = event => {
                         ++globalThis.clicks;
-                        event.preventDefault();
+                        if (removeHref) event.currentTarget.removeAttribute('href');
+                        else event.preventDefault();
                         if (capture) event.stopPropagation();
                         const render = () => {
                             history.pushState({}, '', '/route-destination');
@@ -7286,7 +7302,9 @@ mod tests {
                 if capture {
                     assert_eq!(route.click_reports, 0);
                 }
-                assert!(!route.native_default_click);
+                if !remove_href {
+                    assert!(!route.native_default_click);
+                }
                 // Verify the allowance directly, without putting a renderer
                 // timer at its boundary on busy CI hosts.
                 assert!(after.settle - before.settle >= super::super::SCRIPTED_RENDER_WINDOW);
