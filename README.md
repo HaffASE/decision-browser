@@ -170,6 +170,12 @@ Decision Browser ended on the target in 12/12 attempts with no network
 settlement timeouts. Completion fell to 10/12. Two Luna clicks required
 confirmation and were blocked before dispatch. Neither peer finished.
 
+In the [latest MDN repeat](docs/benchmarks/2026-12-24-mdn-grant/README.md),
+Decision Browser finished **12/12**, including **4/4 with Luna**. For
+simple isolated tasks without a confirmation channel, the menu now
+omits controls whose effects require a separate grant. Admission checks
+and timeouts are unchanged. Neither peer finished an attempt.
+
 The [earlier 216 attempts](docs/benchmarks/2026-12-24-latency/README.md)
 and two Books studies of [link navigation](docs/benchmarks/2026-12-24-books/README.md)
 and [Chrome shutdown](docs/benchmarks/2026-12-24-books-cleanup/README.md)
