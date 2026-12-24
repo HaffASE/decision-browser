@@ -549,6 +549,7 @@ struct RouteNavigation {
     unchecked: bool,
     frame: String,
     initial_loader: String,
+    initial_url: String,
     expected: String,
     scripted_route: ScriptedRoute,
     direct_get: DirectGet,
@@ -598,6 +599,20 @@ impl RouteNavigation {
         } else {
             None
         }
+    }
+
+    fn has_source_referrer(&self, headers: &Value) -> bool {
+        let Some(headers) = headers.as_object() else {
+            return false;
+        };
+        let mut refs = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("referer"));
+        let source = self.initial_url.split('#').next().unwrap_or_default();
+        !source.is_empty()
+            && Some(source) != self.expected.split('#').next()
+            && refs.next().and_then(|(_, value)| value.as_str()) == Some(source)
+            && refs.next().is_none()
     }
 
     fn native_navigation(&self) -> bool {
@@ -994,7 +1009,7 @@ enum PendingNetwork {
     ReadOnlyDocument(String),
     FetchHeaders(String),
     BodyBytes(u64),
-    Ping(String),
+    Ping { url: String, departing: bool },
     SourcePing,
     AnsweredPing,
 }
@@ -1006,8 +1021,10 @@ impl PendingNetwork {
 
     fn correlate_ping(&mut self, params: &Value, route: &RouteNavigation) {
         *self = match self {
-            Self::Ping(url) if route.source_ping(params) == Some(url.as_str()) => Self::SourcePing,
-            Self::Ping(_) | Self::SourcePing | Self::AnsweredPing => Self::Loading,
+            Self::Ping { url, .. } if route.source_ping(params) == Some(url.as_str()) => {
+                Self::SourcePing
+            }
+            Self::Ping { .. } | Self::SourcePing | Self::AnsweredPing => Self::Loading,
             _ => return,
         };
     }
@@ -1032,7 +1049,10 @@ impl PendingNetwork {
                 *self = Self::Loading;
             }
             "Network.responseReceivedExtraInfo"
-                if matches!(self, Self::Ping(_) | Self::SourcePing | Self::AnsweredPing) =>
+                if matches!(
+                    self,
+                    Self::Ping { .. } | Self::SourcePing | Self::AnsweredPing
+                ) =>
             {
                 *self = if matches!(self, Self::SourcePing)
                     && matches!(params["statusCode"].as_u64(), Some(200..=299))
@@ -1426,7 +1446,7 @@ impl Cdp {
             // original request stage may qualify for supplemental settlement.
             if let Some(
                 pending @ (PendingNetwork::ReadOnlyDocument(_)
-                | PendingNetwork::Ping(_)
+                | PendingNetwork::Ping { .. }
                 | PendingNetwork::SourcePing
                 | PendingNetwork::AnsweredPing),
             ) = self.pending_network.get_mut(id)
@@ -1461,7 +1481,19 @@ impl Cdp {
                                     PendingNetwork::SourcePing
                                 }
                                 Some(_) => PendingNetwork::Loading,
-                                None => PendingNetwork::Ping(url.to_owned()),
+                                None => PendingNetwork::Ping {
+                                    url: url.to_owned(),
+                                    departing: self.route_navigation.as_ref().is_some_and(
+                                        |route| {
+                                            route.native_navigation()
+                                                && route.committed_loader.is_none()
+                                                && route.network_id.as_deref() != Some(id)
+                                                && route.has_source_referrer(
+                                                    &event["params"]["request"]["headers"],
+                                                )
+                                        },
+                                    ),
+                                },
                             }
                         } else if !document_response
                             && matches!(
@@ -1720,6 +1752,19 @@ impl Cdp {
                     && let Some(route) = &self.route_navigation
                 {
                     pending.correlate_ping(&event["params"], route);
+                }
+                // During unload Chrome can omit both the loader announcement
+                // and loadingFinished. Require the same source on the paused
+                // request before commit and the wire headers after commit.
+                if method == "Network.requestWillBeSentExtraInfo"
+                    && let PendingNetwork::Ping { departing, .. } = pending
+                    && std::mem::take(departing)
+                    && self.route_navigation.as_ref().is_some_and(|route| {
+                        route.left_source_document()
+                            && route.has_source_referrer(&event["params"]["headers"])
+                    })
+                {
+                    *pending = PendingNetwork::SourcePing;
                 }
                 if pending.observes_completion(method, &event["params"]) {
                     self.pending_network.remove(id);
@@ -3857,6 +3902,7 @@ mod cdp_probe_tests {
             unchecked,
             frame: "main".to_owned(),
             initial_loader: "original".to_owned(),
+            initial_url: "https://example.test/source".into(),
             expected: "https://example.test/details".to_owned(),
             scripted_route: ScriptedRoute::Unseen,
             direct_get: DirectGet::Waiting,
@@ -4168,6 +4214,7 @@ mod cdp_probe_tests {
                 unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
+                initial_url: "https://example.test/source".into(),
                 expected: expected.to_owned(),
                 scripted_route: ScriptedRoute::Unseen,
                 direct_get: DirectGet::Waiting,
@@ -4233,6 +4280,7 @@ mod cdp_probe_tests {
                 unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "before".to_owned(),
+                initial_url: "https://example.test/source".into(),
                 expected: URL.to_owned(),
                 scripted_route: ScriptedRoute::Unseen,
                 direct_get: DirectGet::Waiting,
@@ -4280,6 +4328,113 @@ mod cdp_probe_tests {
             );
             assert!(!route.replacement_committed());
         }
+    }
+
+    #[test]
+    fn unannounced_ping_needs_precommit_pause_source_headers_and_receipt() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let cases = [
+            "wrong_source",
+            "duplicate_header",
+            "no_headers",
+            "different_headers",
+            "different_id",
+            "other_session",
+            "after_commit",
+            "wrong_commit",
+            "no_click",
+            "no_receipt",
+            "failed",
+            "redirect",
+            "xhr",
+            "wrong_frame",
+            "late_mismatch",
+            "matched",
+        ];
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for _ in cases {
+                socket.read()?;
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
+        cdp.track_announcements = true;
+        cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
+        for case in cases {
+            let mut route = link_witness(true);
+            route.native_default_click = case != "no_click";
+            route.anchor_requested = true;
+            route.network_id = Some("dest".into());
+            let source = "https://example.test/source";
+            let commit = json!({"sessionId":"owned","method":"Page.frameNavigated","params":{
+                "frame":{"id":route.frame,"url":route.expected,"loaderId":if case=="wrong_commit" {"other"} else {"dest"}}
+            }});
+            let mut pause = json!({"sessionId":"owned","method":"Fetch.requestPaused","params":{
+                "requestId":"pause","networkId":"ping","frameId":route.frame,"resourceType":"Ping",
+                "request":{"method":"POST","url":"https://example.test/event","headers":{"Referer":source}}
+            }});
+            match case {
+                "duplicate_header" => {
+                    pause["params"]["request"]["headers"]["referer"] = json!(source)
+                }
+                "wrong_source" => {
+                    pause["params"]["request"]["headers"]["Referer"] =
+                        json!("https://example.test/other")
+                }
+                "redirect" => pause["params"]["redirectedRequestId"] = json!("earlier"),
+                "xhr" => pause["params"]["resourceType"] = json!("XHR"),
+                "wrong_frame" => pause["params"]["frameId"] = json!("child"),
+                _ => {}
+            }
+            cdp.route_navigation = Some(route);
+            if case == "after_commit" {
+                cdp.process_network_event(&commit, None)?;
+            }
+            cdp.process_network_event(&pause, None)?;
+            if case != "after_commit" {
+                cdp.process_network_event(&commit, None)?;
+            }
+            if case != "no_headers" {
+                cdp.process_network_event(&json!({
+                    "sessionId":if case=="other_session" {"other"} else {"owned"},
+                    "method":"Network.requestWillBeSentExtraInfo","params":{
+                        "requestId":if case=="different_id" {"other"} else {"ping"},
+                        "headers":{"referer":if case=="different_headers" {"https://example.test/other"} else {source}}
+                    }
+                }), None)?;
+            }
+            if case == "late_mismatch" {
+                cdp.process_network_event(
+                    &json!({"sessionId":"owned","method":"Network.requestWillBeSent",
+                    "params":{"requestId":"ping","type":"Ping","loaderId":"dest"}}),
+                    None,
+                )?;
+            }
+            if case != "no_receipt" {
+                cdp.process_network_event(&json!({"sessionId":"owned","method":"Network.responseReceivedExtraInfo",
+                    "params":{"requestId":"ping","statusCode":if case=="failed" {403} else {201},"headers":{}}}),None)?;
+            }
+            assert!(!cdp.drained_after_quiet_window(), "guard outstanding");
+            cdp.process_network_event(
+                &json!({"id":cdp.next_id,"sessionId":"owned","result":{}}),
+                None,
+            )?;
+            cdp.pending_network
+                .insert("write".into(), PendingNetwork::Loading);
+            assert!(!cdp.drained_after_quiet_window());
+            cdp.pending_network.remove("write");
+            assert_eq!(
+                cdp.drained_after_quiet_window(),
+                case == "matched",
+                "{case}"
+            );
+            cdp.pending_network.clear();
+        }
+        peer.join().unwrap()
     }
 
     #[test]
@@ -4332,6 +4487,7 @@ mod cdp_probe_tests {
                 unchecked: case != "checked",
                 frame: "main".into(),
                 initial_loader: "old".into(),
+                initial_url: "https://example.test/source".into(),
                 expected: expected.into(),
                 native_default_click: case != "no_click",
                 scripted_route: ScriptedRoute::Unseen,

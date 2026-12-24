@@ -2666,6 +2666,7 @@ impl MatrixPage {
             unchecked,
             frame,
             initial_loader: loader,
+            initial_url: self.observed_url.clone(),
             expected: expected.to_owned(),
             scripted_route: super::ScriptedRoute::Unseen,
             direct_get: if unchecked && self.cdp.track_announcements {
@@ -4149,6 +4150,7 @@ mod tests {
             unchecked: false,
             frame: "main".to_owned(),
             initial_loader: "initial".to_owned(),
+            initial_url: "https://example.test/source".into(),
             expected: EXPECTED.to_owned(),
             scripted_route: super::super::ScriptedRoute::Unseen,
             direct_get: super::super::DirectGet::Waiting,
