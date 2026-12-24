@@ -1711,7 +1711,7 @@ impl MatrixPage {
     }
 
     // The browser pauses requests until we reply on its CDP session. Keep
-    // that single owner responsive without issuing speculative model calls.
+    // that single owner responsive while waiting for the provider or a timer.
     pub(crate) fn service_during_decision(
         &mut self,
         done: &dyn Fn() -> bool,
@@ -1723,6 +1723,42 @@ impl MatrixPage {
             .map_err(|error| {
                 at_browser_stage(self.observation_stage(), "network_settlement_failed", error)
             })
+    }
+
+    pub(crate) fn finish_document_wait(
+        &mut self,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        if let Some(until) = self.cdp.confirm_snapshot_after.take()
+            && Instant::now() < until
+        {
+            self.service_during_decision(&|| Instant::now() >= until, guard)?;
+        }
+        Ok(())
+    }
+
+    // HTML parsing can finish before a timer updates the destination. Do
+    // not act on an early decision until the original interval has elapsed.
+    // Inspect without replacing the original target resolver or node IDs.
+    pub(crate) fn confirm_document_snapshot(
+        &mut self,
+        snapshot: &Value,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
+        if self.cdp.confirm_snapshot_after.is_none() {
+            return Ok(true);
+        }
+        self.finish_document_wait(guard)?;
+        self.revalidate_navigation_guarded(guard)?;
+        let revision = self.cdp.navigation_activity;
+        let goal = serde_json::to_string(&self.navigation_goal)?;
+        let current = self.eval_until(
+            &format!("{OBSERVE}({goal}, true)"),
+            self.cdp.deadline,
+            guard,
+        )?;
+        self.revalidate_navigation_guarded(guard)?;
+        Ok(self.cdp.navigation_activity == revision && &current == snapshot)
     }
 
     pub(crate) fn native_navigation(&self) -> bool {
@@ -2632,6 +2668,11 @@ impl MatrixPage {
             initial_loader: loader,
             expected: expected.to_owned(),
             scripted_route: super::ScriptedRoute::Unseen,
+            direct_get: if unchecked && self.cdp.track_announcements {
+                super::DirectGet::Waiting
+            } else {
+                super::DirectGet::Disabled
+            },
             anchor_requested: false,
             native_default_click: false,
             context,
@@ -4110,6 +4151,7 @@ mod tests {
             initial_loader: "initial".to_owned(),
             expected: EXPECTED.to_owned(),
             scripted_route: super::super::ScriptedRoute::Unseen,
+            direct_get: super::super::DirectGet::Waiting,
             anchor_requested: true,
             native_default_click: true,
             context: 1,

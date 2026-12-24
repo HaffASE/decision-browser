@@ -124,9 +124,23 @@ that snapshot. If the page reaches the expected URL and returns to the source
 before the snapshot, the runner stops with `action_outcome_unknown` before
 asking for another decision.
 
-For an ordinary link in a simple isolated task, the browser can wait once
-more for a slow, direct document request. If the destination committed
-just before the timeout, the browser can take up to 200 ms to finish the
+For an ordinary link in a simple isolated task, the browser can overlap
+the final network wait with the next model request. This requires a
+single native click, a direct GET with status 200, the expected main-frame
+URL and loader, a finished transfer, DOMContentLoaded and a drained event
+queue. The navigation wait must have run for at least 150 ms. A write,
+redirect, aborted request or same-document visit prevents this overlap.
+
+The server can send an early snapshot to the model while the remainder
+of the 150 ms post-load interval elapses. Before using the decision, it
+finishes the wait, drains new activity and checks the document and full
+snapshot again. If the page changed, the call still counts. The runner
+discards the answer and uses its single stale-choice retry. When only one
+call remains or the retry is spent, it waits before taking the snapshot.
+
+For a slow, direct document request, the browser can extend the wait once.
+If the destination committed just before the timeout, the browser can
+take up to 200 ms to finish the
 150 ms quiet interval. Both paths respect the task deadline. Neither sends
 another click. The next decision requires a matching navigation and a fresh
 snapshot. A finished or failed network request ends the transport wait.

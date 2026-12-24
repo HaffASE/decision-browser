@@ -1631,6 +1631,10 @@ pub(crate) fn execute_with_existing_tab(
                     if checking_route && !after_action {
                         page.wait_for_route_change(&|| alive(budget.deadline))?;
                     }
+                    // Reserve the last call for a fully settled observation.
+                    if budget.calls + 1 >= budget.max_calls || !reobserve_available {
+                        page.finish_document_wait(&|| alive(budget.deadline))?;
+                    }
                     let mut snapshot = if std::mem::take(&mut after_action) {
                         page.snapshot_after_action_guarded(&|| alive(budget.deadline))?
                     } else {
@@ -1939,6 +1943,15 @@ pub(crate) fn execute_with_existing_tab(
                             .clone()
                     };
                     alive(budget.deadline)?;
+                    if !page.confirm_document_snapshot(&snapshot, &|| alive(budget.deadline))? {
+                        // The call is already accounted for. No new input has
+                        // been sent, so spend the existing stale-choice retry.
+                        reobserve_available = false;
+                        outcome
+                            .evidence
+                            .push("recovery:observe_and_repropose".to_owned());
+                        continue;
+                    }
                     if selected.operation == "done"
                         && session.is_some()
                         && !requested.is_empty()

@@ -205,7 +205,13 @@ impl NetworkWait<'_> {
     ) -> bool {
         let quiet = now.duration_since(since);
         if quiet < NETWORK_QUIET_WINDOW {
-            return false;
+            // A witnessed read-only navigation can spend this interval in
+            // flight. Only the drained socket path may use parser completion.
+            return queue_drained
+                && matches!(self, Self::Navigation(start) if now.duration_since(*start) >= NETWORK_QUIET_WINDOW)
+                && route.is_some_and(|route| {
+                    route.left_source_document() && route.direct_get == DirectGet::Parsed
+                });
         }
         if let Self::Navigation(start) = self
             && let Some(route) = route
@@ -487,6 +493,8 @@ struct Cdp {
     track_announcements: bool,
     navigation_activity: u64,
     settled_activity: u64,
+    // An early read may overlap the next decision, never its execution.
+    confirm_snapshot_after: Option<Instant>,
     initial_navigation: Option<InitialNavigation>,
     extraction: Option<ExtractionDocument>,
     route_navigation: Option<RouteNavigation>,
@@ -528,12 +536,22 @@ impl ScriptedRoute {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum DirectGet {
+    Waiting,
+    Response,
+    Finished,
+    Parsed,
+    Disabled,
+}
+
 struct RouteNavigation {
     unchecked: bool,
     frame: String,
     initial_loader: String,
     expected: String,
     scripted_route: ScriptedRoute,
+    direct_get: DirectGet,
     anchor_requested: bool,
     native_default_click: bool,
     context: i64,
@@ -599,7 +617,39 @@ impl RouteNavigation {
 
     fn observe(&mut self, event: &Value) {
         let params = &event["params"];
+        // Any potentially effectful request, including an announcement
+        // before its Fetch pause, disables overlap for the entire click.
+        if matches!(
+            event["method"].as_str(),
+            Some("Network.requestWillBeSent" | "Fetch.requestPaused")
+        ) && PendingNetwork::needs_settlement(None, params["request"]["method"].as_str())
+        {
+            self.direct_get = DirectGet::Disabled;
+        }
         match event["method"].as_str() {
+            Some("Network.loadingFailed")
+                if params["requestId"].as_str().is_some()
+                    && params["requestId"].as_str() == self.network_id.as_deref() =>
+            {
+                self.direct_get = DirectGet::Disabled;
+            }
+            Some("Network.requestWillBeSent")
+                if params["type"] == "Document"
+                    && self.network_id.is_some()
+                    && params["requestId"].as_str() != self.network_id.as_deref() =>
+            {
+                self.direct_get = DirectGet::Disabled;
+            }
+            Some("Network.loadingFinished")
+                if self.direct_get == DirectGet::Response
+                    && self.left_source_document()
+                    && params["requestId"].as_str() == self.network_id.as_deref() =>
+            {
+                self.direct_get = DirectGet::Finished;
+            }
+            Some("Page.domContentEventFired") if self.direct_get == DirectGet::Finished => {
+                self.direct_get = DirectGet::Parsed;
+            }
             Some("Runtime.bindingCalled") if params["name"] == self.binding => {
                 if params["executionContextId"].as_i64() != Some(self.context)
                     || self.click_reports != 0
@@ -740,6 +790,18 @@ impl RouteNavigation {
         if network != self.network_id.as_deref() {
             self.invalidated = true;
         } else if let Some(document) = self.document.as_mut() {
+            self.direct_get = if self.direct_get == DirectGet::Waiting
+                && matches!(document.phase, RouteDocumentPhase::Acknowledged)
+                && direct_get
+                && interception == Some(document.interception_id.as_str())
+                && status.and_then(Value::as_u64) == Some(200)
+                && headers.is_some()
+                && error.is_none()
+            {
+                DirectGet::Response
+            } else {
+                DirectGet::Disabled
+            };
             match &mut document.phase {
                 RouteDocumentPhase::Acknowledged
                     if direct_get
@@ -1108,6 +1170,7 @@ impl Cdp {
             track_announcements: false,
             navigation_activity: 0,
             settled_activity: 0,
+            confirm_snapshot_after: None,
             initial_navigation: None,
             extraction: None,
             route_navigation: None,
@@ -1943,6 +2006,10 @@ impl Cdp {
                             && let Some(since) = quiet_since
                         {
                             route.scripted_route.record_quiet_window(since.elapsed());
+                            let until = since + NETWORK_QUIET_WINDOW;
+                            if Instant::now() < until {
+                                self.confirm_snapshot_after = Some(until);
+                            }
                         }
                         self.settled_activity = self.navigation_activity;
                         if !matches!(wait, NetworkWait::DuringDecision(_)) {
@@ -3777,6 +3844,7 @@ mod cdp_probe_tests {
             initial_loader: "original".to_owned(),
             expected: "https://example.test/details".to_owned(),
             scripted_route: ScriptedRoute::Unseen,
+            direct_get: DirectGet::Waiting,
             anchor_requested: false,
             native_default_click: false,
             context: 7,
@@ -3808,6 +3876,66 @@ mod cdp_probe_tests {
                 assert!(route.invalidated);
             }
         }
+    }
+
+    #[test]
+    fn direct_get_overlap_requires_a_parsed_destination_and_no_other_effects() {
+        let mut route = link_witness(true);
+        route.anchor_requested = true;
+        route.native_default_click = true;
+        route.network_id = Some("new".into());
+        route.document = Some(RouteDocument {
+            interception_id: "fetch".into(),
+            phase: RouteDocumentPhase::Acknowledged,
+        });
+        let response = json!({"method":"Fetch.requestPaused","params":{
+            "requestId":"fetch","networkId":"new","frameId":"main","resourceType":"Document",
+            "request":{"url":route.expected,"method":"GET"},"responseStatusCode":200,"responseHeaders":[]
+        }});
+        let commit = json!({"method":"Page.frameNavigated","params":{"frame":{
+            "id":"main","loaderId":"new","url":route.expected
+        }}});
+        let finish = json!({"method":"Network.loadingFinished","params":{"requestId":"new"}});
+        let parsed = json!({"method":"Page.domContentEventFired"});
+        let start = Instant::now();
+        let wait = NetworkWait::Navigation(start);
+        let now = start + NETWORK_QUIET_WINDOW;
+        let recent = now - Duration::from_millis(20);
+        for event in [
+            json!({"method":"Fetch.requestPaused","params":{"resourceType":"Ping","request":{"method":"POST"}}}),
+            json!({"method":"Network.loadingFailed","params":{"requestId":"new"}}),
+            json!({"method":"Network.requestWillBeSent","params":{"requestId":"other","type":"Document","request":{"method":"GET"}}}),
+        ] {
+            route.observe(&event);
+            assert!(route.direct_get == DirectGet::Disabled);
+            route.direct_get = DirectGet::Waiting;
+        }
+        for event in [&response, &commit, &finish] {
+            route.observe(event);
+            assert!(!wait.quiet_window_complete(now, recent, Some(&route), true));
+        }
+        route.observe(&parsed);
+        assert!(wait.quiet_window_complete(now, recent, Some(&route), true));
+        assert!(!wait.quiet_window_complete(
+            now - Duration::from_millis(1),
+            recent,
+            Some(&route),
+            true
+        ));
+        assert!(!wait.quiet_window_complete(now, recent, Some(&route), false));
+        assert!(!NetworkWait::Resume.quiet_window_complete(now, recent, Some(&route), true));
+        route.observe(&json!({"method":"Network.requestWillBeSent","params":{
+            "requestId":"late","type":"Fetch","request":{"method":"POST"}
+        }}));
+        route.observe(&json!({"method":"Network.loadingFinished","params":{"requestId":"late"}}));
+        route.observe(&parsed);
+        assert!(!wait.quiet_window_complete(now, recent, Some(&route), true));
+        assert!(wait.quiet_window_complete(
+            recent + NETWORK_QUIET_WINDOW,
+            recent,
+            Some(&route),
+            true
+        ));
     }
 
     #[test]
@@ -4027,6 +4155,7 @@ mod cdp_probe_tests {
                 initial_loader: "original".to_owned(),
                 expected: expected.to_owned(),
                 scripted_route: ScriptedRoute::Unseen,
+                direct_get: DirectGet::Waiting,
                 anchor_requested: false,
                 native_default_click: false,
                 context: 1,
@@ -4091,6 +4220,7 @@ mod cdp_probe_tests {
                 initial_loader: "before".to_owned(),
                 expected: URL.to_owned(),
                 scripted_route: ScriptedRoute::Unseen,
+                direct_get: DirectGet::Waiting,
                 anchor_requested: true,
                 native_default_click: true,
                 context: 1,
@@ -4190,6 +4320,7 @@ mod cdp_probe_tests {
                 expected: expected.into(),
                 native_default_click: case != "no_click",
                 scripted_route: ScriptedRoute::Unseen,
+                direct_get: DirectGet::Waiting,
                 anchor_requested: true,
                 context: 7,
                 binding: "test".into(),
