@@ -1,0 +1,5 @@
+{
+  "src/task_runner/shadow/public.rs": "6b1316d05df42205c2c3affde4d3c40429f582a69ab255a2e71c463c11240e74",
+  "benchmarks/shadow-public/run.mjs": "b0c9d7306b54dc594445eff6219324ca5f3800d5513e4346bec4f7bf7865dcf5",
+  "benchmarks/shadow-public/protocol.mjs": "1ddc164936d2ac2dbcbedea1822e7d6e201bd5cfeb83e46f0d982db79b0ea5ef"
+}
