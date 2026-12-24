@@ -133,6 +133,24 @@ Keep `result.run_id`. Start a task once and follow the same run to completion.
 | `completed_unverified` | The agent finished without an independent check. |
 | `outcome_unknown` or a lost reply | [Recover the run and inspect the outcome](docs/browser-tasks.md#recover-a-run) before considering another attempt. |
 
+Development hosts can expose `capabilities.verification_v2`. Check that field
+before adding `verification_goal` to a task. `"business"` requires a trusted
+host plan and independent checks of stored data and operation history. Its
+`verified` result requires all three checks to pass. `"page"` and
+`"unspecified"` permit observation only. A missing observer or matching business
+plan returns `verification_unavailable` before input. These requests cannot use
+`extract`.
+
+Version 2 results retain separate `page_checks`, `data`, `history` and
+`external_effect` evidence. A correct screen can accompany failed server
+verification. After a possible save, the runner only reads and reconciles the
+result. It never repeats the save to repair a screen or recover a lost reply.
+The guarantee covers dispatches within that planned operation. Cross-run and
+post-restart deduplication requires application support. Tasks omitting
+`verification_goal` retain the existing page-check contract.
+[Contract details](docs/mcp-compatibility.md#version-2-business-verification) ·
+[Isolation trials and limitations](docs/business-verification/README.md)
+
 By default each task gets a fresh browser context. Use sites and accounts
 you are authorized to access. A hosted provider can receive page text.
 Ordinary controls can autosave. [Review the safety limits](docs/browser-tasks.md#browser-access-and-privacy)

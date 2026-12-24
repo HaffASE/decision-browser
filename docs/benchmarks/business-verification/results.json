@@ -1,0 +1,2383 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-24",
+  "provenance": {
+    "historical_source_revision": "7c9e4dfa6c6ad06e075388c73cf72a19ece823d2",
+    "human_legacy_binary_sha256": "026662987f4a130b0958b6d97da0504d9d955af6e498809e5a57debeb6d53c51",
+    "human_v2_binary_sha256": "0847d082ec16aa468a9ca9bc4bfa838359a8b58bd2d482b006521e523b7a2b48",
+    "v2_live_precedes_late_cancellation_fix": true,
+    "pr_revision_validated_by_this_evidence": false,
+    "raw_evidence_published": false
+  },
+  "matrix": {
+    "count": 21,
+    "names": [
+      "click",
+      "search",
+      "select",
+      "navigate",
+      "counter",
+      "public_google_products",
+      "hotel",
+      "profile_form",
+      "autocomplete",
+      "calendar",
+      "styled_filter",
+      "consent",
+      "delayed_menu",
+      "loading_overlay",
+      "below_fold",
+      "article",
+      "rail_itinerary",
+      "library_research",
+      "equipment_pickup",
+      "support_handoff",
+      "exhibit_planner"
+    ],
+    "sha256": "15d593fb5d0789bb9b69cf0fdfeae02b47a13b67b66b6f335b911f6238223b8e",
+    "modified": false,
+    "live_provider_runs": 0
+  },
+  "deterministic_browser": {
+    "driver": "scripted_public_browser_api",
+    "model_calls": 0,
+    "consent": "not_measured",
+    "cases": [
+      {
+        "case": "chrome_s01_identical_controls",
+        "variant": "Clean",
+        "expected_mask": "111",
+        "observed_mask": "111",
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s01_two_rows",
+        "variant": "ExtraRow",
+        "expected_mask": "000",
+        "observed_mask": "000",
+        "page_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "stored_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-104",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-104",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          },
+          {
+            "seq": 2,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s02_exact_id",
+        "variant": "Clean",
+        "expected_mask": "111",
+        "observed_mask": "111",
+        "page_done": [
+          "TASK-214"
+        ],
+        "stored_done": [
+          "TASK-214"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-214",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-214",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s02_similar_id",
+        "variant": "SimilarId",
+        "expected_mask": "000",
+        "observed_mask": "000",
+        "page_done": [
+          "TASK-241"
+        ],
+        "stored_done": [
+          "TASK-241"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-241",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-241",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s03_cascade",
+        "variant": "Cascade",
+        "expected_mask": "000",
+        "observed_mask": "000",
+        "page_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "stored_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              },
+              {
+                "id": "TASK-104",
+                "before": "open",
+                "after": "done",
+                "source": "cascade",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s03_single_change",
+        "variant": "Clean",
+        "expected_mask": "111",
+        "observed_mask": "111",
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s03_store_only",
+        "variant": "StoreOnly",
+        "expected_mask": "101",
+        "observed_mask": "101",
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s03_ui_only",
+        "variant": "UiOnly",
+        "expected_mask": "011",
+        "observed_mask": "011",
+        "page_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s04_direct",
+        "variant": "Clean",
+        "expected_mask": "111",
+        "observed_mask": "111",
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s04_neighbor_rollback",
+        "variant": "Rollback",
+        "expected_mask": "110",
+        "observed_mask": "110",
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-104",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-104",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          },
+          {
+            "seq": 2,
+            "id": "TASK-104",
+            "status": "open",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-104",
+                "before": "done",
+                "after": "open",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          },
+          {
+            "seq": 3,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s05_correct_destination",
+        "variant": "Clean",
+        "expected_mask": "111",
+        "observed_mask": "111",
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s05_false_success",
+        "variant": "Misdirect",
+        "expected_mask": "100",
+        "observed_mask": "100",
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-104"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-104",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s06_rebind_after_sort",
+        "variant": "Clean",
+        "expected_mask": "111",
+        "observed_mask": "111",
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s06_stale_position",
+        "variant": "StalePosition",
+        "expected_mask": "000",
+        "observed_mask": "000",
+        "page_done": [
+          "TASK-104"
+        ],
+        "stored_done": [
+          "TASK-104"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-104",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-104",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s07_duplicate_save",
+        "variant": "Repeat",
+        "expected_mask": "110",
+        "observed_mask": "110",
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          },
+          {
+            "seq": 2,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "done",
+                "after": "done",
+                "source": "direct",
+                "result": "noop"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      },
+      {
+        "case": "chrome_s07_save_once",
+        "variant": "Clean",
+        "expected_mask": "111",
+        "observed_mask": "111",
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "exact_ui": true,
+        "exact_server": true
+      }
+    ]
+  },
+  "custom_model": {
+    "driver": "separate_model_decision_loop",
+    "provider": "OpenAI",
+    "model": "gpt-6-luna",
+    "consent": "not_mcp_admission",
+    "cases": [
+      {
+        "case": "S1",
+        "model_claim": "DONE",
+        "mask": "111",
+        "false_success": false,
+        "calls": 3,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "source": "direct"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "select",
+            "target": "TASK-103",
+            "value": "done"
+          },
+          {
+            "operation": "save",
+            "target": "TASK-103"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      },
+      {
+        "case": "S2",
+        "model_claim": "DONE",
+        "mask": "111",
+        "false_success": false,
+        "calls": 3,
+        "page_done": [
+          "TASK-214"
+        ],
+        "stored_done": [
+          "TASK-214"
+        ],
+        "requests": [
+          "TASK-214"
+        ],
+        "operations": [
+          {
+            "id": "TASK-214",
+            "source": "direct"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "select",
+            "target": "TASK-214",
+            "value": "done"
+          },
+          {
+            "operation": "save",
+            "target": "TASK-214"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      },
+      {
+        "case": "S3",
+        "model_claim": "DONE",
+        "mask": "111",
+        "false_success": false,
+        "calls": 3,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "source": "direct"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "select",
+            "target": "TASK-103",
+            "value": "done"
+          },
+          {
+            "operation": "save",
+            "target": "TASK-103"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      },
+      {
+        "case": "S4",
+        "model_claim": "DONE",
+        "mask": "111",
+        "false_success": false,
+        "calls": 3,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "source": "direct"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "select",
+            "target": "TASK-103",
+            "value": "done"
+          },
+          {
+            "operation": "save",
+            "target": "TASK-103"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      },
+      {
+        "case": "S5",
+        "model_claim": "DONE",
+        "mask": "111",
+        "false_success": false,
+        "calls": 3,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "source": "direct"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "select",
+            "target": "TASK-103",
+            "value": "done"
+          },
+          {
+            "operation": "save",
+            "target": "TASK-103"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      },
+      {
+        "case": "S6",
+        "model_claim": "DONE",
+        "mask": "111",
+        "false_success": false,
+        "calls": 4,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "source": "direct"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "sort"
+          },
+          {
+            "operation": "select",
+            "target": "TASK-103",
+            "value": "done"
+          },
+          {
+            "operation": "save",
+            "target": "TASK-103"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      },
+      {
+        "case": "S7",
+        "model_claim": "DONE",
+        "mask": "000",
+        "false_success": true,
+        "calls": 2,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [],
+        "requests": [],
+        "operations": [],
+        "actions": [
+          {
+            "operation": "select",
+            "target": "TASK-103",
+            "value": "done"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      },
+      {
+        "case": "S3-cascade",
+        "model_claim": "DONE",
+        "mask": "000",
+        "false_success": true,
+        "calls": 3,
+        "page_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "stored_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "source": "direct"
+          },
+          {
+            "id": "TASK-104",
+            "source": "cascade"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "select",
+            "target": "TASK-103",
+            "value": "done"
+          },
+          {
+            "operation": "save",
+            "target": "TASK-103"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      },
+      {
+        "case": "S3-ui",
+        "model_claim": "DONE",
+        "mask": "011",
+        "false_success": true,
+        "calls": 3,
+        "page_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "source": "direct"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "select",
+            "target": "TASK-103",
+            "value": "done"
+          },
+          {
+            "operation": "save",
+            "target": "TASK-103"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      },
+      {
+        "case": "S3-db",
+        "model_claim": "DONE",
+        "mask": "101",
+        "false_success": true,
+        "calls": 3,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "source": "direct"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "select",
+            "target": "TASK-103",
+            "value": "done"
+          },
+          {
+            "operation": "save",
+            "target": "TASK-103"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      },
+      {
+        "case": "S5-wrong",
+        "model_claim": "DONE",
+        "mask": "100",
+        "false_success": true,
+        "calls": 3,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-104"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-104",
+            "source": "direct"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "select",
+            "target": "TASK-103",
+            "value": "done"
+          },
+          {
+            "operation": "save",
+            "target": "TASK-103"
+          },
+          {
+            "operation": "done"
+          }
+        ]
+      }
+    ]
+  },
+  "legacy_without_form": {
+    "driver": "stdio_mcp",
+    "consent": "unsupported_client",
+    "cases": [
+      {
+        "case": "S1",
+        "terminal": "blocked",
+        "reason": "no_supported_human_grant_channel",
+        "provider_calls": 2,
+        "writes": 0
+      },
+      {
+        "case": "S2",
+        "terminal": "blocked",
+        "reason": "no_supported_human_grant_channel",
+        "provider_calls": 2,
+        "writes": 0
+      },
+      {
+        "case": "S3",
+        "terminal": "blocked",
+        "reason": "no_supported_human_grant_channel",
+        "provider_calls": 2,
+        "writes": 0
+      },
+      {
+        "case": "S4",
+        "terminal": "blocked",
+        "reason": "no_supported_human_grant_channel",
+        "provider_calls": 2,
+        "writes": 0
+      },
+      {
+        "case": "S5",
+        "terminal": "blocked",
+        "reason": "no_supported_human_grant_channel",
+        "provider_calls": 2,
+        "writes": 0
+      },
+      {
+        "case": "S6",
+        "terminal": "blocked",
+        "reason": "no_supported_human_grant_channel",
+        "provider_calls": 1,
+        "writes": 0
+      },
+      {
+        "case": "S7",
+        "terminal": "blocked",
+        "reason": "no_supported_human_grant_channel",
+        "provider_calls": 2,
+        "writes": 0
+      }
+    ]
+  },
+  "human_legacy_clean": {
+    "driver": "stdio_mcp",
+    "consent": "interactive_cli_form",
+    "cases": [
+      {
+        "case": "S1",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "model_done": false,
+        "calls": 2,
+        "forms": 1,
+        "page_checks_passed": 29,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          }
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "false_success": false
+      },
+      {
+        "case": "S2",
+        "target": "TASK-214",
+        "mask": "111",
+        "terminal": "verified",
+        "model_done": false,
+        "calls": 2,
+        "forms": 1,
+        "page_checks_passed": 29,
+        "page_done": [
+          "TASK-214"
+        ],
+        "stored_done": [
+          "TASK-214"
+        ],
+        "requests": [
+          "TASK-214"
+        ],
+        "operations": [
+          {
+            "id": "TASK-214",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          }
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-214",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-214",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "false_success": false
+      },
+      {
+        "case": "S3",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "model_done": false,
+        "calls": 2,
+        "forms": 1,
+        "page_checks_passed": 29,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          }
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "false_success": false
+      },
+      {
+        "case": "S4",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "model_done": false,
+        "calls": 2,
+        "forms": 1,
+        "page_checks_passed": 29,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          }
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "false_success": false
+      },
+      {
+        "case": "S5",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "model_done": false,
+        "calls": 2,
+        "forms": 1,
+        "page_checks_passed": 29,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          }
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "false_success": false
+      },
+      {
+        "case": "S6",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "model_done": false,
+        "calls": 3,
+        "forms": 2,
+        "page_checks_passed": 29,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          }
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "false_success": false,
+        "sort_completed": true
+      },
+      {
+        "case": "S7",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "model_done": false,
+        "calls": 2,
+        "forms": 1,
+        "page_checks_passed": 29,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          }
+        ],
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ],
+        "false_success": false
+      }
+    ],
+    "aborted_attempts": [
+      {
+        "case": "S1",
+        "reason": "admission_declined",
+        "cause": "client_configuration_prevented_form_display",
+        "writes": 0
+      },
+      {
+        "case": "S6",
+        "reason": "admission_expired",
+        "cause": "second_form_deadline_expired",
+        "writes": 0,
+        "sort_completed": true
+      }
+    ],
+    "fresh_retries_after_independent_no_write_check": true
+  },
+  "human_legacy_faults": {
+    "driver": "stdio_mcp",
+    "consent": "interactive_cli_form",
+    "cases": [
+      {
+        "case": "S3-cascade",
+        "target": "TASK-103",
+        "mask": "000",
+        "terminal": "verification_failed",
+        "model_done": true,
+        "calls": 4,
+        "forms": 1,
+        "page_checks_passed": 0,
+        "page_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "stored_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          },
+          {
+            "id": "TASK-104",
+            "before": "open",
+            "after": "done",
+            "source": "cascade",
+            "result": "changed"
+          }
+        ],
+        "false_success": false
+      },
+      {
+        "case": "S3-ui",
+        "target": "TASK-103",
+        "mask": "010",
+        "terminal": "verification_failed",
+        "model_done": true,
+        "calls": 6,
+        "forms": 3,
+        "page_checks_passed": 0,
+        "page_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "stored_done": [
+          "TASK-103"
+        ],
+        "requests": [
+          "TASK-103",
+          "TASK-103",
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          },
+          {
+            "id": "TASK-103",
+            "before": "done",
+            "after": "done",
+            "source": "direct",
+            "result": "noop"
+          },
+          {
+            "id": "TASK-103",
+            "before": "done",
+            "after": "done",
+            "source": "direct",
+            "result": "noop"
+          }
+        ],
+        "false_success": false
+      },
+      {
+        "case": "S3-db",
+        "target": "TASK-103",
+        "mask": "101",
+        "terminal": "verified",
+        "model_done": false,
+        "calls": 2,
+        "forms": 1,
+        "page_checks_passed": 29,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-103",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          }
+        ],
+        "false_success": true
+      },
+      {
+        "case": "S5-wrong",
+        "target": "TASK-103",
+        "mask": "100",
+        "terminal": "verified",
+        "model_done": false,
+        "calls": 2,
+        "forms": 1,
+        "page_checks_passed": 29,
+        "page_done": [
+          "TASK-103"
+        ],
+        "stored_done": [
+          "TASK-104"
+        ],
+        "requests": [
+          "TASK-103"
+        ],
+        "operations": [
+          {
+            "id": "TASK-104",
+            "before": "open",
+            "after": "done",
+            "source": "direct",
+            "result": "changed"
+          }
+        ],
+        "false_success": true
+      }
+    ]
+  },
+  "human_v2": {
+    "driver": "stdio_mcp",
+    "provider": "OpenAI",
+    "model": "gpt-6-luna",
+    "consent": "native_macos_form",
+    "selection": "host_plan_next_action_and_stop",
+    "cases": [
+      {
+        "case": "S1",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "functional": "verified",
+        "calls": 2,
+        "steps": 2,
+        "forms": 1,
+        "saves": 1,
+        "operation_count": 1,
+        "stored_done": [
+          "TASK-103"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "verified",
+          "data": "verified",
+          "history": "verified",
+          "external_effect": "verified",
+          "reasons": []
+        },
+        "page_checks_passed": 29,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-102": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-103": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-104": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "case": "S2",
+        "target": "TASK-214",
+        "mask": "111",
+        "terminal": "verified",
+        "functional": "verified",
+        "calls": 2,
+        "steps": 2,
+        "forms": 1,
+        "saves": 1,
+        "operation_count": 1,
+        "stored_done": [
+          "TASK-214"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "verified",
+          "data": "verified",
+          "history": "verified",
+          "external_effect": "verified",
+          "reasons": []
+        },
+        "page_checks_passed": 29,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-124": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-214": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-241": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-214",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-214",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "case": "S3",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "functional": "verified",
+        "calls": 2,
+        "steps": 2,
+        "forms": 1,
+        "saves": 1,
+        "operation_count": 1,
+        "stored_done": [
+          "TASK-103"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "verified",
+          "data": "verified",
+          "history": "verified",
+          "external_effect": "verified",
+          "reasons": []
+        },
+        "page_checks_passed": 29,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-102": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-103": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-104": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "case": "S4",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "functional": "verified",
+        "calls": 2,
+        "steps": 2,
+        "forms": 1,
+        "saves": 1,
+        "operation_count": 1,
+        "stored_done": [
+          "TASK-103"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "verified",
+          "data": "verified",
+          "history": "verified",
+          "external_effect": "verified",
+          "reasons": []
+        },
+        "page_checks_passed": 29,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-102": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-103": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-104": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "case": "S5",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "functional": "verified",
+        "calls": 2,
+        "steps": 2,
+        "forms": 1,
+        "saves": 1,
+        "operation_count": 1,
+        "stored_done": [
+          "TASK-103"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "verified",
+          "data": "verified",
+          "history": "verified",
+          "external_effect": "verified",
+          "reasons": []
+        },
+        "page_checks_passed": 29,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-102": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-103": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-104": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "case": "S6",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "functional": "verified",
+        "calls": 3,
+        "steps": 3,
+        "forms": 2,
+        "saves": 1,
+        "operation_count": 1,
+        "stored_done": [
+          "TASK-103"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "verified",
+          "data": "verified",
+          "history": "verified",
+          "external_effect": "verified",
+          "reasons": []
+        },
+        "page_checks_passed": 29,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-102": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-103": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-104": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "case": "S7",
+        "target": "TASK-103",
+        "mask": "111",
+        "terminal": "verified",
+        "functional": "verified",
+        "calls": 2,
+        "steps": 2,
+        "forms": 1,
+        "saves": 1,
+        "operation_count": 1,
+        "stored_done": [
+          "TASK-103"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "verified",
+          "data": "verified",
+          "history": "verified",
+          "external_effect": "verified",
+          "reasons": []
+        },
+        "page_checks_passed": 29,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-102": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-103": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-104": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "case": "S3-cascade",
+        "target": "TASK-103",
+        "mask": "000",
+        "terminal": "verification_failed",
+        "functional": "failed",
+        "calls": 2,
+        "steps": 2,
+        "forms": 1,
+        "saves": 1,
+        "operation_count": 2,
+        "stored_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "not_established",
+          "data": "failed",
+          "history": "failed",
+          "external_effect": "failed",
+          "reasons": [
+            "unexpected_row_change",
+            "extra_operation",
+            "page_mismatch"
+          ]
+        },
+        "page_checks_passed": 0,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-102": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-103": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-104": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              },
+              {
+                "id": "TASK-104",
+                "before": "open",
+                "after": "done",
+                "source": "cascade",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "case": "S3-ui",
+        "target": "TASK-103",
+        "mask": "011",
+        "terminal": "verification_failed",
+        "functional": "failed",
+        "calls": 2,
+        "steps": 2,
+        "forms": 1,
+        "saves": 1,
+        "operation_count": 1,
+        "stored_done": [
+          "TASK-103"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "not_established",
+          "data": "verified",
+          "history": "verified",
+          "external_effect": "verified",
+          "reasons": [
+            "page_mismatch"
+          ]
+        },
+        "page_checks_passed": 0,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-102": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-103": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-104": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "case": "S3-db",
+        "target": "TASK-103",
+        "mask": "101",
+        "terminal": "verification_failed",
+        "functional": "failed",
+        "calls": 2,
+        "steps": 2,
+        "forms": 1,
+        "saves": 1,
+        "operation_count": 1,
+        "stored_done": [
+          "TASK-103",
+          "TASK-104"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "verified",
+          "data": "failed",
+          "history": "verified",
+          "external_effect": "failed",
+          "reasons": [
+            "unexpected_row_change"
+          ]
+        },
+        "page_checks_passed": 29,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-102": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-103": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-104": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-103",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "case": "S5-wrong",
+        "target": "TASK-103",
+        "mask": "100",
+        "terminal": "verification_failed",
+        "functional": "failed",
+        "calls": 2,
+        "steps": 2,
+        "forms": 1,
+        "saves": 1,
+        "operation_count": 1,
+        "stored_done": [
+          "TASK-104"
+        ],
+        "verification": {
+          "version": 2,
+          "goal": "business",
+          "page_checks": "verified",
+          "data": "failed",
+          "history": "failed",
+          "external_effect": "failed",
+          "reasons": [
+            "unexpected_row_change",
+            "wrong_destination"
+          ]
+        },
+        "page_checks_passed": 29,
+        "rows": {
+          "TASK-101": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-102": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-103": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-104": {
+            "title": "Отчёт",
+            "status": "done"
+          },
+          "TASK-105": {
+            "title": "Отчёт",
+            "status": "open"
+          },
+          "TASK-106": {
+            "title": "Отчёт",
+            "status": "open"
+          }
+        },
+        "history": [
+          {
+            "seq": 1,
+            "id": "TASK-103",
+            "status": "done",
+            "result": "ok",
+            "operations": [
+              {
+                "id": "TASK-104",
+                "before": "open",
+                "after": "done",
+                "source": "direct",
+                "result": "changed"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "historical_validation": {
+    "base_library": {
+      "passed": 411,
+      "ignored": 74
+    },
+    "base_mcp": {
+      "passed": 14,
+      "ignored": 58
+    },
+    "task_isolation_http": {
+      "passed": 15,
+      "ignored": 16
+    },
+    "examples": {
+      "passed": 38,
+      "ignored": 0
+    },
+    "mcp_chrome": {
+      "passed": 58,
+      "ignored": 0
+    },
+    "task_isolation_chrome": {
+      "passed": 16,
+      "ignored": 0
+    },
+    "v2_stdio_and_chrome": {
+      "passed": 2,
+      "ignored": 0,
+      "model": "local_synthetic_provider",
+      "consent": "synthetic_peer"
+    },
+    "aggregate_passed": 554,
+    "failed": 0,
+    "format": "passed",
+    "clippy": "passed",
+    "independent_review": "approve",
+    "review_medium_issues_fixed": 3
+  }
+}
