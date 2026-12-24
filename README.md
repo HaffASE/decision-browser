@@ -152,7 +152,11 @@ The report includes all 216 attempts,
 On Books, Decision Browser still took 12.4% longer than jev-ultrafast.
 After overlapping the final navigation wait with the next decision, the
 gap fell to **4.2%** in a [separate 12-pair Books repeat](docs/benchmarks/2026-12-24-books/README.md).
-Both tools finished all 12 attempts. The earlier six-site results are unchanged.
+In the [next 12 pairs](docs/benchmarks/2026-12-24-books-cleanup/README.md),
+Decision Browser finished **2.2% sooner** and its median time after the
+last model reply fell from 259 to 172.5 ms. Both tools finished all 12 attempts.
+Both also took longer overall than in the preceding repeat. Site and
+model latency varied. The earlier six-site results are unchanged.
 
 ### Previous comparison
 

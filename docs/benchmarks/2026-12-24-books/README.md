@@ -5,6 +5,9 @@ startup, down from **12.4%**. Each tool finished 12/12 attempts with
 three model calls per attempt. The largest remaining difference was
 the time from the last model response to the terminal result.
 
+A [subsequent 12-pair repeat](../2026-12-24-books-cleanup/README.md)
+measures the changes to Chrome shutdown and profile cleanup.
+
 ## Live comparison
 
 For each model and round, subtract each tool's own startup, divide DB
