@@ -2920,7 +2920,7 @@ impl MatrixPage {
             self.check_action_precondition(precondition, deadline, guard)?;
             guard()?;
             if Instant::now() >= deadline {
-                return Err(NetworkSettlementTimeout.into());
+                return Err(NetworkSettlementTimeout("pointer_recheck").into());
             }
             if self.cdp.still_settled() {
                 return Ok(());

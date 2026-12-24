@@ -160,7 +160,7 @@ impl std::fmt::Display for CdpProbeTimeout {
 impl Error for CdpProbeTimeout {}
 
 #[derive(Debug)]
-struct NetworkSettlementTimeout;
+pub(crate) struct NetworkSettlementTimeout(pub(crate) &'static str);
 
 impl std::fmt::Display for NetworkSettlementTimeout {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2005,6 +2005,32 @@ impl Cdp {
         self.pending_network.is_empty()
     }
 
+    // Record only the blocking state, never request IDs, headers or URLs.
+    fn settlement_timeout(&self) -> NetworkSettlementTimeout {
+        let reason = if !self.filter_commands.is_empty() {
+            "guard_command"
+        } else if !self.document_responses.is_empty() {
+            "document_response"
+        } else if self.awaiting_interception() {
+            "interception"
+        } else if self.pending_network.len() > 1 {
+            "multiple_requests"
+        } else {
+            match self.pending_network.values().next() {
+                None => "quiet_window",
+                Some(PendingNetwork::Announced(_)) => "announced",
+                Some(PendingNetwork::ReadOnlyDocument(_)) => "document",
+                Some(PendingNetwork::FetchHeaders(_)) => "fetch_headers",
+                Some(PendingNetwork::BodyBytes(_)) => "body_bytes",
+                Some(PendingNetwork::Ping { .. }) => "ping",
+                Some(PendingNetwork::SourcePing) => "source_ping",
+                Some(PendingNetwork::AnsweredPing) => "answered_ping",
+                Some(PendingNetwork::Loading) => "loading",
+            }
+        };
+        NetworkSettlementTimeout(reason)
+    }
+
     fn settle_network_with_limits(
         &mut self,
         limits: ProbeLimits<'_>,
@@ -2027,7 +2053,7 @@ impl Cdp {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err(NetworkSettlementTimeout.into());
+                return Err(self.settlement_timeout().into());
             }
             let message = match self.socket.read() {
                 Ok(message) => message,
@@ -4904,6 +4930,16 @@ mod cdp_probe_tests {
             cdp.settle_network_guarded(guard)
         });
         release.send(())?;
+        let timeout = cdp
+            .wait_for_network(Instant::now(), &|| Ok(()), NetworkWait::Resume)
+            .unwrap_err();
+        assert_eq!(
+            timeout
+                .downcast_ref::<NetworkSettlementTimeout>()
+                .unwrap()
+                .0,
+            "body_bytes"
+        );
         assert!(cdp.pending_network.contains_key("incomplete-post"));
         peer.join().expect("test WebSocket peer panicked")
     }

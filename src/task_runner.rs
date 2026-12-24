@@ -311,6 +311,11 @@ impl TaskOutcome {
         }
         let mut source = Some(error);
         while let Some(error) = source {
+            if let Some(timeout) = error.downcast_ref::<crate::browser::NetworkSettlementTimeout>()
+            {
+                self.evidence
+                    .push(format!("browser:settlement:{}", timeout.0));
+            }
             if let Some(error) = error.downcast_ref::<NetworkGuardCommandError>() {
                 self.evidence.push(format!(
                     "browser:network_guard command={} code={}",
@@ -977,8 +982,29 @@ fn decision_labels(
         .collect()
 }
 
+fn link_caption(choice: &Value, document: Option<&reqwest::Url>) -> String {
+    let effect = &choice["effect"];
+    let Some(url) = effect["href"].as_str().and_then(|s| validate_url(s).ok()) else {
+        return String::new();
+    };
+    // Path alone makes section links look like a reload. Keep query and
+    // fragment values out of the caption and the full URL in the proposal.
+    if choice["tag"] == "A"
+        && effect["download"] != true
+        && matches!(effect["linkTarget"].as_str(), None | Some("" | "_self"))
+        && url.fragment().is_some_and(|f| !f.is_empty())
+        && document.is_some_and(|page| {
+            page != &url && page.as_str().split('#').next() == url.as_str().split('#').next()
+        })
+    {
+        return " on this page (fragment link)".to_owned();
+    }
+    format!("; path {:?}", url.path())
+}
+
 fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserResult<Vec<Action>> {
     let mut actions = Vec::new();
+    let document = snapshot["url"].as_str().and_then(|s| validate_url(s).ok());
     let mut first_required_fill = HashMap::new();
     let mut validating_submits = Vec::new();
     let choices = snapshot["choices"].as_array().ok_or("observation_failed")?;
@@ -1094,10 +1120,6 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                     };
                     format!("{verb} navigation — click {label:?}")
                 } else {
-                    let path = choice["effect"]["href"]
-                        .as_str()
-                        .and_then(|url| validate_url(url).ok())
-                        .map(|url| url.path().to_owned());
                     let state = if choice["tag"] == "INPUT" && choice["inputType"] == "radio" {
                         match current {
                             "true" | "false" => format!("; checked {current}"),
@@ -1116,11 +1138,8 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                             .map(|value| format!("; {field} {value}"))
                             .unwrap_or_default()
                     };
-                    format!(
-                        "Click {label:?}{state}{}",
-                        path.map(|path| format!("; path {path:?}"))
-                            .unwrap_or_default()
-                    )
+                    let destination = link_caption(choice, document.as_ref());
+                    format!("Click {label:?}{state}{destination}")
                 };
                 actions.push(Action {
                     operation: if submits { "submit" } else { operation }.to_owned(),
@@ -3947,6 +3966,37 @@ mod tests {
         assert_eq!(
             proposal(&page, toggle).unwrap()["classification"],
             "unresolved"
+        );
+    }
+
+    #[test]
+    fn section_links_are_distinct_from_sibling_pages_without_exposing_fragments() {
+        let snapshot = json!({"url":"https://example.org/guide?q=one#intro","choices":[
+            {"id":"section","operation":"click","label":"Usage","tag":"A","effect":{"href":"https://example.org/guide?q=one#secret"}},
+            {"id":"other","operation":"click","label":"Usage","tag":"A","effect":{"href":"https://example.org/other#secret"}},
+            {"id":"query","operation":"click","label":"Usage","tag":"A","effect":{"href":"https://example.org/guide?q=two#secret"}},
+            {"id":"origin","operation":"click","label":"Usage","tag":"A","effect":{"href":"https://other.org/guide?q=one#secret"}},
+            {"id":"self","operation":"click","label":"Usage","tag":"A","effect":{"href":"https://example.org/guide?q=one#intro"}}
+        ]});
+        let menu = actions(&snapshot, &json!({}), false).unwrap();
+        assert_eq!(
+            menu[0].description,
+            r#"Click "Usage" on this page (fragment link)"#
+        );
+        assert_eq!(menu[0].target, "section");
+        assert_eq!(
+            proposal(&snapshot, &menu[0]).unwrap()["destination_url"],
+            "https://example.org/guide?q=one#secret"
+        );
+        assert_eq!(menu[1].description, r#"Click "Usage"; path "/other""#);
+        assert!(
+            menu[1..5]
+                .iter()
+                .all(|a| !a.description.contains("on this page"))
+        );
+        assert!(
+            menu.iter()
+                .all(|a| !a.description.contains("secret") && !a.description.contains("?q="))
         );
     }
 
