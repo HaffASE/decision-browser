@@ -76,6 +76,13 @@ an explicit request for confirmation. In this section, **simple navigation**
 means that combination. A task started with `browser_run` can also include
 checks, so the tool name alone does not determine which path runs.
 
+For simple navigation, Chrome starts without a default window. The runner
+creates the task page in a new browser context and installs the request
+filter before navigating. The first snapshot starts its network wait while
+the browser parses the document. It still checks document readiness, waits
+for applicable stylesheets and validates the URL and loader before the
+first model request. Chrome shutdown and profile removal stay inside the call.
+
 During simple navigation, Chrome can reuse resources according to their
 HTTP cache headers within that task. The origin filter, document response
 policy and service worker bypass stay active. The browser thread handles
@@ -104,6 +111,12 @@ target, and an HTTP 204 response leaves the original page open. After the
 URL matches, the server allows up to 400 ms of quiet time for rendering,
 including for fragment links. Both intervals run inside the network wait
 and share a 1,050 ms cap and the task deadline.
+
+If the expected URL is still current after the full 400 ms and the event
+queue has drained, the next snapshot can reuse that quiet interval. It
+drains the queue again and restarts the wait on new activity. If the cap
+cut the render interval short or the page left the destination, the snapshot
+starts a fresh network wait.
 
 These intervals cannot prove that a page is ready. The server still waits
 for network settlement and takes a fresh snapshot. Later updates can miss

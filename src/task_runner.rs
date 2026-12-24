@@ -1615,9 +1615,6 @@ pub(crate) fn execute_with_existing_tab(
                 let mut ordered_unable_pending = None;
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
-                if simple {
-                    page.track_navigation_announcements();
-                }
                 let mut after_action = false;
                 let mut awaiting_route = false;
                 let mut activated_link: Option<(i64, String, String)> = None;

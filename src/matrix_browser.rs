@@ -899,8 +899,9 @@ fn run_page_with_access<T>(
     let deadline = Instant::now() + timeout;
     // Prefer visible desktop navigation to opening a scripted menu. Choose
     // the window before loading the page, without resizing existing Chrome.
+    let simple = navigation.as_ref().is_some_and(|nav| nav.simple);
     let mut chrome = if navigation.is_some() {
-        OwnedChrome::launch_with_window(true, (1280, 900))
+        OwnedChrome::launch_with_window(true, (1280, 900), simple)
     } else {
         OwnedChrome::launch()
     }
@@ -951,11 +952,7 @@ fn run_page_with_access<T>(
                 PageAccess::Interactive if task_scope => {
                     // A new, disposable context is the only place a simple
                     // navigation may reuse fresh resources across documents.
-                    cdp.restrict_origin(
-                        &session,
-                        &parsed.origin().ascii_serialization(),
-                        navigation.as_ref().is_some_and(|nav| nav.simple),
-                    )?
+                    cdp.restrict_origin(&session, &parsed.origin().ascii_serialization(), simple)?
                 }
                 PageAccess::Interactive => {}
             }
@@ -983,6 +980,9 @@ fn run_page_with_access<T>(
             input_controls_used: false,
             input_release_acknowledged: false,
         };
+        if simple {
+            page.track_navigation_announcements();
+        }
         let result = page
             .navigate_initial(url, access, guard, true)
             .and_then(|()| run(&mut page));
@@ -1078,7 +1078,11 @@ impl MatrixPage {
         if extracting {
             self.cdp.bind_extraction_navigation(&navigation)?;
             self.ready_for_extraction(guard)?;
-        } else {
+        } else if !owned || !self.cdp.track_announcements {
+            // Other callers can use the page directly. Simple tasks instead
+            // start with a guarded snapshot, whose fresh network wait services
+            // paused requests while the parser runs. That snapshot still checks
+            // readiness, styles, URL and loader before a decision.
             self.ready_with_guard(guard).map_err(|error| {
                 at_browser_stage("first_observation", "document_not_ready", error)
             })?;
@@ -1739,7 +1743,7 @@ impl MatrixPage {
         self.cdp
             .route_navigation
             .as_ref()
-            .is_some_and(|route| route.scripted_route == super::ScriptedRoute::Current)
+            .is_some_and(|route| route.scripted_route.is_current())
     }
 
     pub(crate) fn navigation_committed(&self) -> bool {
@@ -1808,11 +1812,10 @@ impl MatrixPage {
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
-        // A History API event confirms the URL but can precede rendering.
-        // Keep a fresh quiet window even if the source link has disappeared.
-        let resume =
-            self.can_resume_navigation_settlement() && !self.saw_same_document_destination();
-        self.snapshot_with_settlement(guard, resume)
+        // A History API event alone does not establish a render wait. The
+        // shared route deadline can cut that wait short. In that case, or
+        // after a transient visit, keep the fresh quiet window.
+        self.snapshot_with_settlement(guard, self.can_resume_navigation_settlement())
     }
 
     fn can_resume_navigation_settlement(&self) -> bool {
@@ -1820,6 +1823,12 @@ impl MatrixPage {
             && !self.navigation_goal.is_empty()
             && !self.observed_url.is_empty()
             && self.input_phase == "completed"
+            && self.cdp.route_navigation.as_ref().is_none_or(|route| {
+                matches!(
+                    route.scripted_route,
+                    super::ScriptedRoute::Unseen | super::ScriptedRoute::RenderWindowElapsed
+                )
+            })
     }
 
     fn snapshot_with_settlement(
@@ -3628,6 +3637,40 @@ mod tests {
                 requests
                     .iter()
                     .all(|request| request["method"] != "Runtime.evaluate")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn simple_initial_navigation_leaves_readiness_to_the_first_snapshot() -> BrowserResult<()> {
+        for simple in [false, true] {
+            let (result, requests) = stub_existing_navigation(
+                ExistingTabPresentation::Foreground,
+                None,
+                json!({}),
+                |page| {
+                    if simple {
+                        page.track_navigation_announcements();
+                    }
+                    page.navigate_initial(
+                        "http://127.0.0.1:8080/next",
+                        PageAccess::Interactive,
+                        &|| Ok(()),
+                        true,
+                    )
+                },
+            )?;
+            result?;
+            let next = requests
+                .iter()
+                .rposition(|r| r["method"] == "Page.navigate")
+                .unwrap();
+            assert_eq!(
+                requests[next + 1..]
+                    .iter()
+                    .any(|r| r["method"] == "Runtime.evaluate"),
+                !simple
             );
         }
         Ok(())
@@ -6308,6 +6351,9 @@ mod tests {
                             } else {
                                 let body = if request.starts_with("GET /unstyled ") {
                                     "<!doctype html><style>body { padding: 0 }</style><link rel=stylesheet href=/delayed.css><button class=mobile>Menu</button><a href='/guide'>Guide</a>".to_owned()
+                                } else if request.starts_with("GET /parser ") {
+                                    // The synchronous script waits for the slow sheet, beyond the network quiet interval.
+                                    "<!doctype html><link rel=stylesheet href=/delayed.css><button class=mobile>Menu</button><script>document.body.insertAdjacentHTML('beforeend', \"<a href='/details'>Details</a>\")</script>".to_owned()
                                 } else if request.starts_with("GET /cache-start ")
                                     || request.starts_with("GET /cache-end ")
                                 {
@@ -6383,6 +6429,27 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
+    fn simple_navigation_uses_one_page_and_waits_for_the_parser() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_navigation_scenario(
+            &format!("{}/parser", server.url),
+            Duration::from_secs(15),
+            &|| Ok(()),
+            "Open Details",
+            true,
+            |page| {
+                let initial = page.snapshot()?;
+                assert_eq!(target_inventory(&mut page.cdp)?.len(), 1);
+                assert_eq!(page.eval("innerWidth")?, 1280);
+                assert!(offered_control(&initial, "Details")?.is_some());
+                assert!(offered_control(&initial, "Menu")?.is_none());
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
     fn navigation_reuses_fresh_styles_only_within_the_same_task() -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         for (simple, expected_hits) in [(true, 1), (true, 2), (false, 4)] {
@@ -6393,9 +6460,7 @@ mod tests {
                 "Open Details",
                 simple,
                 |page| {
-                    if simple {
-                        page.track_navigation_announcements();
-                    }
+                    assert_eq!(page.cdp.track_announcements, simple);
                     let initial = page.snapshot()?;
                     assert!(offered_control(&initial, "Menu")?.is_none());
                     let target = offered_control(&initial, "Details")?.unwrap();
@@ -7338,6 +7403,10 @@ mod tests {
                 assert!(!page.navigation_committed());
                 assert!(!page.native_navigation());
                 assert_eq!(page.recovery_evidence().effect_correlation, "unknown");
+                assert_eq!(
+                    page.can_resume_navigation_settlement(),
+                    route.scripted_route == super::super::ScriptedRoute::RenderWindowElapsed
+                );
                 let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
                 assert_eq!(state["url"], expected);
                 assert!(

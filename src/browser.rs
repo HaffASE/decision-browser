@@ -220,7 +220,7 @@ impl NetworkWait<'_> {
             // A queued history event may follow an unrelated CDP message.
             // A request can return 204, and a hover or an early script can
             // visit the destination and return before the click takes effect.
-            let reached = route.scripted_route == ScriptedRoute::Current;
+            let reached = route.scripted_route.is_current();
             let visited = route.scripted_route != ScriptedRoute::Unseen;
             return queue_drained
                 && (reached || elapsed >= SCRIPTED_ROUTE_WINDOW)
@@ -504,14 +504,25 @@ pub(crate) enum LinkWait<'a> {
 enum ScriptedRoute {
     Unseen,
     Current,
+    RenderWindowElapsed,
     Left,
 }
 
 impl ScriptedRoute {
+    fn is_current(self) -> bool {
+        matches!(self, Self::Current | Self::RenderWindowElapsed)
+    }
+
+    fn record_quiet_window(&mut self, quiet: Duration) {
+        if *self == Self::Current && quiet >= SCRIPTED_RENDER_WINDOW {
+            *self = Self::RenderWindowElapsed;
+        }
+    }
+
     fn observe(&mut self, matches: bool) {
         if matches {
             *self = Self::Current;
-        } else if *self == Self::Current {
+        } else if self.is_current() {
             *self = Self::Left;
         }
     }
@@ -1927,6 +1938,12 @@ impl Cdp {
                         )
                     }) && self.drained_after_quiet_window()
                     {
+                        if matches!(wait, NetworkWait::Navigation(_))
+                            && let Some(route) = self.route_navigation.as_mut()
+                            && let Some(since) = quiet_since
+                        {
+                            route.scripted_route.record_quiet_window(since.elapsed());
+                        }
                         self.settled_activity = self.navigation_activity;
                         if !matches!(wait, NetworkWait::DuringDecision(_)) {
                             return Ok(());
@@ -2295,15 +2312,19 @@ pub(crate) fn combine_owned_cleanup<T>(
 
 impl OwnedChrome {
     fn launch() -> BrowserResult<Self> {
-        Self::launch_with_window(true, (900, 700))
+        Self::launch_with_window(true, (900, 700), false)
     }
 
     #[cfg(all(test, target_os = "linux"))]
     fn launch_headed() -> BrowserResult<Self> {
-        Self::launch_with_window(false, (900, 700))
+        Self::launch_with_window(false, (900, 700), false)
     }
 
-    fn launch_with_window(headless: bool, (width, height): (u16, u16)) -> BrowserResult<Self> {
+    fn launch_with_window(
+        headless: bool,
+        (width, height): (u16, u16),
+        no_startup_window: bool,
+    ) -> BrowserResult<Self> {
         let executable = chrome_executable()?;
         let profile = unique_profile()?;
         let mut command = Command::new(executable);
@@ -2327,8 +2348,14 @@ impl OwnedChrome {
                 "--disable-component-update",
                 "--disable-sync",
                 "--metrics-recording-only",
-                "about:blank",
             ])
+            // Isolated navigation creates its own target in a fresh context.
+            // No separate default-profile renderer is needed for that task.
+            .arg(if no_startup_window {
+                "--no-startup-window"
+            } else {
+                "about:blank"
+            })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -3781,6 +3808,27 @@ mod cdp_probe_tests {
                 assert!(route.invalidated);
             }
         }
+    }
+
+    #[test]
+    fn scripted_render_wait_requires_the_full_interval_on_the_current_route() {
+        let mut route = ScriptedRoute::Unseen;
+        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
+        assert!(route == ScriptedRoute::Unseen);
+        route.observe(true);
+        // The route cap can expire with only a short quiet interval.
+        route.record_quiet_window(SCRIPTED_RENDER_WINDOW - Duration::from_millis(1));
+        assert!(route == ScriptedRoute::Current);
+        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
+        assert!(route == ScriptedRoute::RenderWindowElapsed);
+        assert!(route.is_current());
+        route.observe(true);
+        assert!(route == ScriptedRoute::Current);
+        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
+        route.observe(false);
+        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
+        assert!(route == ScriptedRoute::Left);
+        assert!(!route.is_current());
     }
 
     #[test]
