@@ -140,7 +140,7 @@ before connecting a signed-in browser.
 
 ## Benchmarks
 
-In the [latest 216 attempts](docs/benchmarks/2026-12-24-final216/README.md)
+In the [latest full set of 216 attempts](docs/benchmarks/2026-12-24-final216/README.md)
 on 24 December, Decision Browser finished **71/72** tasks. It reached the
 target on all 72, but one MDN attempt hit the six-call limit.
 
@@ -154,6 +154,11 @@ across matching site, model and round combinations that both finished.
 Neither peer finished MDN. No Luna attempts qualified against jev-ra.
 On Books, Decision Browser took 4.8% less time than jev-ultrafast across
 12 pairs and 8.1% less than jev-ra across eight.
+
+In a [separate MDN repeat](docs/benchmarks/2026-12-24-mdn/README.md),
+the original Gemini case finished within six calls. Decision Browser
+finished 11/12 again. A different Gemini attempt hit a network timeout
+after two calls. Neither peer finished any of the 12 MDN attempts.
 
 The [earlier 216 attempts](docs/benchmarks/2026-12-24-latency/README.md)
 and two Books studies of [link navigation](docs/benchmarks/2026-12-24-books/README.md)
