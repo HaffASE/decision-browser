@@ -2281,8 +2281,11 @@ impl Cdp {
 struct OwnedChrome {
     child: Option<Child>,
     profile: PathBuf,
+    cleanup_complete: bool,
 }
 
+const OWNED_EXIT_FAST_WINDOW: Duration = Duration::from_millis(250);
+const OWNED_EXIT_FAST_POLL: Duration = Duration::from_millis(4);
 const OWNED_CHILD_EXIT_GRACE: Duration = Duration::from_secs(2);
 const OWNED_CHILD_TERMINATION_GRACE: Duration = Duration::from_secs(2);
 #[cfg(unix)]
@@ -2431,6 +2434,7 @@ impl OwnedChrome {
             Ok(child) => Ok(Self {
                 child: Some(child),
                 profile,
+                cleanup_complete: false,
             }),
             Err(error) => {
                 fs::remove_dir_all(&profile)?;
@@ -2475,6 +2479,10 @@ impl OwnedChrome {
     }
 
     fn finish(&mut self) -> Result<(), OwnedChromeCleanupError> {
+        // Drop retries failed cleanup. After success the path may belong to someone else.
+        if self.cleanup_complete {
+            return Ok(());
+        }
         if let Some(child) = self.child.as_mut() {
             #[cfg(unix)]
             let group = i32::try_from(child.id())
@@ -2497,16 +2505,15 @@ impl OwnedChrome {
             self.child = None;
         }
         match fs::remove_dir_all(&self.profile) {
-            Ok(()) => Ok(()),
+            Ok(()) => {}
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
                     && fs::symlink_metadata(&self.profile)
-                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) =>
-            {
-                Ok(())
-            }
-            Err(_) => Err(OwnedChromeCleanupError::ProfileRemoveFailed),
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) => {}
+            Err(_) => return Err(OwnedChromeCleanupError::ProfileRemoveFailed),
         }
+        self.cleanup_complete = true;
+        Ok(())
     }
 }
 
@@ -2514,7 +2521,8 @@ fn wait_for_owned_child(
     child: &mut Child,
     grace: Duration,
 ) -> Result<bool, OwnedChromeCleanupError> {
-    let deadline = Instant::now() + grace;
+    let start = Instant::now();
+    let deadline = start + grace;
     loop {
         if child
             .try_wait()
@@ -2527,7 +2535,14 @@ fn wait_for_owned_child(
         if remaining.is_zero() {
             return Ok(false);
         }
-        thread::sleep(remaining.min(OWNED_PROCESS_POLL));
+        // Notice a normal Browser.close promptly. Back off for slow exits
+        // without shortening the grace period or changing who can be signalled.
+        let poll = if start.elapsed() < OWNED_EXIT_FAST_WINDOW {
+            OWNED_EXIT_FAST_POLL
+        } else {
+            OWNED_PROCESS_POLL
+        };
+        thread::sleep(remaining.min(poll));
     }
 }
 
@@ -5179,6 +5194,7 @@ mod cancellation_tests {
         use std::os::unix::process::CommandExt;
         let mut chrome = OwnedChrome {
             child: None,
+            cleanup_complete: false,
             profile: unique_profile()?,
         };
         let mut leader = Command::new("/bin/sh")
@@ -5205,6 +5221,68 @@ mod cancellation_tests {
         output.read_to_string(&mut message)?;
         assert_eq!(message, "exited");
         assert!(!chrome.profile.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn finished_owner_leaves_a_replacement_at_the_profile_path_alone() -> BrowserResult<()> {
+        let profile = unique_profile()?;
+        let mut chrome = OwnedChrome {
+            child: None,
+            cleanup_complete: false,
+            profile: profile.clone(),
+        };
+        chrome.finish()?;
+        assert!(!profile.exists());
+        fs::create_dir(&profile)?;
+        let marker = profile.join("other-owner");
+        fs::write(&marker, "keep")?;
+        chrome.finish()?;
+        drop(chrome);
+        assert_eq!(fs::read_to_string(&marker)?, "keep");
+        fs::remove_dir_all(profile)?;
+        Ok(())
+    }
+
+    #[test]
+    fn failed_profile_cleanup_still_retries_on_drop() -> BrowserResult<()> {
+        let parent = unique_profile()?;
+        let profile = parent.join("profile");
+        fs::write(&profile, "not a directory")?;
+        let mut chrome = OwnedChrome {
+            child: None,
+            profile: profile.clone(),
+            cleanup_complete: false,
+        };
+        assert!(matches!(
+            chrome.finish(),
+            Err(OwnedChromeCleanupError::ProfileRemoveFailed)
+        ));
+        fs::remove_file(&profile)?;
+        fs::create_dir(&profile)?;
+        drop(chrome);
+        assert!(!profile.exists());
+        fs::remove_dir(parent)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owned_child_timeout_keeps_a_live_child_available_for_cleanup() -> BrowserResult<()> {
+        use std::os::unix::process::CommandExt;
+        let mut child = Command::new("/bin/sleep")
+            .arg("20")
+            .process_group(0)
+            .spawn()?;
+        let result = wait_for_owned_child(&mut child, Duration::from_millis(10));
+        let live = child.try_wait()?.is_none();
+        if live {
+            child.kill()?;
+        }
+        let reaped = wait_for_owned_child(&mut child, OWNED_CHILD_TERMINATION_GRACE)?;
+        assert!(!result?);
+        assert!(live && reaped);
+        assert!(wait_for_owned_child(&mut child, Duration::ZERO)?);
         Ok(())
     }
 
@@ -5235,6 +5313,7 @@ mod cancellation_tests {
     fn waiting_for_devtools_checks_cancellation_before_the_endpoint_exists() -> BrowserResult<()> {
         let chrome = OwnedChrome {
             child: None,
+            cleanup_complete: false,
             profile: unique_profile()?,
         };
         let polls = Cell::new(0);
