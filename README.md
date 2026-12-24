@@ -140,44 +140,30 @@ before connecting a signed-in browser.
 
 ## Benchmarks
 
-In the [latest full set of 216 attempts](docs/benchmarks/2026-12-24-final216/README.md)
-on 24 December, Decision Browser finished **71/72** tasks. It reached the
-target on all 72, but one MDN attempt hit the six-call limit.
+In the [latest 216 attempts](docs/benchmarks/2026-12-24-repeat216/README.md)
+on 24 December 2026, Decision Browser finished **72/72** across six sites,
+three models and four rounds. It finished **12/12 on MDN**. Neither peer
+finished MDN, so those attempts contribute only to the completion and
+all-attempt metrics.
 
-| Compared with | Peer finished | Shared finishes | DB finished sooner | DB time excluding MCP startup |
+| Compared with | Peer finished | DB finished sooner | DB time excluding MCP startup | Median paired difference |
 | --- | ---: | ---: | ---: | ---: |
-| jev-ultrafast | 60/72 | 60 | 51/60 | **14.0% less** |
-| jev-ra | 40/72 | 40 | 34/40 | **15.1% less** |
+| jev-ultrafast | 59/72 | 46/59 | **10.2% less** | −527 ms |
+| jev-ra | 44/72 | 37/44 | **12.7% less** | −599 ms |
 
-We subtract each tool's own startup and take the median time ratio
-across matching site, model and round combinations that both finished.
-Neither peer finished MDN. No Luna attempts qualified against jev-ra.
-On Books, Decision Browser took 4.8% less time than jev-ultrafast across
-12 pairs and 8.1% less than jev-ra across eight.
+We subtract each attempt's own MCP startup and take the median time
+ratio across matching site, model and round combinations that both
+tools finished. On Books the result was close against jev-ultrafast.
+Each won six pairs and DB took 1.0% less time. DB took 12.4% less
+time than jev-ra across eight Books pairs.
 
-In a [separate MDN repeat](docs/benchmarks/2026-12-24-mdn/README.md),
-the original Gemini case finished within six calls. Decision Browser
-finished 11/12 again. A different Gemini attempt hit a network timeout
-after two calls. Neither peer finished any of the 12 MDN attempts.
-
-After the [network settlement fix](docs/benchmarks/2026-12-24-mdn-network/README.md),
-Gemini finished 4/4 on MDN with the same timeouts and six-call limit.
-Decision Browser stayed at 11/12 overall. One Luna attempt left the
-target for `join()` and timed out. Neither peer finished any attempts.
-
-In the [MDN section-link repeat](docs/benchmarks/2026-12-24-mdn-luna/README.md),
-Decision Browser ended on the target in 12/12 attempts with no network
-settlement timeouts. Completion fell to 10/12. Two Luna clicks required
-confirmation and were blocked before dispatch. Neither peer finished.
-
-In the [latest MDN repeat](docs/benchmarks/2026-12-24-mdn-grant/README.md),
-Decision Browser finished **12/12**, including **4/4 with Luna**. For
-simple isolated tasks without a confirmation channel, the menu now
-omits controls whose effects require a separate grant. Admission checks
-and timeouts are unchanged. Neither peer finished an attempt.
-
+DB finished [71/72 in the previous full series](docs/benchmarks/2026-12-24-final216/README.md).
+The separate MDN studies cover the [call limit](docs/benchmarks/2026-12-24-mdn/README.md),
+[network settlement](docs/benchmarks/2026-12-24-mdn-network/README.md),
+[section links](docs/benchmarks/2026-12-24-mdn-luna/README.md) and
+[confirmation support](docs/benchmarks/2026-12-24-mdn-grant/README.md).
 The [earlier 216 attempts](docs/benchmarks/2026-12-24-latency/README.md)
-and two Books studies of [link navigation](docs/benchmarks/2026-12-24-books/README.md)
+and Books studies of [link navigation](docs/benchmarks/2026-12-24-books/README.md)
 and [Chrome shutdown](docs/benchmarks/2026-12-24-books-cleanup/README.md)
 remain available separately.
 
