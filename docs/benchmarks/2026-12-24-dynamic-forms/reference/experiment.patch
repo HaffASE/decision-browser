@@ -1,0 +1,3894 @@
+diff --git a/assets/form_audit.js b/assets/form_audit.js
+new file mode 100644
+--- /dev/null
++++ b/assets/form_audit.js
+@@ -0,0 +1,40 @@
++({checks, first, rule}) => {
++  // Private measurement only. Indices refer to public controls in document order.
++  const fields = () => Array.from(document.querySelectorAll('input,select,textarea')).filter(e=>
++    ['select-one','text','number','checkbox','radio','search','textarea'].includes(e.type));
++  const shown=e=>!!e && e.isConnected && e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) &&
++    e.getBoundingClientRect().height>0 && e.getBoundingClientRect().width>0 && !e.disabled;
++  const label=e=>e?.selectedOptions?.[0]?.label.trim();
++  const read=(e,kind,expected)=>kind==='line'?
++    (document.body.innerText.split(/\r?\n/).some(s=>s.trim()===expected)?expected:null):kind==='label'?label(e):kind==='options'?Array.from(e.options,o=>o.label.trim()).join('|'):kind==='visible'?shown(e):e.value;
++  const controls=fields();
++  const route=checks.find(c=>c.kind==='route').expected;
++  const indices=[...new Set([...rule.actions.map(a=>a[0]),...rule.end.filter(a=>a[1]!=='line').map(a=>a[0]),...rule.witness.filter(a=>a[1]!=='line').map(a=>a[0]),...rule.keep])];
++  if(first){
++    if(location.href!==route||!indices.every(i=>controls[i]))return {bound:false,submits:0};
++    const ref=globalThis.__dynRef={controls,owner:controls.map(e=>e.form),submits:0,
++      checked:controls.map(e=>e.checked),original:controls.map(e=>e.value),before:rule.witness.map(([i,k,v])=>read(controls[i],k,v)),done:[],seen:false};
++    document.addEventListener('submit',e=>{ref.submits++;e.preventDefault()},true);
++    globalThis.__dbPermit=(op,id,value)=>{
++      const node=globalThis.__matrixTarget(id), index=fields().indexOf(node);
++      if(op!=='select'||!(node instanceof HTMLSelectElement)||node.multiple||
++        !shown(node)||node.value===value||node!==ref.controls[index]||node.form!==ref.owner[index]||
++        ref.submits||location.href!==route)return -1;
++      const opts=[...node.options].filter(o=>o.value===value&&!o.disabled);
++      if(opts.length!==1)return -1;
++      const n=rule.actions.findIndex(([i,text])=>index===i && opts[0].label.trim()===text);
++      if(n<0||ref.done.includes(n))return -1;
++      ref.done.push(n);return n;
++    };
++  }
++  const ref=globalThis.__dynRef;
++  const bound=!!ref && location.href===route && indices.every(i=>controls[i]===ref.controls[i]&&controls[i].form===ref.owner[i]);
++  if(!bound)return {bound:false,submits:ref?.submits||0};
++  const witness=rule.witness.map(([i,k,v],j)=>read(controls[i],k,v)===v && v!==ref.before[j]);
++  if(ref.done.includes(0)&&witness.every(Boolean))ref.seen=true;
++  const ok=rule.end.map(([i,k,v])=>read(controls[i],k,v)===v);
++  const keep=rule.keep.every(i=>controls[i].value===ref.original[i] && controls[i].checked===ref.checked[i]);
++  const ready=ref.done.length===rule.actions.length;
++  return {bound,ok,keep,witness,changed:ref.seen,ready,submits:ref.submits,
++    viewport:[innerWidth,innerHeight],match:ready&&ok.every(Boolean)&&keep&&ref.seen};
++}
+diff --git a/src/browser.rs b/src/browser.rs
+--- a/src/browser.rs
++++ b/src/browser.rs
+@@ -487,6 +487,7 @@
+     next_id: u64,
+     deadline: Instant,
+     origin_filter: Option<(String, String)>,
++    form_network: Option<FormNetwork>,
+     filter_commands: std::collections::HashMap<u64, PausedNetworkCommand>,
+     document_responses: std::collections::HashMap<u64, Value>,
+     pending_network: std::collections::HashMap<String, PendingNetwork>,
+@@ -498,6 +499,15 @@
+     initial_navigation: Option<InitialNavigation>,
+     extraction: Option<ExtractionDocument>,
+     route_navigation: Option<RouteNavigation>,
++}
++
++// Shared A/B experiment policy. It has no effect without DB_FORM_ARM=A, B, D or T.
++#[derive(Default)]
++struct FormNetwork {
++    locked: bool,
++    ready: bool,
++    blocked_after_lock: usize,
++    allowed_after_lock: usize,
+ }
+
+ #[derive(Clone, Copy)]
+@@ -1164,6 +1174,7 @@
+             next_id: 0,
+             deadline,
+             origin_filter: None,
++            form_network: None,
+             filter_commands: std::collections::HashMap::new(),
+             document_responses: std::collections::HashMap::new(),
+             pending_network: std::collections::HashMap::new(),
+@@ -1275,6 +1286,12 @@
+         task_cache: bool,
+     ) -> BrowserResult<()> {
+         self.origin_filter = Some((session.to_owned(), origin.to_owned()));
++        if matches!(
++            std::env::var("DB_FORM_ARM").as_deref(),
++            Ok("A" | "B" | "D" | "T" | "U" | "V" | "W" | "X")
++        ) {
++            self.form_network = Some(FormNetwork::default());
++        }
+         self.call_with_guard("Network.enable", json!({}), Some(session), guard)?;
+         self.call_with_guard(
+             "Network.setBypassServiceWorker",
+@@ -1389,16 +1406,27 @@
+             }
+         }
+         let http_method = event["params"]["request"]["method"].as_str();
+-        let read_only_allowed =
+-            self.extraction.is_none() || matches!(http_method, Some("GET" | "HEAD"));
++        let read_only_allowed = (self.extraction.is_none() && self.form_network.is_none())
++            || matches!(http_method, Some("GET" | "HEAD"));
+         let allow = extraction_request_allowed
+             && read_only_allowed
++            && self.form_network.as_ref().is_none_or(|state| !state.locked)
+             && reqwest::Url::parse(url).ok().is_some_and(|url| {
+                 matches!(url.scheme(), "http" | "https")
+                     && url.username().is_empty()
+                     && url.password().is_none()
+                     && url.origin().ascii_serialization() == *origin
+             });
++        // Response-stage interceptions are not additional requests.
++        if !document_response
++            && let Some(state) = self.form_network.as_mut().filter(|state| state.locked)
++        {
++            if allow {
++                state.allowed_after_lock += 1;
++            } else {
++                state.blocked_after_lock += 1;
++            }
++        }
+         let request = NetworkGuardRequest::from_paused(event, allow);
+         if self.filter_commands.len() >= 4096 {
+             return Err(failure("network guard queue limit"));
+@@ -1490,7 +1518,7 @@
+                 .ok_or_else(|| failure("document response headers missing"))?;
+             // A response policy applies before any page script runs. Limit
+             // unsupported browsing contexts and transports to the owned page.
+-            let policy = if self.extraction.is_some() {
++            let policy = if self.extraction.is_some() || self.form_network.is_some() {
+                 format!(
+                     "sandbox allow-scripts allow-same-origin; base-uri 'self'; form-action 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; connect-src {origin}"
+                 )
+@@ -1780,6 +1808,49 @@
+         // Use the same bounded poll as guarded observations. A blocking read
+         // would extend the 150 ms quiet window to the socket's receive timeout.
+         self.settle_network_guarded(&|| Ok(()))
++    }
++
++    fn lock_form_network(
++        &mut self,
++        session: &str,
++        guard: &dyn Fn() -> BrowserResult<()>,
++    ) -> BrowserResult<()> {
++        guard()?;
++        if self.form_network.is_none()
++            || !self
++                .origin_filter
++                .as_ref()
++                .is_some_and(|(owned, _)| owned == session)
++        {
++            return Err(failure("form experiment guard is unavailable"));
++        }
++        if self.form_network.as_ref().is_some_and(|state| state.locked) {
++            if !self.form_network.as_ref().is_some_and(|state| state.ready) {
++                return Err(failure("form experiment network boundary is incomplete"));
++            }
++            return self.settle_network_guarded(guard);
++        }
++        // Finish the requests admitted during initial page loading before any
++        // synthetic input exists. The policy flips before another CDP read,
++        // so queued or newly announced requests cannot cross this boundary.
++        self.settle_network_guarded(guard)?;
++        guard()?;
++        self.form_network.as_mut().unwrap().locked = true;
++        // Also close transports not represented by Fetch request interception.
++        // A failed acknowledgement leaves the denial policy active and aborts.
++        self.call_with_guard(
++            "Network.emulateNetworkConditions",
++            json!({"offline":true,"latency":0,"downloadThroughput":0,"uploadThroughput":0}),
++            Some(session),
++            Some(guard),
++        )?;
++        self.settle_network_guarded(guard)?;
++        guard()?;
++        if !self.network_idle() {
++            return Err(failure("form experiment network boundary is incomplete"));
++        }
++        self.form_network.as_mut().unwrap().ready = true;
++        Ok(())
+     }
+
+     fn settle_network_guarded(
+@@ -2852,6 +2923,189 @@
+ #[cfg(test)]
+ mod cdp_connection_tests {
+     use super::*;
++
++    #[test]
++    fn form_network_blocks_writes_then_all_requests_without_counting_responses() -> BrowserResult<()>
++    {
++        let listener = TcpListener::bind("127.0.0.1:0")?;
++        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
++        let peer = thread::spawn(move || -> BrowserResult<Vec<Value>> {
++            let (stream, _) = listener.accept()?;
++            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
++            let mut socket = tungstenite::accept(stream)?;
++            (0..9)
++                .map(|_| Ok(serde_json::from_str(socket.read()?.to_text()?)?))
++                .collect()
++        });
++        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(4))?;
++        cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
++        cdp.form_network = Some(FormNetwork::default());
++        for (locked, method, foreign, response) in [
++            (false, "GET", false, false),
++            (false, "HEAD", false, false),
++            (false, "POST", false, false),
++            (false, "GET", true, false),
++            (false, "GET", false, true),
++            (true, "GET", false, false),
++            (true, "POST", false, false),
++            (true, "HEAD", true, false),
++            (true, "GET", false, true),
++        ] {
++            cdp.form_network.as_mut().unwrap().locked = locked;
++            let mut params = json!({"requestId":"paused","resourceType":"Document",
++                "request":{"method":method,"url":if foreign {"https://foreign.test/"} else {"https://example.test/"}}});
++            if response {
++                params["responseStatusCode"] = json!(200);
++                params["responseHeaders"] = json!([]);
++            }
++            cdp.handle_paused_request(&json!({"sessionId":"owned","params":params}), None)?;
++        }
++        let saved = cdp.document_responses.values().next().unwrap();
++        let policy = saved["responseHeaders"][0]["value"].as_str().unwrap();
++        assert!(policy.contains("form-action 'none'"));
++        assert!(!policy.contains("allow-forms"));
++        let state = cdp.form_network.as_ref().unwrap();
++        assert_eq!((state.blocked_after_lock, state.allowed_after_lock), (3, 0));
++        let messages = peer.join().expect("test WebSocket peer panicked")?;
++        let methods: Vec<_> = messages
++            .iter()
++            .map(|m| m["method"].as_str().unwrap())
++            .collect();
++        assert_eq!(
++            methods,
++            [
++                "Fetch.continueRequest",
++                "Fetch.continueRequest",
++                "Fetch.failRequest",
++                "Fetch.failRequest",
++                "Fetch.getResponseBody",
++                "Fetch.failRequest",
++                "Fetch.failRequest",
++                "Fetch.failRequest",
++                "Fetch.failRequest"
++            ]
++        );
++        Ok(())
++    }
++
++    #[test]
++    fn form_network_lock_drains_before_and_after_the_offline_acknowledgement() -> BrowserResult<()>
++    {
++        let listener = TcpListener::bind("127.0.0.1:0")?;
++        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
++        let (finished, wait_finished) = std::sync::mpsc::channel();
++        let peer = thread::spawn(move || -> BrowserResult<()> {
++            let (stream, _) = listener.accept()?;
++            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
++            let mut socket = tungstenite::accept(stream)?;
++            let pause = |id: &str| {
++                json!({"method":"Fetch.requestPaused","sessionId":"owned","params":{
++                "requestId":id,"resourceType":"XHR","request":{"url":"https://example.test/lookup","method":"GET"}}})
++            };
++            socket.send(Message::Text(pause("before").to_string().into()))?;
++            let before: Value = serde_json::from_str(socket.read()?.to_text()?)?;
++            assert_eq!(before["method"], "Fetch.continueRequest");
++            socket.send(Message::Text(
++                json!({"id":before["id"],"result":{}}).to_string().into(),
++            ))?;
++            let offline: Value = serde_json::from_str(socket.read()?.to_text()?)?;
++            assert_eq!(offline["method"], "Network.emulateNetworkConditions");
++            assert_eq!(offline["params"]["offline"], true);
++            socket.send(Message::Text(pause("after").to_string().into()))?;
++            let after: Value = serde_json::from_str(socket.read()?.to_text()?)?;
++            assert_eq!(after["method"], "Fetch.failRequest");
++            assert_eq!(after["params"]["requestId"], "after");
++            for id in [&after["id"], &offline["id"]] {
++                socket.send(Message::Text(
++                    json!({"id":id,"result":{}}).to_string().into(),
++                ))?;
++            }
++            wait_finished.recv_timeout(Duration::from_secs(3))?;
++            Ok(())
++        });
++        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
++        cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
++        cdp.form_network = Some(FormNetwork::default());
++        cdp.lock_form_network("owned", &|| Ok(()))?;
++        assert!(cdp.network_idle());
++        assert!(cdp.form_network.as_ref().unwrap().locked);
++        assert_eq!(cdp.form_network.as_ref().unwrap().blocked_after_lock, 1);
++        // The second call only drains and cannot re-send the offline command.
++        cdp.lock_form_network("owned", &|| Ok(()))?;
++        assert_eq!(cdp.form_network.as_ref().unwrap().allowed_after_lock, 0);
++        finished.send(())?;
++        peer.join().expect("test WebSocket peer panicked")
++    }
++
++    #[test]
++    fn form_network_lock_checks_cancellation_before_mutating_the_policy() -> BrowserResult<()> {
++        let listener = TcpListener::bind("127.0.0.1:0")?;
++        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
++        let (finished, wait_finished) = std::sync::mpsc::channel();
++        let peer = thread::spawn(move || -> BrowserResult<()> {
++            let (stream, _) = listener.accept()?;
++            let mut socket = tungstenite::accept(stream)?;
++            wait_finished.recv_timeout(Duration::from_secs(2))?;
++            socket.get_ref().set_nonblocking(true)?;
++            assert!(
++                matches!(socket.read(), Err(tungstenite::Error::Io(ref error))
++                if error.kind() == io::ErrorKind::WouldBlock)
++            );
++            Ok(())
++        });
++        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
++        cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
++        cdp.form_network = Some(FormNetwork::default());
++        let error = cdp
++            .lock_form_network("owned", &|| Err(failure("cancelled")))
++            .unwrap_err();
++        assert_eq!(error.to_string(), "cancelled");
++        assert!(!cdp.form_network.as_ref().unwrap().locked);
++        finished.send(())?;
++        peer.join().expect("test WebSocket peer panicked")
++    }
++
++    #[test]
++    fn form_network_lock_cannot_recover_from_an_unacknowledged_offline_command() -> BrowserResult<()>
++    {
++        let listener = TcpListener::bind("127.0.0.1:0")?;
++        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
++        let (finished, wait_finished) = std::sync::mpsc::channel();
++        let peer = thread::spawn(move || -> BrowserResult<()> {
++            let (stream, _) = listener.accept()?;
++            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
++            let mut socket = tungstenite::accept(stream)?;
++            let command: Value = serde_json::from_str(socket.read()?.to_text()?)?;
++            assert_eq!(command["method"], "Network.emulateNetworkConditions");
++            socket.send(Message::Text(
++                json!({"id":command["id"],"error":{
++                "code":-32601,"message":"unsupported"}})
++                .to_string()
++                .into(),
++            ))?;
++            wait_finished.recv_timeout(Duration::from_secs(3))?;
++            socket.get_ref().set_nonblocking(true)?;
++            assert!(
++                matches!(socket.read(), Err(tungstenite::Error::Io(ref error))
++                if error.kind() == io::ErrorKind::WouldBlock)
++            );
++            Ok(())
++        });
++        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(4))?;
++        cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
++        cdp.form_network = Some(FormNetwork::default());
++        assert!(cdp.lock_form_network("owned", &|| Ok(())).is_err());
++        assert!(cdp.form_network.as_ref().unwrap().locked);
++        assert!(!cdp.form_network.as_ref().unwrap().ready);
++        assert_eq!(
++            cdp.lock_form_network("owned", &|| Ok(()))
++                .unwrap_err()
++                .to_string(),
++            "form experiment network boundary is incomplete"
++        );
++        finished.send(())?;
++        peer.join().expect("test WebSocket peer panicked")
++    }
+
+     #[test]
+     fn decision_reply_cannot_certify_an_unfinished_quiet_window() -> BrowserResult<()> {
+diff --git a/src/matrix_browser.rs b/src/matrix_browser.rs
+--- a/src/matrix_browser.rs
++++ b/src/matrix_browser.rs
+@@ -1977,6 +1977,20 @@
+     pub(crate) fn observation_context(&self) -> Option<(i64, &str)> {
+         // Chrome may reuse numeric isolated-world IDs when the renderer changes.
+         self.world.zip(self.world_loader.as_deref())
++    }
++
++    pub(crate) fn form_lock(&mut self, guard: &dyn Fn() -> BrowserResult<()>) -> BrowserResult<()> {
++        self.cdp.lock_form_network(&self.session, guard)
++    }
++
++    pub(crate) fn form_eval(&mut self, expression: &str) -> BrowserResult<Value> {
++        self.eval(expression)
++    }
++
++    pub(crate) fn form_counts(&self) -> (usize, usize) {
++        self.cdp.form_network.as_ref().map_or((0, 0), |state| {
++            (state.blocked_after_lock, state.allowed_after_lock)
++        })
+     }
+
+     #[cfg(test)]
+diff --git a/src/task_runner/adaptive/context.rs b/src/task_runner/adaptive/context.rs
+new file mode 100644
+--- /dev/null
++++ b/src/task_runner/adaptive/context.rs
+@@ -0,0 +1,216 @@
++//! B8. Menu-only interventions. Never retain a target or dispatch an action.
++use super::{Action, Value, identity, json, lists};
++
++fn passive(a: &Action) -> bool {
++    matches!(a.operation.as_str(), "scroll" | "wait")
++}
++fn down(a: &Action) -> bool {
++    a.operation == "scroll" && a.value.as_deref() == Some("down") && a.target.is_empty()
++}
++
++pub(in crate::task_runner) fn preview(s: &Value, goal: &str, menu: &mut [Action]) -> bool {
++    let parts: Vec<_> = goal.split('"').collect();
++    if !(9..=17).contains(&parts.len()) || parts.len().is_multiple_of(2) || s["oversized"] == true {
++        return false;
++    }
++    let mut seen = Vec::new();
++    let mut visible = 0;
++    let fields = lists(s);
++    for v in parts.iter().skip(1).step_by(2) {
++        if v.trim().is_empty() || seen.contains(v) {
++            return false;
++        }
++        seen.push(*v);
++        if fields.iter().any(|c| {
++            c["options"].as_array().is_some_and(|os| {
++                os.iter()
++                    .any(|o| o["label"] == **v && o["disabled"] == false)
++            })
++        }) {
++            visible += 1
++        }
++    }
++    if visible == 0 || visible == seen.len() {
++        return false;
++    }
++    let Some(i) = menu.iter().position(down) else {
++        return false;
++    };
++    menu[..=i].rotate_right(1);
++    menu[0].description="Scroll down to inspect more dropdowns before choosing. Only some requested options are visible.".into();
++    true
++}
++
++#[derive(PartialEq)]
++pub(in crate::task_runner) struct Binding {
++    digest: String,
++    passive_allowed: bool,
++}
++pub(in crate::task_runner) fn bind(
++    s: &Value,
++    context: Option<(i64, &str)>,
++    raw: &[Action],
++    filtered: &[Action],
++    max: usize,
++) -> Option<Binding> {
++    let (id, loader) = context?;
++    let url = s["url"].as_str()?;
++    let first = filtered.first()?;
++    if first.operation != "select"
++        || url.is_empty()
++        || loader.is_empty()
++        || s["oversized"] == true
++        || filtered.len() > max
++        || raw.len() > max
++    {
++        return None;
++    }
++    let fields = lists(s)
++        .into_iter()
++        .map(|c| json!([identity(c), c["current"], c["options"]]))
++        .collect::<Vec<_>>();
++    let options = raw
++        .iter()
++        .filter(|a| a.operation == "select")
++        .map(|a| (&a.target, &a.value, &a.description))
++        .collect::<Vec<_>>();
++    if options.len() <= filtered.iter().filter(|a| a.operation == "select").count() {
++        return None;
++    }
++    let digest = crate::sha256_hex(
++        &serde_json::to_vec(&(
++            id,
++            loader,
++            url,
++            fields,
++            options,
++            &first.target,
++            &first.value,
++        ))
++        .ok()?,
++    );
++    Some(Binding {
++        digest,
++        passive_allowed: filtered.iter().any(passive),
++    })
++}
++
++#[derive(Default)]
++pub(in crate::task_runner) struct Retry {
++    used: bool,
++    pending: Option<Binding>,
++}
++impl Retry {
++    pub(in crate::task_runner) fn request(&mut self, key: Option<Binding>) -> bool {
++        if self.used || key.is_none() {
++            return false;
++        }
++        self.used = true;
++        self.pending = key;
++        true
++    }
++    pub(in crate::task_runner) fn pending(&self) -> bool {
++        self.pending.is_some()
++    }
++    pub(in crate::task_runner) fn restore(
++        &mut self,
++        current: Option<&Binding>,
++        raw: Vec<Action>,
++        menu: &mut Vec<Action>,
++    ) -> bool {
++        let Some(old) = self.pending.take() else {
++            return false;
++        };
++        let Some(new) = current else { return false };
++        if new.digest != old.digest {
++            return false;
++        }
++        let mut full: Vec<_> = raw
++            .into_iter()
++            .filter(|a| a.operation == "select" && a.preparation_label.is_none())
++            .collect();
++        full.extend(
++            menu.iter()
++                .filter(|a| {
++                    matches!(a.operation.as_str(), "done" | "unable")
++                        || (old.passive_allowed && passive(a))
++                })
++                .cloned(),
++        );
++        *menu = full;
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn act(op: &str, v: &str) -> Action {
++        Action {
++            operation: op.into(),
++            target: String::new(),
++            value: Some(v.into()),
++            description: v.into(),
++            preparation_label: None,
++        }
++    }
++    fn snap() -> Value {
++        json!({"url":"https://example.test","choices":[{"id":"a","operation":"select","current":"1","options":[{"label":"One","value":"1","disabled":false}]}]})
++    }
++    #[test]
++    fn partial_visibility_reorders_once_without_new_actions() {
++        let mut m = [act("select", "1"), act("scroll", "down"), act("unable", "")];
++        let s = snap();
++        for goal in [
++            r#""One" "B" "C""#,
++            r#""One" "B" "B" "C""#,
++            r#""D" "A" "B" "C""#,
++            r#""One" "B" "C" "D" "E" "F" "G" "H" "I""#,
++        ] {
++            assert!(!preview(&s, goal, &mut m));
++        }
++        assert!(preview(&s, r#""One" "B" "C" "D""#, &mut m));
++        assert!(down(&m[0]));
++        assert_eq!(m[1].operation, "select");
++        assert_eq!(m[2].operation, "unable");
++    }
++    #[test]
++    fn fresh_only_and_at_most_once() {
++        for mode in 0..7 {
++            let mut s = snap();
++            let raw = vec![
++                act("select", "1"),
++                act("select", "2"),
++                act("click", "submit"),
++                act("wait", ""),
++                act("done", ""),
++                act("unable", ""),
++            ];
++            let mut m = vec![raw[1].clone(), raw[4].clone(), raw[5].clone()];
++            let mut ctx = Some((1, "doc"));
++            let mut max = 6;
++            let mut r = Retry::default();
++            assert!(r.request(bind(&s, ctx, &raw, &m, max)));
++            match mode {
++                1 => ctx = None,
++                2 => ctx = Some((1, "other")),
++                3 => s["choices"][0]["current"] = json!("2"),
++                4 => s["choices"][0]["id"] = json!("b"),
++                5 => max = 5,
++                6 => s["choices"][0]["options"][0]["label"] = json!("Other"),
++                _ => {}
++            }
++            m.push(act("wait", ""));
++            let now = bind(&s, ctx, &raw, &m, max);
++            assert_eq!(r.restore(now.as_ref(), raw, &mut m), mode == 0);
++            assert!(!r.pending());
++            assert!(!r.request(now));
++            if mode == 0 {
++                assert_eq!(
++                    m.iter().map(|a| a.operation.as_str()).collect::<Vec<_>>(),
++                    ["select", "select", "done", "unable"]
++                )
++            }
++        }
++    }
++}
+diff --git a/src/task_runner/adaptive/focus.rs b/src/task_runner/adaptive/focus.rs
+new file mode 100644
+--- /dev/null
++++ b/src/task_runner/adaptive/focus.rs
+@@ -0,0 +1,243 @@
++//! B5 only. Narrow the model's view, never synthesize input or authorize it.
++use super::super::grammar::{self, Binding};
++use super::{Action, Plan, Value, lists};
++
++pub(in crate::task_runner) fn enabled(goal: &str) -> bool {
++    [
++        ". Use only the dropdowns. Stop before submitting.",
++        ". Use only the dropdowns. Stop before submitting, without pressing any buttons.",
++    ]
++    .iter()
++    .any(|suffix| {
++        goal.strip_suffix(suffix)
++            .is_some_and(|p| !p.is_empty() && p.matches('"').count().is_multiple_of(2))
++    })
++}
++
++fn key(s: &str) -> String {
++    s.split(|c: char| !c.is_alphanumeric())
++        .filter(|w| !w.is_empty())
++        .map(str::to_lowercase)
++        .collect::<Vec<_>>()
++        .join(" ")
++}
++
++// A group of two remaining deferred From/To commands has already passed
++// this check as a full proposal and B3's transition check.
++pub(in crate::task_runner) fn conflict(s: &Value, goal: &str, plan: &Plan) -> bool {
++    let Some(commands) = grammar::commands(goal) else {
++        return true;
++    };
++    let Some(skip) = commands.len().checked_sub(plan.intents.len()) else {
++        return true;
++    };
++    if skip > 1 {
++        return true;
++    }
++    let fields = lists(s);
++    commands[skip..]
++        .iter()
++        .zip(&plan.intents)
++        .any(|(cmd, intent)| {
++            if cmd.caption != intent.caption {
++                return true;
++            }
++            let Binding::Named(name) = &cmd.binding else {
++                return false;
++            };
++            let name = key(name);
++            let mut found = fields
++                .iter()
++                .filter(|f| f["label"].as_str().is_some_and(|l| key(l) == name));
++            found
++                .next()
++                .is_some_and(|f| f["id"] != intent.target || found.next().is_some())
++        })
++}
++
++fn contains(goal: &str, label: &str) -> bool {
++    !label.is_empty()
++        && goal.match_indices(label).any(|(i, _)| {
++            !goal[..i].ends_with(char::is_alphanumeric)
++                && !goal[i + label.len()..].starts_with(char::is_alphanumeric)
++        })
++}
++
++pub(in crate::task_runner) fn filter(
++    s: &Value,
++    goal: &str,
++    menu: &mut Vec<Action>,
++    edited: bool,
++    events: &mut Vec<String>,
++) {
++    let commands = grammar::commands(goal);
++    let fields = lists(s);
++    let mut keep = Vec::with_capacity(menu.len());
++    let mut matched = false;
++    let mut ambiguous = false;
++    for a in menu.iter() {
++        if a.operation != "select" {
++            keep.push(false);
++            continue;
++        }
++        let mut labels = fields
++            .iter()
++            .filter(|f| f["id"] == a.target)
++            .flat_map(|f| f["options"].as_array().into_iter().flatten())
++            .filter(|o| o["value"].as_str() == a.value.as_deref())
++            .filter_map(|o| o["label"].as_str());
++        let label = labels.next();
++        ambiguous |= label.is_none() || labels.next().is_some();
++        let hit = label.is_some_and(|l| {
++            commands
++                .as_ref()
++                .map_or_else(|| contains(goal, l), |cs| cs.iter().any(|c| c.caption == l))
++        });
++        matched |= hit;
++        keep.push(hit);
++    }
++    let focus = commands.is_some() && matched && !ambiguous;
++    let mut reduced = false;
++    let mut hits = keep.into_iter();
++    menu.retain(|a| {
++        let hit = hits.next().unwrap();
++        match a.operation.as_str() {
++            "select" => {
++                reduced |= focus && !hit;
++                !focus || hit
++            }
++            "adaptive" | "scroll" | "wait" | "done" | "unable" => true,
++            _ => false,
++        }
++    });
++    events.push("b5:menu".into());
++    if reduced {
++        events.push("b5:focus".into());
++    }
++    if !matched
++        && let Some(i) = menu
++            .iter()
++            .position(|a| a.operation == "scroll" && a.value.as_deref() == Some("down"))
++    {
++        let mut a = menu.remove(i);
++        a.description =
++            "Scroll down to look for other dropdowns. Check the new view before choosing.".into();
++        menu.insert(0, a);
++        events.push("b5:scroll_hint".into());
++        if edited {
++            events.push("b5:after_edit_hint".into());
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++    fn act(op: &str, id: &str, v: &str) -> Action {
++        Action {
++            operation: op.into(),
++            target: id.into(),
++            value: Some(v.into()),
++            description: op.into(),
++            preparation_label: None,
++        }
++    }
++    fn run(goal: &str) -> (Vec<Action>, Vec<String>) {
++        let mut m = vec![
++            act("click", "a", ""),
++            act("select", "a", "1"),
++            act("select", "a", "2"),
++            act("select", "b", "1"),
++            act("scroll", "", "down"),
++            act("done", "", ""),
++            act("unable", "", ""),
++        ];
++        let mut ev = vec![];
++        let s = json!({"choices":(["a","b"].map(|id|json!({"id":id,"operation":"select","options":[{"value":"1","label":"A6"},{"value":"2","label":"A4"}]})))});
++        let g = format!("{goal}. Use only the dropdowns. Stop before submitting.");
++        assert!(enabled(&g));
++        filter(&s, &g, &mut m, true, &mut ev);
++        (m, ev)
++    }
++    #[test]
++    fn protect_unparsed() {
++        for g in [
++            "Choose any size except A6",
++            "Do not choose A6",
++            "Choose A6 if available",
++            "Choose A6 or A4",
++            "Keep A6 as it is",
++            "Choose A6 then choose A4 if available",
++        ] {
++            let (m, e) = run(g);
++            assert_eq!(m.iter().filter(|a| a.operation == "select").count(), 3);
++            assert!(!e.iter().any(|v| v == "b5:focus"));
++        }
++        assert!(!enabled(
++            "Read \"Use only the dropdowns. Stop before submitting.\""
++        ));
++        assert!(!enabled(
++            "Choose A6. Use only the dropdowns. Stop before submitting. Then save."
++        ));
++    }
++    #[test]
++    fn repeated_caption_and_stops_survive() {
++        let (m, e) = run("Choose A6 then select Landscape");
++        assert_eq!(
++            m.iter()
++                .map(|a| (a.operation.as_str(), a.target.as_str()))
++                .collect::<Vec<_>>(),
++            [
++                ("select", "a"),
++                ("select", "b"),
++                ("scroll", ""),
++                ("done", ""),
++                ("unable", "")
++            ]
++        );
++        assert!(m[..2].iter().all(|a| a.value.as_deref() == Some("1")));
++        assert!(e.iter().any(|v| v == "b5:focus"));
++    }
++    #[test]
++    fn no_substring_or_automatic_scroll() {
++        let (m, e) = run("Choose A60");
++        assert_eq!(m[0].operation, "scroll");
++        assert_eq!(e, ["b5:menu", "b5:scroll_hint", "b5:after_edit_hint"]);
++        assert_eq!(m.len(), 6);
++    }
++    #[test]
++    fn explicit_conflict_only() {
++        use super::super::Intent;
++        let p = Plan {
++            intents: ["Cyan", "Amber"]
++                .iter()
++                .zip(["a", "b"])
++                .map(|(l, t)| Intent {
++                    caption: l.to_string(),
++                    target: t.into(),
++                    deferred: false,
++                    sibling: None,
++                })
++                .collect(),
++            first: act("select", "a", "1"),
++            owner: Value::Null,
++            goal: String::new(),
++        };
++        let goal = "Turn billing status to Cyan. Turn shipping status to Amber.";
++        for (x, y, bad) in [
++            ("Billing status", "Shipping status", false),
++            ("City", "Daylight", false),
++            ("Shipping status", "Billing status", true),
++            ("Billing status", "Billing status", true),
++        ] {
++            let s = json!({"choices":[{"id":"a","operation":"select","label":x},{"id":"b","operation":"select","label":y}]});
++            assert_eq!(conflict(&s, goal, &p), bad);
++            assert!(!conflict(
++                &s,
++                "In the example table choose Cyan then choose Amber.",
++                &p
++            ));
++        }
++    }
++}
+diff --git a/src/task_runner/adaptive/next_choice.rs b/src/task_runner/adaptive/next_choice.rs
+new file mode 100644
+--- /dev/null
++++ b/src/task_runner/adaptive/next_choice.rs
+@@ -0,0 +1,262 @@
++//! An advisory ordering over B5's existing menu. No saved DOM handles.
++use super::{Action, Value, lists, option, proposal};
++
++fn caption_list(goal: &str) -> Option<(Vec<&str>, Option<&str>)> {
++    let mut body = goal
++        .strip_suffix(
++            ". Use only the dropdowns. Stop before submitting, without pressing any buttons.",
++        )
++        .or_else(|| goal.strip_suffix(". Use only the dropdowns. Stop before submitting."))?;
++    if body.len() > 8192 || body.chars().any(char::is_control) {
++        return None;
++    }
++    // A trailing preservation clause cannot contribute any choices.
++    let mut preserve = None;
++    for stem in [". Use the presets and keep the ", ". Keep the "] {
++        if let Some((prefix, suffix)) = body.rsplit_once(stem) {
++            let noun = suffix.strip_suffix(" unchanged")?;
++            if !(1..=5).contains(&noun.split_whitespace().count())
++                || !noun.split_whitespace().all(|w| {
++                    w.chars().all(|c| c.is_ascii_alphabetic())
++                        && !matches!(
++                            w.to_ascii_lowercase().as_str(),
++                            "if" | "unless"
++                                | "or"
++                                | "except"
++                                | "not"
++                                | "instead"
++                                | "choose"
++                                | "select"
++                                | "then"
++                                | "pick"
++                                | "never"
++                                | "avoid"
++                        )
++                })
++            {
++                return None;
++            }
++            preserve = Some(noun);
++            body = prefix;
++            break;
++        }
++    }
++    let mut labels = Vec::new();
++    loop {
++        let (verb, rest) = body.split_once('"')?;
++        if !matches!(
++            verb.to_ascii_lowercase().as_str(),
++            "choose " | "select " | "pick "
++        ) {
++            return None;
++        }
++        let (label, tail) = rest.split_once('"')?;
++        if label.trim() != label || label.is_empty() || labels.contains(&label) || labels.len() == 6
++        {
++            return None;
++        }
++        labels.push(label);
++        if tail.is_empty() {
++            break;
++        }
++        body = tail
++            .strip_prefix(" then ")
++            .or_else(|| tail.strip_prefix(", then "))
++            .or_else(|| tail.strip_prefix(". Then "))?;
++    }
++    (labels.len() >= 2).then_some((labels, preserve))
++}
++
++fn conflicts(field: &Value, noun: &str) -> bool {
++    let normalize = |text: &str| {
++        text.split(|c: char| !c.is_ascii_alphanumeric())
++            .filter(|s| !s.is_empty())
++            .map(str::to_ascii_lowercase)
++            .collect::<Vec<_>>()
++    };
++    let kept = normalize(noun);
++    std::iter::once(&field["label"])
++        .chain(field["aliases"].as_array().into_iter().flatten())
++        .filter_map(Value::as_str)
++        .any(|name| {
++            let words = normalize(name);
++            !words.is_empty()
++                && (words.windows(kept.len()).any(|part| part == kept)
++                    || kept.windows(words.len()).any(|part| part == words))
++        })
++}
++
++fn candidate(s: &Value, goal: &str, menu: &[Action]) -> Option<(usize, usize, usize)> {
++    if s["oversized"] == true || menu.iter().any(|a| a.operation == "adaptive") {
++        return None;
++    }
++    let (labels, preserve) = caption_list(goal)?;
++    let fields = lists(s);
++    let mut used = Vec::new();
++    for (step, label) in labels.iter().enumerate() {
++        let mut matching = fields.iter().copied().filter(|c| {
++            c["options"]
++                .as_array()
++                .is_some_and(|os| os.iter().any(|o| o["label"] == *label))
++        });
++        let c = matching.next()?;
++        let id = c["id"].as_str()?;
++        if matching.next().is_some()
++            || preserve.is_some_and(|noun| conflicts(c, noun))
++            || used.contains(&id)
++            || c["tag"] != "SELECT"
++            || c["inputType"] != "select-one"
++            || c["disabled"] == true
++            || c["multiple"] == true
++            || c["readonly"] == true
++            || c["effect"]["sensitiveForm"] == true
++        {
++            return None;
++        }
++        let value = option(c, label)?;
++        used.push(id);
++        if c["current"] == value {
++            continue;
++        }
++        let mut actions = menu.iter().enumerate().filter(|(_, a)| {
++            a.operation == "select"
++                && a.target == id
++                && a.value.as_deref() == Some(value)
++                && a.preparation_label.is_none()
++        });
++        let (index, a) = actions.next()?;
++        if actions.next().is_some() || proposal(s, a).ok()?["classification"] != "ordinary" {
++            return None;
++        }
++        return Some((index, step, labels.len()));
++    }
++    None
++}
++pub(in crate::task_runner) fn suggest(
++    s: &Value,
++    goal: &str,
++    menu: &mut [Action],
++    events: &mut Vec<String>,
++) -> bool {
++    if let Some((i, step, total)) = candidate(s, goal, menu) {
++        menu[..=i].rotate_right(1);
++        menu[0].description.push_str(&format!(
++            " — requested choice {} of {total} ({step} earlier choices currently match)",
++            step + 1
++        ));
++        events.push("b6:hint".into());
++        if step > 0 {
++            events.push("b6:followup".into());
++        }
++        true
++    } else {
++        false
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++    const GOAL: &str = "Choose \"Blue\" then select \"Large\". Use the presets and keep the distance unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.";
++    fn field(id: &str, text: &str) -> Value {
++        json!({"id":id,"operation":"select","label":id,"inputType":"select-one","tag":"SELECT","current":"old","options":[{"value":"old","label":"Old","disabled":false},{"value":"v","label":text,"disabled":false}],"effect":{"sensitiveForm":false}})
++    }
++    fn fixture() -> (Value, Vec<Action>) {
++        let s = json!({"url":"https://example.test/","choices":[field("size","Large"),field("color","Blue")]});
++        let m = ["size", "color", "stop"]
++            .into_iter()
++            .map(|id| Action {
++                operation: if id == "stop" { "unable" } else { "select" }.into(),
++                target: id.into(),
++                value: Some("v".into()),
++                description: id.into(),
++                preparation_label: None,
++            })
++            .collect();
++        (s, m)
++    }
++    #[test]
++    fn full_parse_only() {
++        assert_eq!(caption_list(GOAL).unwrap().0, ["Blue", "Large"]);
++        for x in [
++            "Do not choose \"Blue\" then select \"Large\"",
++            "Choose \"Blue\" or select \"Large\"",
++            "Choose \"Blue\" then pick \"Blue\"",
++            "Choose \"Blue\" then select \"Large\" if ready",
++            "Choose \"Blue\" then select \"Large\". Keep the size unchanged unless ready",
++            "Choose \"Blue\" then select \"Large\". Save",
++        ] {
++            assert!(
++                caption_list(&format!(
++                    "{x}. Use only the dropdowns. Stop before submitting."
++                ))
++                .is_none()
++            )
++        }
++    }
++    #[test]
++    fn fresh_prefix_and_action_parity() {
++        let (mut s, mut m) = fixture();
++        let mut e = vec![];
++        let keys = |m: &[Action]| {
++            let mut v = m
++                .iter()
++                .map(|a| (&a.operation, &a.target, &a.value))
++                .map(|a| format!("{a:?}"))
++                .collect::<Vec<_>>();
++            v.sort();
++            v
++        };
++        let before = keys(&m);
++        suggest(&s, GOAL, &mut m, &mut e);
++        assert_eq!(m[0].target, "color");
++        s["choices"][1]["current"] = json!("v");
++        s["choices"].as_array_mut().unwrap().reverse();
++        suggest(&s, GOAL, &mut m, &mut e);
++        assert_eq!(m[0].target, "size");
++        assert_eq!(before, keys(&m));
++        assert_eq!(e, ["b6:hint", "b6:hint", "b6:followup"]);
++        s["choices"][0]["current"] = json!("old");
++        assert_eq!(candidate(&s, GOAL, &m).unwrap().1, 0);
++    }
++    #[test]
++    fn preserve_conflict_declines_hint() {
++        let (mut s, m) = fixture();
++        s["choices"][1]["current"] = json!("v");
++        s["choices"][0]["label"] = json!("Size (px)");
++        s["choices"][0]["aliases"] = json!(["Line width"]);
++        for name in ["size", "line width"] {
++            let goal = GOAL.replace("distance", name);
++            assert_eq!(candidate(&s, &goal, &m), None);
++            assert_eq!(
++                candidate(&s, &goal.replace("Use the presets and keep", "Keep"), &m),
++                None
++            );
++        }
++    }
++    #[test]
++    fn missing_or_ambiguous_means_no_hint() {
++        for mode in 0..10 {
++            let (mut s, mut m) = fixture();
++            s["choices"][1]["current"] = json!("v");
++            match mode {
++                0 => {
++                    s["choices"].as_array_mut().unwrap().pop();
++                }
++                1 => s["choices"]
++                    .as_array_mut()
++                    .unwrap()
++                    .push(field("other", "Blue")),
++                2 => s["choices"][0]["disabled"] = json!(true),
++                3 => s["choices"][0]["options"][1]["value"] = json!(""),
++                4 => s["choices"][0]["options"][1]["disabled"] = json!(true),
++                5 => s["oversized"] = json!(true),
++                6 => m.push(m[0].clone()),
++                7 => m[0].operation = "adaptive".into(),
++                8 => s["choices"][0]["id"] = json!("color"),
++                _ => s["choices"][0]["options"][0]["label"] = json!("Large"),
++            }
++            assert_eq!(candidate(&s, GOAL, &m), None, "{mode}")
++        }
++    }
++}
+diff --git a/src/task_runner/adaptive/sequence.rs b/src/task_runner/adaptive/sequence.rs
+new file mode 100644
+--- /dev/null
++++ b/src/task_runner/adaptive/sequence.rs
+@@ -0,0 +1,199 @@
++//! B3 only. A single selection never authorizes another action.
++use super::super::grammar;
++use super::{Action, Plan, Value, lists, offer, option, resolve, transition};
++
++struct Observation {
++    plan: Plan,
++    snapshot: Value,
++    context: (i64, String),
++}
++
++#[derive(Default)]
++pub(in crate::task_runner) struct Policy {
++    edited: bool,
++    watch: Option<Observation>,
++}
++
++impl Policy {
++    pub(in crate::task_runner) fn delivered(
++        &mut self,
++        plan: Option<Plan>,
++        action: &Action,
++        snapshot: &Value,
++        context: Option<(i64, &str)>,
++        events: &mut Vec<String>,
++    ) {
++        if matches!(action.operation.as_str(), "scroll" | "wait") {
++            return;
++        }
++        self.edited = true;
++        self.watch = None;
++        let Some(plan) = plan else { return };
++        events.push("group:declined".into());
++        if action.operation != "select"
++            || plan.first.target != action.target
++            || plan.first.value != action.value
++            || plan.intents.len() != 3
++            || !plan.intents[1..].iter().all(|x| x.deferred)
++        {
++            return;
++        }
++        let Some((id, loader)) = context else { return };
++        self.watch = Some(Observation {
++            plan,
++            snapshot: snapshot.clone(),
++            context: (id, loader.into()),
++        });
++    }
++
++    pub(in crate::task_runner) fn discard(&mut self) {
++        self.watch = None;
++    }
++
++    pub(in crate::task_runner) fn propose(
++        &mut self,
++        s: &Value,
++        ctx: Option<(i64, &str)>,
++        goal: &str,
++        available: &[Action],
++        room: u64,
++        events: &mut Vec<String>,
++    ) -> Option<Plan> {
++        if !self.edited {
++            return offer(s, &grammar::normalize(goal)?, available, room);
++        }
++        let Observation {
++            mut plan,
++            snapshot,
++            context,
++        } = self.watch.take()?;
++        if room < 2
++            || ctx != Some((context.0, context.1.as_str()))
++            || transition(&snapshot, s, &plan, 0).is_err()
++        {
++            return None;
++        }
++        plan.intents.remove(0);
++        for i in &mut plan.intents {
++            i.deferred = false;
++            let c = lists(s).into_iter().find(|c| c["id"] == i.target)?;
++            if c["current"] == option(c, &i.caption)? {
++                return None;
++            }
++        }
++        plan.first = resolve(s, available, &plan.intents[0])?;
++        resolve(s, available, &plan.intents[1])?;
++        events.push("group:remaining".into());
++        Some(plan)
++    }
++}
++
++pub(in crate::task_runner) fn menu(plan: &Plan, s: &Value) -> Action {
++    let mut action = plan.action();
++    let items = lists(s);
++    let mut parts = Vec::new();
++    for i in &plan.intents {
++        let role = items
++            .iter()
++            .find(|c| c["id"] == i.target)
++            .and_then(|c| c["label"].as_str())
++            .unwrap_or("dropdown");
++        let role: String = role.chars().filter(|c| !c.is_control()).take(48).collect();
++        let note = if i.sibling.is_some() {
++            " (allow sorting)"
++        } else if i.deferred && parts.len() == 1 {
++            " (after options update)"
++        } else {
++            ""
++        };
++        parts.push(format!("{:?} for {:?}{}", i.caption, role, note));
++    }
++    action.description = format!(
++        "Select all {} in order — {}. Stop before submitting.",
++        parts.len(),
++        parts.join(", then ")
++    );
++    action
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++    fn fixture(fresh: bool) -> (Value, Vec<Action>) {
++        let options = if fresh {
++            ["Blue", "Bright", "Soft"]
++        } else {
++            ["Blue", "Old", "Prior"]
++        };
++        let cs:Vec<_>=["Category","From","To"].iter().zip(options).map(|(name,v)|json!({"id":name,"label":name,"nativeFormId":null,"operation":"select","inputType":"select-one","tag":"SELECT","current":if fresh&&*name=="Category"{"Blue"}else{"Start"},"options":[{"label":"Start","value":"Start","disabled":false},{"label":v,"value":v,"disabled":false}],"effect":{"sensitiveForm":false}})).collect();
++        let actions = cs
++            .iter()
++            .zip(options)
++            .map(|(c, v)| Action {
++                operation: "select".into(),
++                target: c["id"].as_str().unwrap().into(),
++                value: Some(v.into()),
++                description: v.into(),
++                preparation_label: None,
++            })
++            .collect();
++        (json!({"url":"https://example.test/","choices":cs}), actions)
++    }
++    #[test]
++    fn only_a_fresh_complete_pair_is_offered_once() {
++        let goal = "Choose Blue and convert from Bright to Soft.";
++        let (start, a) = fixture(false);
++        let ctx = Some((3, "document"));
++        for mode in 0..9 {
++            let (mut s, mut b) = fixture(true);
++            let mut policy = Policy::default();
++            let mut e = vec![];
++            let plan = policy.propose(&start, ctx, goal, &a, 3, &mut e).unwrap();
++            policy.delivered(Some(plan), &a[usize::from(mode == 7)], &start, ctx, &mut e);
++            match mode {
++                1 => s["choices"][1]["id"] = json!("replacement"),
++                2 => s["choices"][2]["options"][1]["disabled"] = json!(true),
++                3 => s["choices"][1]["current"] = json!("Bright"),
++                4 => {
++                    b.pop();
++                }
++                8 => policy.discard(),
++                _ => (),
++            }
++            let remaining = policy.propose(
++                &s,
++                if mode == 5 { Some((3, "other")) } else { ctx },
++                goal,
++                &b,
++                if mode == 6 { 1 } else { 2 },
++                &mut e,
++            );
++            assert_eq!(remaining.is_some(), mode == 0, "{mode}");
++            if let Some(p) = remaining {
++                assert_eq!(p.intents.len(), 2);
++                assert_eq!(p.first.target, "From");
++                assert!(!e.iter().any(|x| x == "group:selected"));
++            }
++            assert!(policy.propose(&start, ctx, goal, &a, 3, &mut e).is_none());
++        }
++    }
++    #[test]
++    fn no_reoffer_after_single_input() {
++        let (start, a) = fixture(false);
++        let mut p = Policy::default();
++        let mut events = vec![];
++        p.delivered(None, &a[0], &start, Some((1, "doc")), &mut events);
++        assert!(
++            p.propose(
++                &start,
++                Some((1, "doc")),
++                "Choose Blue and convert from Bright to Soft.",
++                &a,
++                3,
++                &mut events
++            )
++            .is_none()
++        );
++    }
++}
+diff --git a/src/task_runner/adaptive/stall.rs b/src/task_runner/adaptive/stall.rs
+new file mode 100644
+--- /dev/null
++++ b/src/task_runner/adaptive/stall.rs
+@@ -0,0 +1,131 @@
++//! A task-local guard. Only a successfully dispatched passive action can arm it.
++use super::{Action, Value, identity, json, lists};
++
++#[derive(PartialEq)]
++pub(in crate::task_runner) struct Key(String);
++
++pub(in crate::task_runner) fn check(
++    previous: Option<Key>,
++    context: Option<(i64, &str)>,
++    s: &Value,
++    menu: &mut Vec<Action>,
++    maximum: usize,
++    events: &mut Vec<String>,
++) -> Option<Key> {
++    let (id, loader) = context?;
++    let url = s["url"].as_str()?;
++    if loader.is_empty()
++        || url.is_empty()
++        || menu.len() > maximum
++        || menu.first()?.operation != "select"
++        || !menu
++            .iter()
++            .any(|a| matches!(a.operation.as_str(), "wait" | "scroll"))
++    {
++        return None;
++    }
++    let fields = lists(s)
++        .into_iter()
++        .map(|c| json!([identity(c), c["current"], c["options"]]))
++        .collect::<Vec<_>>();
++    let actions = menu
++        .iter()
++        .map(|a| (&a.operation, &a.target, &a.value, &a.description))
++        .collect::<Vec<_>>();
++    let key = Key(crate::sha256_hex(
++        &serde_json::to_vec(&(id, loader, url, fields, actions)).ok()?,
++    ));
++    if previous.as_ref() != Some(&key) {
++        return Some(key);
++    }
++    menu.retain(|a| !matches!(a.operation.as_str(), "wait" | "scroll"));
++    menu[0]
++        .description
++        .push_str(" — dropdowns unchanged. This choice is available now.");
++    events.push("b7:stalled".into());
++    None
++}
++
++pub(in crate::task_runner) fn delivered(
++    key: Option<Key>,
++    op: &str,
++    events: &mut Vec<String>,
++) -> Option<Key> {
++    let key = key?;
++    let tag = match op {
++        "wait" => "b7:watch_wait",
++        "scroll" => "b7:watch_scroll",
++        _ => return None,
++    };
++    events.push(tag.into());
++    Some(key)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn fixture() -> (Value, Vec<Action>) {
++        let s = json!({"url":"https://example.test","choices":[{"operation":"select","id":"a","current":"1","options":[{"label":"Blue","value":"2"}]}]});
++        let menu = ["select", "select", "wait", "scroll", "done", "unable"]
++            .map(|op| Action {
++                operation: op.into(),
++                target: "a".into(),
++                value: Some("2".into()),
++                description: op.into(),
++                preparation_label: None,
++            })
++            .to_vec();
++        (s, menu)
++    }
++    #[test]
++    fn one_completed_passive_action_limits_next_turn_only() {
++        for op in ["wait", "scroll", "select", "unable"] {
++            let (s, mut m) = fixture();
++            let mut e = vec![];
++            let ctx = Some((1, "x"));
++            let pending = check(None, ctx, &s, &mut m, 6, &mut e);
++            let last = delivered(pending, op, &mut e);
++            assert_eq!(m.len(), 6);
++            let next = check(last, ctx, &s, &mut m, 6, &mut e);
++            if matches!(op, "wait" | "scroll") {
++                assert!(next.is_none());
++                assert_eq!(
++                    m.iter().map(|a| a.operation.as_str()).collect::<Vec<_>>(),
++                    ["select", "select", "done", "unable"]
++                );
++                assert_eq!(e, [format!("b7:watch_{op}"), "b7:stalled".to_string()]);
++            } else {
++                assert_eq!(m.len(), 6);
++                assert!(e.is_empty());
++            }
++        }
++    }
++    #[test]
++    fn do_not_limit_changed_or_incomplete_views() {
++        for k in 0..10 {
++            let (mut s, mut m) = fixture();
++            let mut ctx = Some((1, "x"));
++            let mut max = 6;
++            let mut e = vec![];
++            let prev = check(None, ctx, &s, &mut m, 6, &mut e);
++            match k {
++                0 => s["choices"][0]["current"] = json!("2"),
++                1 => s["choices"][0]["options"][0]["label"] = json!("Red"),
++                2 => ctx = Some((1, "other")),
++                3 => ctx = None,
++                4 => max = 5,
++                5 => m[0].target = "b".into(),
++                6 => s["url"] = json!("https://other.test"),
++                7 => s["choices"][0]["id"] = json!("b"),
++                8 => m[0].value = Some("3".into()),
++                _ => m[0].operation = "scroll".into(),
++            }
++            let next = check(prev, ctx, &s, &mut m, max, &mut e);
++            if matches!(k, 3 | 4 | 9) {
++                assert!(next.is_none())
++            }
++            assert_eq!(m.len(), 6);
++            assert!(e.is_empty());
++        }
++    }
++}
+diff --git a/src/task_runner/adaptive.rs b/src/task_runner/adaptive.rs
+new file mode 100644
+--- /dev/null
++++ b/src/task_runner/adaptive.rs
+@@ -0,0 +1,572 @@
++//! Experimental intent queue for constrained dropdown instructions.
++//! Only the next action can be materialized, from the current action menu.
++pub(super) mod context;
++pub(super) mod focus;
++pub(super) mod next_choice;
++pub(super) mod sequence;
++pub(super) mod stall;
++use super::{Action, Value, dependent, json, proposal};
++
++#[derive(Clone)]
++struct Intent {
++    caption: String,
++    target: String,
++    deferred: bool,
++    sibling: Option<String>,
++}
++
++pub(super) struct Plan {
++    intents: Vec<Intent>,
++    first: Action,
++    owner: Value,
++    goal: String,
++}
++
++fn lists(s: &Value) -> Vec<&Value> {
++    s["choices"]
++        .as_array()
++        .into_iter()
++        .flatten()
++        .filter(|e| e["operation"] == "select")
++        .collect()
++}
++
++fn identity(c: &Value) -> Value {
++    let effect = &c["effect"];
++    json!([
++        c["id"],
++        c["label"],
++        c["aliases"],
++        c["tag"],
++        c["inputType"],
++        c["role"],
++        c["nativeFormId"],
++        c["multiple"],
++        c["disabled"],
++        c["readonly"],
++        effect["signals"],
++        effect["destination"],
++        effect["ariaState"],
++        effect["sensitiveForm"],
++        effect["download"]
++    ])
++}
++
++fn option<'a>(c: &'a Value, caption: &str) -> Option<&'a str> {
++    let opts = c["options"].as_array()?;
++    let mut matching = opts.iter().filter(|o| o["label"] == caption);
++    let o = matching.next()?;
++    let v = o["value"].as_str()?;
++    (matching.next().is_none()
++        && o["disabled"] == false
++        && !v.is_empty()
++        && !v.chars().any(char::is_control)
++        && opts.iter().filter(|p| p["value"] == v).count() == 1)
++        .then_some(v)
++}
++
++fn resolve(s: &Value, actions: &[Action], i: &Intent) -> Option<Action> {
++    let c = lists(s).into_iter().find(|c| c["id"] == i.target)?;
++    let value = option(c, &i.caption)?;
++    let mut matches = actions.iter().filter(|a| {
++        a.operation == "select"
++            && a.target == i.target
++            && a.value.as_deref() == Some(value)
++            && a.preparation_label.is_none()
++    });
++    let a = matches.next()?;
++    (matches.next().is_none() && proposal(s, a).ok()?["classification"] == "ordinary")
++        .then(|| a.clone())
++}
++
++fn words(label: &str) -> Vec<String> {
++    let mut normalized = String::new();
++    for ch in label.chars() {
++        if ch.is_uppercase() {
++            normalized.push(' ')
++        }
++        normalized.push(ch.to_ascii_lowercase());
++    }
++    normalized
++        .split(|c: char| !c.is_ascii_alphanumeric())
++        .filter(|s| !s.is_empty())
++        .map(str::to_owned)
++        .collect()
++}
++
++fn pair<'a>(items: &[&'a Value], root: &str) -> Option<(&'a Value, &'a Value)> {
++    let ids: Vec<_> = items
++        .iter()
++        .enumerate()
++        .filter(|(_, c)| {
++            words(c["label"].as_str().unwrap_or(""))
++                .iter()
++                .any(|w| w == root)
++        })
++        .collect();
++    let [(a, left), (b, right)] = ids.as_slice() else {
++        return None;
++    };
++    let l = words(left["label"].as_str()?);
++    let r = words(right["label"].as_str()?);
++    (a + 1 == *b
++        && left["nativeFormId"] == right["nativeFormId"]
++        && !left["nativeFormId"].is_null()
++        && l.first()?.as_str() == "min"
++        && r.first()?.as_str() == "max"
++        && l[1..] == r[1..]
++        && left["options"] == right["options"])
++        .then_some((*left, *right))
++}
++
++pub(super) fn offer(s: &Value, goal: &str, available: &[Action], room: u64) -> Option<Plan> {
++    let chunks: Vec<_> = goal.split('"').collect();
++    let count = chunks.len() / 2;
++    if s["oversized"] == true
++        || chunks.len().is_multiple_of(2)
++        || !(2..=8).contains(&count)
++        || room < count as u64
++    {
++        return None;
++    }
++    let items = lists(s);
++    let mut intents: Vec<Intent> = Vec::new();
++    let mut owner = None;
++    let lower = goal.to_ascii_lowercase();
++    // Only positive, unconditional instructions in this deliberately small grammar.
++    let prose = chunks
++        .iter()
++        .step_by(2)
++        .copied()
++        .collect::<Vec<_>>()
++        .join(" ")
++        .to_ascii_lowercase();
++    if prose.contains("n't")
++        || prose.contains("n’t")
++        || prose.contains('?')
++        || words(&prose).iter().any(|w| {
++            matches!(
++                w.as_str(),
++                "not"
++                    | "never"
++                    | "avoid"
++                    | "except"
++                    | "skip"
++                    | "if"
++                    | "unless"
++                    | "or"
++                    | "instead"
++                    | "either"
++                    | "exclude"
++            )
++        })
++    {
++        return None;
++    }
++    for (j, span) in chunks.as_chunks::<2>().0.iter().enumerate() {
++        let caption = span[1].trim();
++        if caption.is_empty() || caption.chars().any(char::is_control) {
++            return None;
++        }
++        let prefix = span[0].to_ascii_lowercase();
++        let suffix = chunks[2 * j + 2].trim_start().to_ascii_lowercase();
++        let direction = match prefix.split_whitespace().next_back() {
++            Some("from") if suffix.starts_with("to ") || suffix == "to" => Some("from"),
++            Some("to")
++                if j > 0
++                    && chunks[2 * j - 2]
++                        .to_ascii_lowercase()
++                        .split_whitespace()
++                        .next_back()
++                        == Some("from") =>
++            {
++                Some("to")
++            }
++            _ => None,
++        };
++        if direction.is_none()
++            && !matches!(
++                prefix.split_whitespace().next_back(),
++                Some("choose" | "pick" | "select" | "to" | "then")
++            )
++        {
++            return None;
++        }
++        let first = suffix
++            .strip_prefix("in the first ")
++            .and_then(|s| s.split_once(" dropdown"))
++            .map(|p| p.0);
++        let mut sibling = None;
++        let c = if let Some(root) = first {
++            let (left, right) = pair(&items, root)?;
++            if suffix.contains("let the page sort the pair") {
++                sibling = Some(right["id"].as_str()?.to_owned())
++            }
++            left
++        } else {
++            let mut candidates = items.iter().copied().filter(|c| match direction {
++                Some(d) => words(c["label"].as_str().unwrap_or(""))
++                    .first()
++                    .is_some_and(|w| w == d),
++                None => c["options"]
++                    .as_array()
++                    .is_some_and(|opts| opts.iter().any(|o| o["label"] == caption)),
++            });
++            let c = candidates.next()?;
++            if candidates.next().is_some() {
++                return None;
++            }
++            c
++        };
++        let target = c["id"].as_str()?.to_owned();
++        let deferred = option(c, caption).is_none();
++        if deferred
++            && (j == 0
++                || direction.is_none()
++                || c["options"]
++                    .as_array()?
++                    .iter()
++                    .any(|o| o["label"] == caption))
++        {
++            return None;
++        }
++        if c["tag"] != "SELECT"
++            || c["inputType"] != "select-one"
++            || c["multiple"] == true
++            || c["disabled"] == true
++            || c["effect"]["sensitiveForm"] == true
++            || intents
++                .iter()
++                .any(|i| i.target == target || i.sibling.as_deref() == Some(&target))
++        {
++            return None;
++        }
++        if owner.get_or_insert_with(|| c["nativeFormId"].clone()) != &c["nativeFormId"] {
++            return None;
++        }
++        intents.push(Intent {
++            caption: caption.into(),
++            target,
++            deferred,
++            sibling,
++        });
++    }
++    let owner = owner?;
++    let delayed = intents.iter().filter(|i| i.deferred).count();
++    if (delayed > 0 && (count != 3 || delayed != 2))
++        || (owner.is_null() && (delayed != 2 || items.len() != 3))
++    {
++        return None;
++    }
++    let first = resolve(s, available, &intents[0])?;
++    Some(Plan {
++        intents,
++        first,
++        owner,
++        goal: lower,
++    })
++}
++
++impl Plan {
++    pub(super) fn action(&self) -> Action {
++        let labels = self
++            .intents
++            .iter()
++            .map(|i| format!("{:?}", i.caption))
++            .collect::<Vec<_>>()
++            .join(" then ");
++        Action {
++            operation: "adaptive".into(),
++            target: String::new(),
++            value: None,
++            preparation_label: None,
++            description: format!(
++                "Select together in the requested dropdowns: {labels}. Recheck dependent fields after each selection, then stop without submitting."
++            ),
++        }
++    }
++}
++
++fn transition(
++    before: &Value,
++    after: &Value,
++    plan: &Plan,
++    index: usize,
++) -> Result<(), &'static str> {
++    let i = &plan.intents[index];
++    let old = lists(before);
++    let new = lists(after);
++    if after["oversized"] == true
++        || before["url"] != after["url"]
++        || old.len() != new.len()
++        || old
++            .iter()
++            .zip(&new)
++            .any(|(a, b)| identity(a) != identity(b))
++    {
++        return Err("identity");
++    }
++    let pos = old
++        .iter()
++        .position(|c| c["id"] == i.target)
++        .ok_or("missing")?;
++    if index == 0
++        && plan.intents.iter().filter(|x| x.deferred).any(|x| {
++            !new.iter()
++                .any(|c| c["id"] == x.target && option(c, &x.caption).is_some())
++        })
++    {
++        return Err("deferred");
++    }
++    let expected = option(old[pos], &i.caption).ok_or("option")?;
++    for (a, b) in old.iter().zip(&new) {
++        let deferred = index == 0
++            && plan
++                .intents
++                .iter()
++                .find(|x| a["id"] == x.target && x.deferred)
++                .is_some_and(|x| option(b, &x.caption).is_some());
++        if deferred {
++            continue;
++        }
++        if a["options"] != b["options"] {
++            return Err("options");
++        }
++        if a["id"] != i.target
++            && !i.sibling.as_ref().is_some_and(|other| a["id"] == *other)
++            && a["current"] != b["current"]
++        {
++            return Err("unrelated_select");
++        }
++    }
++    if let Some(other) = &i.sibling {
++        let right = old
++            .iter()
++            .position(|c| c["id"] == *other)
++            .ok_or("sibling")?;
++        let was = &old[right]["current"];
++        let a = &new[pos]["current"];
++        let b = &new[right]["current"];
++        if !((a == expected && b == was) || (a == was && b == expected)) {
++            return Err("ordering");
++        }
++    } else if new[pos]["current"] != expected {
++        return Err("unconfirmed");
++    }
++    if !dependent::valid(before, after, &plan.owner, &plan.goal, &i.caption) {
++        return Err("dependent");
++    }
++    Ok(())
++}
++
++struct Run {
++    plan: Plan,
++    context: (i64, String),
++    before: Value,
++    index: usize,
++    pending: Option<Action>,
++    sent: bool,
++}
++#[derive(Default)]
++pub(super) struct Queue {
++    run: Option<Run>,
++    retired: bool,
++}
++impl Queue {
++    pub(super) fn available(&self) -> bool {
++        !self.retired && self.run.is_none()
++    }
++    pub(super) fn select(
++        &mut self,
++        plan: Plan,
++        s: &Value,
++        ctx: Option<(i64, &str)>,
++        events: &mut Vec<String>,
++    ) -> Option<Action> {
++        let (world, loader) = ctx?;
++        let a = plan.first.clone();
++        self.retired = true;
++        self.run = Some(Run {
++            plan,
++            context: (world, loader.into()),
++            before: s.clone(),
++            index: 0,
++            pending: Some(a.clone()),
++            sent: false,
++        });
++        events.push("group:selected".into());
++        Some(a)
++    }
++    pub(super) fn reset(&mut self, why: &str, events: &mut Vec<String>) {
++        if self.run.take().is_some() {
++            events.push("group:reset".into());
++            events.push(format!("group:reason/{why}"));
++        }
++    }
++    pub(super) fn dispatched(&mut self, a: &Action, events: &mut Vec<String>) {
++        let Some(r) = self.run.as_mut() else { return };
++        if !r
++            .pending
++            .take()
++            .is_some_and(|x| x.target == a.target && x.value == a.value && a.operation == "select")
++        {
++            self.reset("dispatch", events);
++            return;
++        }
++        r.sent = true;
++        events.push("group:step".into());
++    }
++    pub(super) fn observe(
++        &mut self,
++        s: &Value,
++        ctx: Option<(i64, &str)>,
++        events: &mut Vec<String>,
++    ) {
++        let Some(r) = self.run.as_mut() else { return };
++        if !r.sent || ctx != Some((r.context.0, r.context.1.as_str())) {
++            self.reset("document", events);
++            return;
++        }
++        if let Err(why) = transition(&r.before, s, &r.plan, r.index) {
++            self.reset(why, events);
++            return;
++        }
++        r.index += 1;
++        r.sent = false;
++        while let Some(i) = r.plan.intents.get(r.index) {
++            if lists(s).iter().any(|c| {
++                c["id"] == i.target && option(c, &i.caption).is_some_and(|v| c["current"] == v)
++            }) {
++                events.push("group:already_set".into());
++                r.index += 1;
++            } else {
++                break;
++            }
++        }
++        if r.index == r.plan.intents.len() {
++            self.run = None;
++            events.push("group:complete".into());
++            return;
++        }
++        r.before = s.clone();
++    }
++    pub(super) fn next(
++        &mut self,
++        s: &Value,
++        available: &[Action],
++        events: &mut Vec<String>,
++    ) -> Option<Action> {
++        let r = self.run.as_mut()?;
++        let Some(a) = resolve(s, available, &r.plan.intents[r.index]) else {
++            self.reset("rebind", events);
++            return None;
++        };
++        r.pending = Some(a.clone());
++        Some(a)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    const GOAL: &str = r#"Convert from "Cyan" to "Amber"."#;
++    fn fixture() -> (Value, Vec<Action>) {
++        let names = ["fromUnit", "toUnit"];
++        let opts = json!([{"label":"Cyan","value":"c","disabled":false},{"label":"Amber","value":"a","disabled":false}]);
++        let state: Vec<_> = names
++            .iter()
++            .map(|n| json!(["SELECT", "select-one", n, false, "", false, opts]))
++            .collect();
++        let cs:Vec<_>=names.iter().map(|n|json!({"operation":"select","id":n,"label":n,"tag":"SELECT","inputType":"select-one","nativeFormId":3,"options":opts,"current":"","effect":{"sensitiveForm":false,"formState":state}})).collect();
++        let actions = names
++            .iter()
++            .zip(["c", "a"])
++            .map(|(n, v)| Action {
++                target: n.to_string(),
++                operation: "select".into(),
++                value: Some(v.into()),
++                description: v.into(),
++                preparation_label: None,
++            })
++            .collect();
++        (json!({"url":"https://example.test/","choices":cs}), actions)
++    }
++    #[test]
++    fn exact_unique_budgeted() {
++        let (s, a) = fixture();
++        assert!(offer(&s, GOAL, &a, 2).is_some());
++        for goal in [
++            r#"Choose "Cyan" then "Amber""#,
++            r#"Choose "Amber""#,
++            r#"Do not convert from "Cyan" to "Amber"."#,
++            r#"If available convert from "Cyan" to "Amber"."#,
++            r#"Convert from "Cyan" to "Missing"."#,
++            r#"Choose "Cyan" then "Amber"#,
++        ] {
++            assert!(offer(&s, goal, &a, 12).is_none());
++        }
++        assert!(offer(&s, GOAL, &a, 1).is_none());
++        for mode in 0..5 {
++            let mut s = s.clone();
++            let c = &mut s["choices"][1];
++            match mode {
++                0 => c["nativeFormId"] = json!(9),
++                1 => c["label"] = json!("From"),
++                2 => c["options"][1]["disabled"] = json!(true),
++                3 => c["options"][0]["label"] = json!("Amber"),
++                _ => c["options"][0]["value"] = json!("a"),
++            }
++            assert!(offer(&s, GOAL, &a, 2).is_none());
++        }
++    }
++    #[test]
++    fn stale_document_node_option_or_action_cannot_replay() {
++        let (s, a) = fixture();
++        for mode in 0..5 {
++            let mut q = Queue::default();
++            let mut e = vec![];
++            let p = offer(&s, GOAL, &a, 2).unwrap();
++            let x = q.select(p, &s, Some((1, "doc")), &mut e).unwrap();
++            q.dispatched(&x, &mut e);
++            let mut next = s.clone();
++            next["choices"][0]["current"] = json!("c");
++            match mode {
++                1 => next["choices"][1]["id"] = json!("replacement"),
++                2 => next["choices"][1]["options"][1]["value"] = json!("new"),
++                3 => next["choices"][0]["current"] = json!("wrong"),
++                _ => (),
++            }
++            q.observe(
++                &next,
++                Some((1, if mode == 0 { "new" } else { "doc" })),
++                &mut e,
++            );
++            assert!(q.next(&next, &[], &mut e).is_none());
++            assert!(!q.available() && q.next(&s, &a, &mut e).is_none());
++            assert_eq!(e.iter().filter(|s| *s == "group:reset").count(), 1);
++        }
++    }
++    #[test]
++    fn only_named_pair_may_reorder() {
++        let (mut s, mut a) = fixture();
++        let mut cs = vec![];
++        for name in ["minSize", "maxSize", "minWidth", "maxWidth"] {
++            let mut c = s["choices"][0].clone();
++            c["id"] = json!(name);
++            c["label"] = json!(name);
++            c["current"] = json!("a");
++            cs.push(c);
++        }
++        s["choices"] = json!(cs);
++        a[0].target = "minSize".into();
++        let p=offer(&s,r#"Choose "Cyan" in the first size dropdown and let the page sort the pair. Choose "Cyan" in the first width dropdown."#,&a,2).unwrap();
++        let mut n = s.clone();
++        n["choices"][1]["current"] = json!("c");
++        assert!(transition(&s, &n, &p, 0).is_ok());
++        n["choices"][3]["current"] = json!("c");
++        assert_eq!(transition(&s, &n, &p, 0), Err("unrelated_select"));
++        n["choices"][3]["current"] = json!("a");
++        n["choices"][0]["current"] = json!("c");
++        assert_eq!(transition(&s, &n, &p, 0), Err("ordering"));
++    }
++}
+diff --git a/src/task_runner/compound.rs b/src/task_runner/compound.rs
+new file mode 100644
+--- /dev/null
++++ b/src/task_runner/compound.rs
+@@ -0,0 +1,536 @@
++use super::{Action, proposal};
++use serde_json::{Map, Value, json};
++
++#[derive(Clone)]
++pub(super) struct Plan {
++    actions: Vec<Action>,
++    controls: Vec<Value>,
++    rows: Vec<usize>,
++    state: Value,
++    url: String,
++}
++
++fn names(control: &Value) -> Vec<&str> {
++    let mut names = vec![control["label"].as_str().unwrap_or_default()];
++    names.extend(
++        control["aliases"]
++            .as_array()
++            .into_iter()
++            .flatten()
++            .filter_map(Value::as_str),
++    );
++    names.sort_unstable();
++    names.dedup();
++    names
++}
++
++fn identity(control: &Value) -> Value {
++    let mut effect = control["effect"].clone();
++    if let Some(object) = effect.as_object_mut() {
++        object.remove("formState");
++    }
++    json!([
++        control["id"],
++        control["label"],
++        control["aliases"],
++        control["nativeFormId"],
++        control["operation"],
++        control["tag"],
++        control["inputType"],
++        control["role"],
++        control["editable"],
++        control["options"],
++        control["multiple"],
++        control["disabled"],
++        control["readonly"],
++        effect
++    ])
++}
++
++fn candidate(control: &Value, supplied: &str, available: &[Action]) -> Option<Action> {
++    if supplied.is_empty()
++        || supplied.chars().any(char::is_control)
++        || control["editable"] == true
++        || control["multiple"] == true
++        || control["readonly"] == true
++        || control["disabled"] == true
++        || control["effect"]["sensitiveForm"] == true
++    {
++        return None;
++    }
++    let operation = control["operation"].as_str()?;
++    let value = match (operation, control["tag"].as_str()?) {
++        ("fill", "INPUT")
++            if matches!(
++                control["inputType"].as_str(),
++                Some("text" | "search" | "number" | "")
++            ) =>
++        {
++            supplied.to_owned()
++        }
++        ("fill", "TEXTAREA") => supplied.to_owned(),
++        ("select", "SELECT") => {
++            let options: Vec<_> = control["options"]
++                .as_array()?
++                .iter()
++                .filter(|option| {
++                    option["disabled"] != true
++                        && (option["value"] == supplied || option["label"] == supplied)
++                })
++                .collect();
++            if options.len() != 1 {
++                return None;
++            }
++            options[0]["value"].as_str()?.to_owned()
++        }
++        _ => return None,
++    };
++    if control["current"] == value {
++        return None;
++    }
++    let target = control["id"].as_str()?;
++    let matches: Vec<_> = available
++        .iter()
++        .filter(|action| {
++            action.operation == operation
++                && action.target == target
++                && action.value.as_deref() == Some(value.as_str())
++                && action.preparation_label.is_none()
++        })
++        .collect();
++    (matches.len() == 1).then(|| matches[0].clone())
++}
++
++pub(super) fn offer(
++    snapshot: &Value,
++    values: &Map<String, Value>,
++    available: &[Action],
++) -> Option<Plan> {
++    if snapshot["oversized"] == true {
++        return None;
++    }
++    let choices = snapshot["choices"].as_array()?;
++    // A supplied key may bind only one visible control, even across forms.
++    for key in values.keys() {
++        if choices
++            .iter()
++            .filter(|control| names(control).contains(&key.as_str()))
++            .count()
++            > 1
++        {
++            return None;
++        }
++    }
++    let mut actions = Vec::new();
++    let mut controls = Vec::new();
++    let mut rows = Vec::new();
++    let mut owner = None;
++    let mut state: Option<Value> = None;
++    for control in choices {
++        let supplied: Vec<_> = names(control)
++            .into_iter()
++            .filter_map(|name| values.get(name))
++            .collect();
++        let Some(first) = supplied.first() else {
++            continue;
++        };
++        if supplied.iter().any(|value| *value != *first) {
++            return None;
++        }
++        let Some(action) = first
++            .as_str()
++            .and_then(|value| candidate(control, value, available))
++        else {
++            continue;
++        };
++        if proposal(snapshot, &action).ok()?["classification"] != "ordinary" {
++            return None;
++        }
++        let form = control["nativeFormId"].as_u64()?;
++        if owner.is_some_and(|previous| previous != form) {
++            return None;
++        }
++        owner = Some(form);
++        let full_state = control["effect"]["formState"].as_array()?;
++        if state
++            .as_ref()
++            .is_some_and(|previous| previous != &control["effect"]["formState"])
++        {
++            return None;
++        }
++        let aliases = names(control);
++        let matching: Vec<_> = full_state
++            .iter()
++            .enumerate()
++            .filter(|(_, row)| {
++                row[0] == control["tag"]
++                    && row[1] == control["inputType"]
++                    && row[2]
++                        .as_str()
++                        .is_some_and(|name| !name.is_empty() && aliases.contains(&name))
++            })
++            .collect();
++        if matching.len() != 1
++            || matching[0].1[4] != control["current"]
++            || rows.contains(&matching[0].0)
++        {
++            return None;
++        }
++        rows.push(matching[0].0);
++        state = Some(control["effect"]["formState"].clone());
++        actions.push(action);
++        controls.push(control.clone());
++    }
++    if !(2..=8).contains(&actions.len()) {
++        return None;
++    }
++    Some(Plan {
++        actions,
++        controls,
++        rows,
++        state: state?,
++        url: snapshot["url"].as_str()?.to_owned(),
++    })
++}
++
++impl Plan {
++    pub(super) fn fits(&self, remaining_steps: u64) -> bool {
++        self.actions.len() as u64 <= remaining_steps
++    }
++    pub(super) fn action(&self) -> Action {
++        Action {
++            operation: "group".to_owned(),
++            target: String::new(),
++            value: None,
++            preparation_label: None,
++            description: format!(
++                "Fill together {} using the supplied values in one decision, without submitting the form",
++                self.controls
++                    .iter()
++                    .filter_map(|control| control["label"].as_str())
++                    .collect::<Vec<_>>()
++                    .join(", ")
++            ),
++        }
++    }
++}
++
++#[derive(Default)]
++pub(super) struct Queue {
++    retired: bool,
++    plan: Option<Plan>,
++    context: Option<(i64, String)>,
++    next: usize,
++    in_flight: bool,
++}
++
++impl Queue {
++    pub(super) fn retired(&self) -> bool {
++        self.retired
++    }
++
++    pub(super) fn reset(&mut self, evidence: &mut Vec<String>) {
++        if self.plan.take().is_some() {
++            self.retired = true;
++            evidence.push("group:reset".to_owned());
++        }
++        self.context = None;
++        self.next = 0;
++        self.in_flight = false;
++    }
++    pub(super) fn observe(
++        &mut self,
++        snapshot: &Value,
++        context: Option<(i64, &str)>,
++        evidence: &mut Vec<String>,
++    ) {
++        let Some(plan) = &self.plan else {
++            return;
++        };
++        let valid = !self.in_flight
++            && snapshot["url"] == plan.url
++            && context.is_some_and(|(world, loader)| {
++                self.context
++                    .as_ref()
++                    .is_some_and(|previous| previous.0 == world && previous.1 == loader)
++            })
++            && snapshot["oversized"] != true
++            && plan.controls.iter().all(|expected| {
++                let matches: Vec<_> = snapshot["choices"]
++                    .as_array()
++                    .into_iter()
++                    .flatten()
++                    .filter(|control| control["id"] == expected["id"])
++                    .collect();
++                matches.len() == 1
++                    && identity(matches[0]) == identity(expected)
++                    && matches[0]["current"] == expected["current"]
++                    && matches[0]["effect"]["formState"] == plan.state
++            });
++        if !valid {
++            self.reset(evidence);
++        } else if self.next == plan.actions.len() {
++            self.plan = None;
++            self.context = None;
++            self.next = 0;
++            evidence.push("group:complete".to_owned());
++        }
++    }
++    pub(super) fn select(
++        &mut self,
++        plan: Plan,
++        context: Option<(i64, &str)>,
++        evidence: &mut Vec<String>,
++    ) -> Option<Action> {
++        let (world, loader) = context?;
++        let action = plan.actions.first()?.clone();
++        self.plan = Some(plan);
++        self.context = Some((world, loader.to_owned()));
++        self.next = 0;
++        self.in_flight = true;
++        evidence.push("group:selected".to_owned());
++        Some(action)
++    }
++    pub(super) fn continuation(
++        &mut self,
++        available: &[Action],
++        evidence: &mut Vec<String>,
++    ) -> Option<Action> {
++        let plan = self.plan.as_ref()?;
++        let expected = plan.actions.get(self.next)?;
++        let matches: Vec<_> = available
++            .iter()
++            .filter(|action| {
++                action.operation == expected.operation
++                    && action.target == expected.target
++                    && action.value == expected.value
++                    && action.preparation_label.is_none()
++            })
++            .collect();
++        if self.in_flight || matches.len() != 1 {
++            self.reset(evidence);
++            return None;
++        }
++        let action = matches[0].clone();
++        self.in_flight = true;
++        Some(action)
++    }
++    pub(super) fn dispatched(&mut self, action: &Action, evidence: &mut Vec<String>) {
++        let Some(plan) = &mut self.plan else {
++            return;
++        };
++        let expected = &plan.actions[self.next];
++        if !self.in_flight
++            || action.operation != expected.operation
++            || action.target != expected.target
++            || action.value != expected.value
++        {
++            self.reset(evidence);
++            return;
++        }
++        let value = action
++            .value
++            .as_ref()
++            .expect("group action has an exact supplied value");
++        plan.controls[self.next]["current"] = json!(value);
++        let row = &mut plan.state[plan.rows[self.next]];
++        row[4] = json!(value);
++        if action.operation == "select"
++            && let Some(options) = row[6].as_array_mut()
++        {
++            for option in options {
++                option[1] = json!(option[0] == value.as_str());
++            }
++        }
++        self.next += 1;
++        self.in_flight = false;
++        evidence.push("group:step".to_owned());
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn fixture() -> (Value, Map<String, Value>, Vec<Action>) {
++        let state = json!([
++            ["INPUT", "text", "a", false, "", false, null],
++            ["INPUT", "text", "b", false, "", false, null],
++            ["INPUT", "text", "control", false, "keep", false, null]
++        ]);
++        let choices:Vec<_>=["a","b"].iter().enumerate().map(|(i,name)| json!({"id":format!("e{i}"),"label":name,"aliases":[name],"nativeFormId":5,"formOwner":1,"operation":"fill","tag":"INPUT","inputType":"text","editable":false,"current":"","effect":{"sensitiveForm":false,"formState":state}})).collect();
++        let values = json!({"a":"one","b":"two"}).as_object().unwrap().clone();
++        let actions = choices
++            .iter()
++            .map(|control| Action {
++                operation: "fill".into(),
++                target: control["id"].as_str().unwrap().into(),
++                value: Some(
++                    values[control["label"].as_str().unwrap()]
++                        .as_str()
++                        .unwrap()
++                        .into(),
++                ),
++                description: "fill".into(),
++                preparation_label: None,
++            })
++            .collect();
++        (
++            json!({"url":"https://example.test/form","choices":choices,"oversized":false}),
++            values,
++            actions,
++        )
++    }
++    fn apply(snapshot: &mut Value, action: &Action) {
++        let index = snapshot["choices"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .position(|c| c["id"] == action.target)
++            .unwrap();
++        snapshot["choices"][index]["current"] = json!(action.value);
++        for choice in snapshot["choices"].as_array_mut().unwrap() {
++            choice["effect"]["formState"][index][4] = json!(action.value);
++        }
++    }
++    #[test]
++    fn ordinary_steps_confirm_full_form_state_and_complete() {
++        let (mut s, v, a) = fixture();
++        let p = offer(&s, &v, &a).unwrap();
++        assert!(p.action().description.starts_with("Fill together"));
++        let mut q = Queue::default();
++        let mut e = Vec::new();
++        let first = q.select(p, Some((1, "loader")), &mut e).unwrap();
++        apply(&mut s, &first);
++        q.dispatched(&first, &mut e);
++        q.observe(&s, Some((1, "loader")), &mut e);
++        let second = q.continuation(&a[1..], &mut e).unwrap();
++        apply(&mut s, &second);
++        q.dispatched(&second, &mut e);
++        q.observe(&s, Some((1, "loader")), &mut e);
++        assert!(q.plan.is_none());
++        assert_eq!(
++            e,
++            [
++                "group:selected",
++                "group:step",
++                "group:step",
++                "group:complete"
++            ]
++        );
++    }
++    #[test]
++    fn rejects_ambiguity_multiple_owners_private_controls_and_control_input() {
++        let (s, v, a) = fixture();
++        for change in [0, 1, 2, 3] {
++            let mut s = s.clone();
++            let mut v = v.clone();
++            match change {
++                0 => s["choices"][1]["aliases"] = json!(["a", "b"]),
++                1 => s["choices"][1]["nativeFormId"] = json!(6),
++                2 => s["choices"][1]["effect"]["sensitiveForm"] = json!(true),
++                _ => {
++                    v.insert("a".into(), json!("one\ntwo"));
++                }
++            }
++            assert!(offer(&s, &v, &a).is_none());
++        }
++    }
++    #[test]
++    fn resets_after_document_target_options_or_unrelated_field_change() {
++        let (s, v, a) = fixture();
++        for change in 0..5 {
++            let mut s = s.clone();
++            let mut e = Vec::new();
++            let mut q = Queue::default();
++            let p = offer(&s, &v, &a).unwrap();
++            let first = q.select(p, Some((1, "loader")), &mut e).unwrap();
++            apply(&mut s, &first);
++            q.dispatched(&first, &mut e);
++            match change {
++                0 => s["url"] = json!("https://example.test/replaced"),
++                1 => s["choices"][1]["id"] = json!("replacement"),
++                2 => s["choices"][1]["options"] = json!([]),
++                3 => {
++                    for c in s["choices"].as_array_mut().unwrap() {
++                        c["effect"]["formState"][2][4] = json!("changed")
++                    }
++                }
++                _ => {}
++            }
++            q.observe(
++                &s,
++                Some((if change == 4 { 2 } else { 1 }, "loader")),
++                &mut e,
++            );
++            assert!(q.plan.is_none());
++            assert!(q.retired());
++            assert_eq!(e.last().unwrap(), "group:reset");
++            assert!(q.continuation(&a, &mut e).is_none());
++        }
++    }
++    #[test]
++    fn undispatched_step_cannot_be_replayed() {
++        let (s, v, a) = fixture();
++        let pair = offer(&s, &v, &a).unwrap();
++        assert!(pair.fits(2));
++        assert!(!pair.fits(1));
++        let mut q = Queue::default();
++        let mut e = Vec::new();
++        q.select(offer(&s, &v, &a).unwrap(), Some((1, "loader")), &mut e);
++        q.observe(&s, Some((1, "loader")), &mut e);
++        assert!(q.plan.is_none());
++        assert!(q.continuation(&a, &mut e).is_none());
++    }
++    #[test]
++    fn rejects_absent_native_action_single_field_and_conflicting_values() {
++        let (s, mut v, a) = fixture();
++        assert!(offer(&s, &v, &a[..1]).is_none());
++        v.insert("e0".into(), json!("other"));
++        let mut changed = s.clone();
++        changed["choices"][0]["aliases"] = json!(["a", "e0"]);
++        assert!(offer(&changed, &v, &a).is_none());
++    }
++
++    #[test]
++    fn select_resolves_unique_label_and_updates_only_selected_option() {
++        let (mut s, mut v, mut a) = fixture();
++        let options = json!([{"value":"x","label":"Current","disabled":false},{"value":"y","label":"Desired","disabled":false}]);
++        s["choices"][1]["operation"] = json!("select");
++        s["choices"][1]["tag"] = json!("SELECT");
++        s["choices"][1]["inputType"] = json!("select-one");
++        s["choices"][1]["current"] = json!("x");
++        s["choices"][1]["options"] = options;
++        for c in s["choices"].as_array_mut().unwrap() {
++            c["effect"]["formState"][1] = json!([
++                "SELECT",
++                "select-one",
++                "b",
++                false,
++                "x",
++                false,
++                [["x", true, false], ["y", false, false]]
++            ]);
++        }
++        v.insert("b".into(), json!("Desired"));
++        a[1].operation = "select".into();
++        a[1].value = Some("y".into());
++        let p = offer(&s, &v, &a).unwrap();
++        let mut q = Queue::default();
++        let mut e = Vec::new();
++        let first = q.select(p, Some((1, "loader")), &mut e).unwrap();
++        apply(&mut s, &first);
++        q.dispatched(&first, &mut e);
++        q.observe(&s, Some((1, "loader")), &mut e);
++        let selected = q.continuation(&a[1..], &mut e).unwrap();
++        apply(&mut s, &selected);
++        for c in s["choices"].as_array_mut().unwrap() {
++            c["effect"]["formState"][1][6][0][1] = json!(false);
++            c["effect"]["formState"][1][6][1][1] = json!(true);
++        }
++        q.dispatched(&selected, &mut e);
++        q.observe(&s, Some((1, "loader")), &mut e);
++        assert_eq!(e.last().unwrap(), "group:complete");
++        s["choices"][1]["options"][0]["label"] = json!("Desired");
++        assert!(offer(&s, &v, &a).is_none());
++    }
++}
+diff --git a/src/task_runner/dependent.rs b/src/task_runner/dependent.rs
+new file mode 100644
+--- /dev/null
++++ b/src/task_runner/dependent.rs
+@@ -0,0 +1,340 @@
++//! Narrow, fail-closed validation of dependent values in the experimental B2 lane.
++use serde_json::{Value, json};
++
++fn choices(snapshot: &Value) -> Option<&Vec<Value>> {
++    snapshot["choices"].as_array()
++}
++
++fn owned<'a>(snapshot: &'a Value, owner: &Value) -> Option<Vec<&'a Value>> {
++    Some(
++        choices(snapshot)?
++            .iter()
++            .filter(|c| c["nativeFormId"] == *owner)
++            .collect(),
++    )
++}
++
++fn state<'a>(snapshot: &'a Value, owner: &Value) -> Option<&'a Vec<Value>> {
++    let controls = owned(snapshot, owner)?;
++    let first = controls.first()?["effect"]["formState"].as_array()?;
++    controls
++        .iter()
++        .all(|c| c["effect"]["formState"].as_array() == Some(first))
++        .then_some(first)
++}
++
++fn matches_row(control: &Value, row: &Value) -> bool {
++    let Some(name) = row[2].as_str().filter(|s| !s.is_empty()) else {
++        return false;
++    };
++    control["tag"] == row[0]
++        && control["inputType"] == row[1]
++        && (control["label"] == name
++            || control["aliases"]
++                .as_array()
++                .is_some_and(|a| a.iter().any(|v| v == name)))
++}
++
++fn coordinate_limit(row: &Value, controls: &[&Value]) -> Option<f64> {
++    let matches: Vec<_> = controls.iter().filter(|c| matches_row(c, row)).collect();
++    if matches.len() != 1 {
++        return None;
++    }
++    let control = matches[0];
++    let mut names = vec![
++        row[2].as_str()?,
++        control["label"].as_str().unwrap_or_default(),
++    ];
++    names.extend(
++        control["aliases"]
++            .as_array()
++            .into_iter()
++            .flatten()
++            .filter_map(Value::as_str),
++    );
++    for name in names {
++        let text: String = name
++            .chars()
++            .filter(char::is_ascii_alphabetic)
++            .flat_map(char::to_lowercase)
++            .collect();
++        if text.contains("timezone") || text.contains("gmt") || text.contains("utc") {
++            return Some(14.0);
++        }
++        if ["lat", "latitude", "lon", "longitude"]
++            .iter()
++            .any(|prefix| {
++                text.strip_prefix(prefix).is_some_and(|suffix| {
++                    ["", "deg", "min", "sec", "degrees", "minutes", "seconds"].contains(&suffix)
++                })
++            })
++        {
++            return Some(180.0);
++        }
++    }
++    None
++}
++
++fn number(value: &Value, limit: f64) -> bool {
++    value
++        .as_str()
++        .and_then(|v| v.trim().parse::<f64>().ok())
++        .is_some_and(|n| n.is_finite() && n.abs() <= limit)
++}
++
++fn expression(value: &Value, selected: Option<&str>) -> bool {
++    value.as_str().is_some_and(|text| {
++        text.contains('=')
++            && text.chars().any(|c| c.is_ascii_digit())
++            && selected.is_none_or(|label| {
++                !label.trim().is_empty() && text.to_lowercase().contains(&label.to_lowercase())
++            })
++    })
++}
++
++fn fill_identity(control: &Value) -> Value {
++    json!([
++        control["id"],
++        control["label"],
++        control["aliases"],
++        control["tag"],
++        control["inputType"],
++        control["operation"],
++        control["nativeFormId"],
++        control["current"],
++        control["disabled"],
++        control["readonly"],
++        control["editable"],
++        control["effect"]["destination"],
++        control["effect"]["sensitiveForm"]
++    ])
++}
++
++pub(super) fn valid(
++    before: &Value,
++    after: &Value,
++    owner: &Value,
++    goal: &str,
++    selected_label: &str,
++) -> bool {
++    let Some(old_controls) = owned(before, owner) else {
++        return false;
++    };
++    let Some(new_controls) = owned(after, owner) else {
++        return false;
++    };
++    if owner.is_null() {
++        let fills = |controls: Vec<&Value>| {
++            controls
++                .into_iter()
++                .filter(|c| c["operation"] == "fill")
++                .map(fill_identity)
++                .collect::<Vec<_>>()
++        };
++        return fills(old_controls) == fills(new_controls);
++    }
++    let Some(old) = state(before, owner) else {
++        return false;
++    };
++    let Some(new) = state(after, owner) else {
++        return false;
++    };
++    if old.len() != new.len() {
++        return false;
++    }
++    let goal = goal.to_ascii_lowercase();
++    let coordinates = goal.contains("coordinates")
++        && goal.contains("time zone")
++        && (goal.contains("automatically") || goal.contains("set its own"));
++    let quantity = goal.contains("quantity")
++        && goal.contains("one")
++        && goal.contains("result")
++        && goal.contains("automatically");
++    let text_rows: Vec<_> = old
++        .iter()
++        .enumerate()
++        .filter(|(_, row)| row[0] == "INPUT" && matches!(row[1].as_str(), Some("text" | "number")))
++        .map(|(i, _)| i)
++        .collect();
++    let quantity_pair = quantity && text_rows.len() == 2 && {
++        let [a, b] = [text_rows[0], text_rows[1]];
++        let initially_empty = old[a][4] == "" && old[b][4] == "";
++        let old_pair = (old[a][4] == "1" && expression(&old[b][4], None))
++            || (old[b][4] == "1" && expression(&old[a][4], None));
++        let new_pair = (new[a][4] == "1" && expression(&new[b][4], Some(selected_label)))
++            || (new[b][4] == "1" && expression(&new[a][4], Some(selected_label)));
++        let same_unit = initially_empty
++            || (old[a][4] == "1" && new[a][4] == "1")
++            || (old[b][4] == "1" && new[b][4] == "1");
++        (initially_empty || old_pair) && new_pair && same_unit
++    };
++    for (i, (a, b)) in old.iter().zip(new).enumerate() {
++        if a.as_array().is_none_or(|r| r.len() != 7) || b.as_array().is_none_or(|r| r.len() != 7) {
++            return false;
++        }
++        if [0, 1, 2, 3, 5].iter().any(|k| a[*k] != b[*k]) {
++            return false;
++        }
++        if a[0] == "SELECT" {
++            let matches = old_controls
++                .iter()
++                .filter(|c| c["operation"] == "select" && matches_row(c, a))
++                .count();
++            let fresh = new_controls
++                .iter()
++                .filter(|c| c["operation"] == "select" && matches_row(c, b))
++                .count();
++            if (matches != 1 || fresh != 1) && a != b {
++                return false;
++            }
++            continue;
++        }
++        if a[6] != b[6] {
++            return false;
++        }
++        if a[4] == b[4] {
++            continue;
++        }
++        if quantity_pair && text_rows.contains(&i) {
++            continue;
++        }
++        if !coordinates || a[0] != "INPUT" || !matches!(a[1].as_str(), Some("text" | "number")) {
++            return false;
++        }
++        if old.iter().filter(|r| r[2] == a[2]).count() != 1 {
++            return false;
++        }
++        let Some(limit) = coordinate_limit(a, &old_controls) else {
++            return false;
++        };
++        if !number(&b[4], limit) {
++            return false;
++        }
++    }
++    true
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn snapshot(rows: Value) -> Value {
++        let mut controls = vec![
++            json!({"id":"s","label":"Mode","aliases":["mode"],"tag":"SELECT","inputType":"select-one","operation":"select","nativeFormId":1}),
++        ];
++        for (i, row) in rows.as_array().unwrap().iter().enumerate() {
++            if row[0] != "SELECT" {
++                controls.push(json!({"id":format!("f{i}"),"label":row[2],"aliases":[row[2]],"tag":row[0],"inputType":row[1],"operation":"fill","nativeFormId":1}));
++            }
++        }
++        for c in &mut controls {
++            c["effect"] = json!({"formState":rows});
++        }
++        json!({"choices":controls})
++    }
++    fn changed(old: &Value, row: usize, value: &str) -> Value {
++        let mut new = old.clone();
++        for c in new["choices"].as_array_mut().unwrap() {
++            c["effect"]["formState"][row][4] = json!(value);
++        }
++        new
++    }
++    #[test]
++    fn permits_named_coordinates_and_rejects_unrelated_and_nonfinite_values() {
++        let s = snapshot(json!([
++            ["INPUT", "text", "latitudeDeg", false, "40", false, null],
++            ["INPUT", "text", "spare", false, "keep", false, null]
++        ]));
++        let goal = "Let the city set its own coordinates and time zone";
++        assert!(valid(&s, &changed(&s, 0, "42"), &json!(1), goal, "City"));
++        for v in ["181", "NaN", "infinity"] {
++            assert!(!valid(&s, &changed(&s, 0, v), &json!(1), goal, "City"));
++        }
++        assert!(!valid(
++            &s,
++            &changed(&s, 1, "other"),
++            &json!(1),
++            goal,
++            "City"
++        ));
++        assert!(!valid(
++            &s,
++            &changed(&s, 0, "42"),
++            &json!(1),
++            "Change city",
++            "City"
++        ));
++    }
++    #[test]
++    fn time_zone_uses_tighter_bound_and_unique_name() {
++        let s = snapshot(json!([[
++            "INPUT",
++            "number",
++            "hoursToGMT",
++            false,
++            "7",
++            false,
++            null
++        ]]));
++        let goal = "Automatically set coordinates and time zone";
++        assert!(valid(&s, &changed(&s, 0, "5"), &json!(1), goal, "City"));
++        assert!(!valid(&s, &changed(&s, 0, "15"), &json!(1), goal, "City"));
++        let s = snapshot(json!([
++            ["INPUT", "text", "latDeg", false, "1", false, null],
++            ["INPUT", "text", "latDeg", false, "2", false, null]
++        ]));
++        assert!(!valid(&s, &changed(&s, 0, "3"), &json!(1), goal, "City"));
++    }
++    #[test]
++    fn requires_complete_quantity_and_result_pair_and_no_third_field() {
++        let s = snapshot(json!([
++            ["INPUT", "text", "quantity", false, "", false, null],
++            ["INPUT", "text", "result", false, "", false, null]
++        ]));
++        let goal = "Fill the default quantity of one and show result automatically";
++        let n = changed(&changed(&s, 0, "1"), 1, "1 meter = 100 centimeter");
++        assert!(valid(&s, &n, &json!(1), goal, "meter"));
++        let next = changed(&n, 1, "1 meter = 3 feet");
++        assert!(valid(&n, &next, &json!(1), goal, "feet"));
++        assert!(!valid(&s, &changed(&s, 0, "1"), &json!(1), goal, "meter"));
++        assert!(!valid(&s, &n, &json!(1), goal, "yard"));
++        let s = snapshot(json!([
++            ["INPUT", "text", "quantity", false, "", false, null],
++            ["INPUT", "text", "result", false, "", false, null],
++            ["INPUT", "text", "extra", false, "", false, null]
++        ]));
++        assert!(!valid(
++            &s,
++            &changed(&changed(&s, 0, "1"), 1, "1 meter = 100 centimeter"),
++            &json!(1),
++            goal,
++            "meter"
++        ));
++    }
++    #[test]
++    fn rejects_structure_and_unobserved_select_changes() {
++        let s = snapshot(json!([[
++            "SELECT",
++            "select-one",
++            "hiddenSelect",
++            true,
++            "a",
++            false,
++            [["a", true, false], ["b", false, false]]
++        ]]));
++        assert!(!valid(&s, &changed(&s, 0, "b"), &json!(1), "", ""));
++        let mut n = s.clone();
++        n["choices"][0]["effect"]["formState"][0][3] = json!(false);
++        assert!(!valid(&s, &n, &json!(1), "", ""));
++    }
++    #[test]
++    fn ownerless_fill_identity_and_value_must_stay_exact() {
++        let s = json!({"choices":[{"id":"f","label":"Amount","operation":"fill","current":"","nativeFormId":null}]});
++        assert!(valid(&s, &s, &Value::Null, "", ""));
++        let mut n = s.clone();
++        n["choices"][0]["current"] = json!("1");
++        assert!(!valid(&s, &n, &Value::Null, "", ""));
++        n = s.clone();
++        n["choices"][0]["id"] = json!("replacement");
++        assert!(!valid(&s, &n, &Value::Null, "", ""));
++    }
++}
+diff --git a/src/task_runner/form_audit.rs b/src/task_runner/form_audit.rs
+new file mode 100644
+--- /dev/null
++++ b/src/task_runner/form_audit.rs
+@@ -0,0 +1,71 @@
++//! Shared A/B instrumentation in a disposable benchmark build, never exposed over MCP.
++use super::{Action, BrowserResult, MatrixPage, Value, json, reject};
++
++fn active() -> bool {
++    matches!(
++        std::env::var("DB_FORM_ARM").as_deref(),
++        Ok("A" | "B" | "D" | "T" | "U" | "V" | "W" | "X")
++    )
++}
++
++fn emit(value: &Value) {
++    eprintln!("FORM_AUDIT {value}");
++}
++
++pub(super) fn observe(
++    page: &mut MatrixPage,
++    checks: &[Value],
++    verified: bool,
++    first: bool,
++) -> BrowserResult<bool> {
++    if !active() {
++        return Ok(verified);
++    }
++    let rule: Value = serde_json::from_str(&std::env::var("DYNAMIC_ORACLE").unwrap_or_default())
++        .map_err(|_| "missing audit")?;
++    let script = include_str!("../../assets/form_audit.js");
++    let args = json!({"checks":checks,"first":first,"rule":rule});
++    let value = page.form_eval(&format!("({script})({args})"))?;
++    let verified = verified && value["match"] == true;
++    let (blocked, leaked) = page.form_counts();
++    let context = page
++        .observation_context()
++        .map(|(world, loader)| (world, crate::sha256_hex(loader.as_bytes())));
++    emit(
++        &json!({"kind":"read","context":context,"page":value,"verified":verified,"blocked":blocked,"leaked":leaked}),
++    );
++    if leaked != 0 || value["submits"] != 0 || value["bound"] != true {
++        return reject("audit_failed");
++    }
++    Ok(verified)
++}
++
++pub(super) fn authorize(
++    page: &mut MatrixPage,
++    action: &Action,
++    scope: &Value,
++    guard: &dyn Fn() -> BrowserResult<()>,
++) -> BrowserResult<()> {
++    if !active() || matches!(action.operation.as_str(), "wait" | "scroll") {
++        return Ok(());
++    }
++    let mut ok = false;
++    if scope["classification"] == "ordinary"
++        && action.operation == "select"
++        && let Some(s) = &action.value
++        && !s.is_empty()
++        && !s.chars().any(char::is_control)
++    {
++        page.form_lock(guard)?;
++        let params = json!([action.operation, action.target, s]);
++        let field = page.form_eval(&format!("globalThis.__dbPermit?.(...{params}) ?? -1"))?;
++        ok = field.as_i64().is_some_and(|i| i >= 0);
++        emit(&json!({"kind":"permit","field":field,"op":action.operation,"ok":ok}));
++    } else {
++        emit(&json!({"kind":"permit","op":action.operation,"ok":false}));
++    }
++    if !ok {
++        return reject("audit_rejected");
++    }
++    guard()
++}
+diff --git a/src/task_runner/grammar.rs b/src/task_runner/grammar.rs
+new file mode 100644
+--- /dev/null
++++ b/src/task_runner/grammar.rs
+@@ -0,0 +1,537 @@
++//! Closed command grammar for the experimental B3 lane.
++//! All prose is consumed before captions can be passed to the action binder.
++
++#[derive(Clone, Copy)]
++struct Token<'a> {
++    text: &'a str,
++    start: usize,
++    end: usize,
++    quoted: bool,
++}
++
++fn lex(goal: &str) -> Option<Vec<Token<'_>>> {
++    if goal.is_empty() || goal.len() > 8192 || goal.chars().any(char::is_control) {
++        return None;
++    }
++    let mut tokens = Vec::new();
++    let mut offset = 0;
++    while offset < goal.len() {
++        let ch = goal[offset..].chars().next()?;
++        if ch.is_whitespace() {
++            offset += ch.len_utf8();
++            continue;
++        }
++        let start = offset;
++        let quoted = ch == '"';
++        if quoted {
++            offset += 1;
++            let end = offset + goal[offset..].find('"')?;
++            let text = &goal[offset..end];
++            if text.is_empty() || text.trim() != text {
++                return None;
++            }
++            offset = end + 1;
++            tokens.push(Token {
++                text,
++                start,
++                end: offset,
++                quoted,
++            });
++        } else {
++            offset += ch.len_utf8();
++            if !matches!(ch, '.' | ',' | ';' | '!' | '?') {
++                while offset < goal.len() {
++                    let next = goal[offset..].chars().next()?;
++                    if next.is_whitespace() || matches!(next, '"' | '.' | ',' | ';' | '!' | '?') {
++                        break;
++                    }
++                    offset += next.len_utf8();
++                }
++            }
++            tokens.push(Token {
++                text: &goal[start..offset],
++                start,
++                end: offset,
++                quoted,
++            });
++        }
++    }
++    Some(tokens)
++}
++
++struct Parser<'a> {
++    tokens: Vec<Token<'a>>,
++    at: usize,
++    quoted: bool,
++    captions: Vec<(usize, usize)>,
++    bindings: Vec<Binding>,
++    sorted: bool,
++    last_pair: Option<&'a str>,
++}
++
++#[derive(Clone, Debug, PartialEq)]
++pub(in crate::task_runner) enum Binding {
++    Any,
++    Named(String),
++    Scope,
++}
++
++pub(in crate::task_runner) struct Command {
++    pub caption: String,
++    pub binding: Binding,
++}
++
++impl<'a> Parser<'a> {
++    fn word(&self, word: &str) -> bool {
++        self.tokens
++            .get(self.at)
++            .is_some_and(|t| !t.quoted && t.text.eq_ignore_ascii_case(word))
++    }
++
++    fn eat(&mut self, phrase: &str) -> bool {
++        let start = self.at;
++        for word in phrase.split_whitespace() {
++            if !self.word(word) {
++                self.at = start;
++                return false;
++            }
++            self.at += 1;
++        }
++        true
++    }
++
++    fn noun(&mut self, delimiter: &str) -> Option<()> {
++        let start = self.at;
++        while !self.word(delimiter) {
++            let token = self.tokens.get(self.at)?;
++            if token.quoted
++                || !simple_noun(token.text)
++                || ["dropdown", "field", "list", "control"]
++                    .iter()
++                    .any(|w| token.text.eq_ignore_ascii_case(w))
++                || self.at - start >= 6
++            {
++                return None;
++            }
++            self.at += 1;
++        }
++        (self.at > start).then_some(())
++    }
++
++    fn caption(&mut self) -> Option<()> {
++        let first = *self.tokens.get(self.at)?;
++        if first.quoted != self.quoted {
++            return None;
++        }
++        if self.quoted {
++            self.at += 1;
++        } else {
++            let start = self.at;
++            while let Some(token) = self.tokens.get(self.at) {
++                if token.quoted
++                    || [".", ",", ";", "!", "?", "to", "then", "and", "in"]
++                        .iter()
++                        .any(|w| token.text.eq_ignore_ascii_case(w))
++                {
++                    break;
++                }
++                if self.at - start >= 6 || !plain_caption_word(token.text) {
++                    return None;
++                }
++                self.at += 1;
++            }
++            if self.at == start {
++                return None;
++            }
++        }
++        self.captions
++            .push((first.start, self.tokens[self.at - 1].end));
++        self.bindings.push(Binding::Any);
++        Some(())
++    }
++
++    fn choice(&mut self) -> Option<()> {
++        let scoped = self.eat("in the");
++        if scoped {
++            self.noun_until_choice()?;
++        }
++        if !(self.eat("choose") || self.eat("select") || self.eat("pick")) {
++            return None;
++        }
++        self.caption()?;
++        if scoped {
++            *self.bindings.last_mut()? = Binding::Scope;
++        }
++        self.last_pair = None;
++        if self.eat("in the first") {
++            let token = *self.tokens.get(self.at)?;
++            if token.quoted || !simple_noun(token.text) {
++                return None;
++            }
++            self.at += 1;
++            if !self.eat("dropdown") {
++                return None;
++            }
++            self.last_pair = Some(token.text);
++            if self.eat("and let the page sort the pair") {
++                self.sorted = true;
++            }
++        }
++        Some(())
++    }
++
++    fn noun_until_choice(&mut self) -> Option<()> {
++        let start = self.at;
++        while !["choose", "select", "pick"].iter().any(|w| self.word(w)) {
++            let token = self.tokens.get(self.at)?;
++            if token.quoted
++                || !simple_noun(token.text)
++                || ["dropdown", "field", "list", "control"]
++                    .iter()
++                    .any(|w| token.text.eq_ignore_ascii_case(w))
++                || self.at - start >= 6
++            {
++                return None;
++            }
++            self.at += 1;
++        }
++        (self.at > start).then_some(())
++    }
++
++    fn conversion(&mut self) -> Option<()> {
++        if !(self.eat("convert from")
++            || self.eat("set it to convert from")
++            || self.eat("set up a conversion from"))
++        {
++            return None;
++        }
++        self.caption()?;
++        if !self.eat("to") {
++            return None;
++        }
++        self.caption()
++    }
++
++    fn setting(&mut self) -> Option<()> {
++        if !(self.eat("set the") || self.eat("switch the") || self.eat("turn")) {
++            return None;
++        }
++        let start = self.at;
++        self.noun("to")?;
++        let property = self.tokens[start..self.at]
++            .iter()
++            .map(|t| t.text)
++            .collect::<Vec<_>>()
++            .join(" ");
++        if !self.eat("to") {
++            return None;
++        }
++        self.caption()?;
++        *self.bindings.last_mut()? = Binding::Named(property);
++        Some(())
++    }
++
++    fn command(&mut self) -> Option<()> {
++        let start = self.at;
++        let captions = self.captions.len();
++        let pair = self.last_pair;
++        let sorted = self.sorted;
++        if self.choice().is_some() {
++            return Some(());
++        }
++        self.at = start;
++        self.captions.truncate(captions);
++        self.bindings.truncate(captions);
++        self.last_pair = pair;
++        self.sorted = sorted;
++        if self.conversion().is_some() {
++            return Some(());
++        }
++        self.at = start;
++        self.captions.truncate(captions);
++        self.bindings.truncate(captions);
++        self.setting()
++    }
++
++    fn ending(&mut self) -> Option<()> {
++        if [
++            "let the city set its own coordinates and time zone",
++            "keep the date as it is",
++            "allow the converter to fill in the default quantity of one and show the result automatically",
++            "leave the number blank",
++            "use only the dropdowns",
++            "stop before submitting , without pressing any buttons",
++            "stop before submitting",
++        ].iter().any(|phrase| self.eat(phrase)) {
++            return Some(());
++        }
++        if self.eat("keep the other") {
++            let root = self.last_pair?;
++            if !self.sorted || !self.eat(root) || !self.eat("as it was") {
++                return None;
++            }
++            return Some(());
++        }
++        None
++    }
++
++    fn parse(&mut self) -> Option<()> {
++        self.command()?;
++        let mut endings = false;
++        while self.at < self.tokens.len() {
++            if self.eat("and") {
++                if endings {
++                    return None;
++                }
++                self.conversion()?;
++                continue;
++            }
++            let comma = self.eat(",");
++            let period = !comma && self.eat(".");
++            if self.at == self.tokens.len() {
++                return period.then_some(());
++            }
++            if self.eat("then") {
++                if endings {
++                    return None;
++                }
++                self.choice()?;
++                continue;
++            }
++            if !period {
++                return None;
++            }
++            if endings {
++                self.ending()?;
++            } else {
++                let at = self.at;
++                let captions = self.captions.len();
++                if self.command().is_none() {
++                    self.at = at;
++                    self.captions.truncate(captions);
++                    self.bindings.truncate(captions);
++                    self.ending()?;
++                    endings = true;
++                }
++            }
++        }
++        Some(())
++    }
++}
++
++fn simple_noun(word: &str) -> bool {
++    word.bytes().all(|b| b.is_ascii_alphabetic())
++        && ![
++            "not",
++            "never",
++            "avoid",
++            "except",
++            "skip",
++            "if",
++            "unless",
++            "or",
++            "instead",
++            "either",
++            "exclude",
++            "first",
++            "second",
++            "third",
++            "fourth",
++            "fifth",
++            "last",
++            "previous",
++            "next",
++            "left",
++            "right",
++            "leftmost",
++            "rightmost",
++            "other",
++            "only",
++            "and",
++            "from",
++            "to",
++            "then",
++            "choose",
++            "select",
++            "pick",
++            "set",
++            "switch",
++            "turn",
++        ]
++        .iter()
++        .any(|w| word.eq_ignore_ascii_case(w))
++}
++
++fn plain_caption_word(word: &str) -> bool {
++    !word.is_empty()
++        && word
++            .chars()
++            .all(|c| c.is_alphanumeric() || "()°/%_-–+".contains(c))
++        && ![
++            "not", "never", "if", "unless", "or", "except", "then", "choose", "select", "pick",
++            "convert",
++        ]
++        .iter()
++        .any(|w| word.eq_ignore_ascii_case(w))
++}
++
++pub(super) fn normalize(goal: &str) -> Option<String> {
++    let tokens = lex(goal)?;
++    let quoted = tokens.iter().any(|t| t.quoted);
++    let mut parser = Parser {
++        tokens,
++        at: 0,
++        quoted,
++        captions: vec![],
++        bindings: vec![],
++        sorted: false,
++        last_pair: None,
++    };
++    parser.parse()?;
++    if !(2..=8).contains(&parser.captions.len()) || parser.at != parser.tokens.len() {
++        return None;
++    }
++    if quoted {
++        return Some(goal.to_owned());
++    }
++    let mut result = String::new();
++    let mut previous = 0;
++    for (start, end) in parser.captions {
++        result.push_str(&goal[previous..start]);
++        result.push('"');
++        result.push_str(&goal[start..end]);
++        result.push('"');
++        previous = end;
++    }
++    result.push_str(&goal[previous..]);
++    Some(result)
++}
++
++/// Retains the field constraint for each caption after the same complete parse.
++/// B3 continues to use `normalize`, while B4 checks these constraints as well.
++pub(in crate::task_runner) fn commands(goal: &str) -> Option<Vec<Command>> {
++    let tokens = lex(goal)?;
++    let quoted = tokens.iter().any(|t| t.quoted);
++    let mut parser = Parser {
++        tokens,
++        at: 0,
++        quoted,
++        captions: vec![],
++        bindings: vec![],
++        sorted: false,
++        last_pair: None,
++    };
++    parser.parse()?;
++    if !(2..=8).contains(&parser.captions.len()) || parser.at != parser.tokens.len() {
++        return None;
++    }
++    Some(
++        parser
++            .captions
++            .into_iter()
++            .zip(parser.bindings)
++            .map(|((start, end), binding)| Command {
++                caption: if quoted {
++                    goal[start + 1..end - 1].to_owned()
++                } else {
++                    goal[start..end].to_owned()
++                },
++                binding,
++            })
++            .collect(),
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{Binding, commands, normalize};
++
++    #[test]
++    fn retains_the_property_of_each_command_after_parser_backtracking() {
++        let goal = "Turn billing status to Cyan. Switch the shipping status to Amber. Use only the dropdowns. Stop before submitting.";
++        let commands = commands(goal).unwrap();
++        assert_eq!(commands.len(), 2);
++        assert_eq!(commands[0].caption, "Cyan");
++        assert_eq!(commands[0].binding, Binding::Named("billing status".into()));
++        assert_eq!(commands[1].caption, "Amber");
++        assert_eq!(
++            commands[1].binding,
++            Binding::Named("shipping status".into())
++        );
++        assert_eq!(
++            normalize(goal).as_deref(),
++            Some(
++                "Turn billing status to \"Cyan\". Switch the shipping status to \"Amber\". Use only the dropdowns. Stop before submitting."
++            )
++        );
++    }
++
++    #[test]
++    fn preserves_all_four_existing_multistep_goals() {
++        for goal in [
++            "Set the sunrise calculator to \"Boston, MA\". Turn daylight saving time to \"Yes\". Let the city set its own coordinates and time zone. Keep the date as it is. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
++            "Switch the unit converter to \"Temperature\". Set it to convert from \"Kelvin (K)\" to \"Celsius (°C)\". Leave the number blank. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
++            "In the bicycle gear table choose \"60\" in the first chainring dropdown and let the page sort the pair. Then choose \"9\" in the first sprocket dropdown. Keep the other sprocket as it was. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
++            "Set up a conversion from \"kilometer\" to \"feet\". Allow the converter to fill in the default quantity of one and show the result automatically. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
++        ] {
++            assert_eq!(normalize(goal).as_deref(), Some(goal), "{goal}");
++        }
++        assert!(normalize("Pick \"10K\".").is_none());
++    }
++
++    #[test]
++    fn normalizes_explicit_unquoted_commands_and_conversion() {
++        for (plain, quoted) in [
++            (
++                "Choose Cyan then choose Amber.",
++                "Choose \"Cyan\" then choose \"Amber\".",
++            ),
++            (
++                "Select Cyan, then pick Amber.",
++                "Select \"Cyan\", then pick \"Amber\".",
++            ),
++            (
++                "Convert from Kelvin (K) to Celsius (°C).",
++                "Convert from \"Kelvin (K)\" to \"Celsius (°C)\".",
++            ),
++            (
++                "Choose Blue and convert from Bright to Soft.",
++                "Choose \"Blue\" and convert from \"Bright\" to \"Soft\".",
++            ),
++            (
++                "Switch the unit converter to Temperature. Set it to convert from Kelvin (K) to Celsius (°C).",
++                "Switch the unit converter to \"Temperature\". Set it to convert from \"Kelvin (K)\" to \"Celsius (°C)\".",
++            ),
++        ] {
++            assert_eq!(normalize(plain).as_deref(), Some(quoted), "{plain}");
++            assert_eq!(normalize(quoted).as_deref(), Some(quoted));
++        }
++    }
++
++    #[test]
++    fn consumes_all_qualifiers_and_rejects_ambiguity() {
++        for goal in [
++            "Choose \"Cyan\", in the main dropdown, then choose \"Amber\".",
++            "Choose \"Cyan\". In the main dropdown, then choose \"Amber\".",
++            "In the second dropdown choose \"Cyan\", then choose \"Amber\".",
++            "In the main dropdown choose \"Cyan\", then choose \"Amber\".",
++            "Choose \"Cyan\" in the second dropdown, then choose \"Amber\".",
++            "Choose \"Cyan\" then then choose \"Amber\".",
++            "Convert from Cyan to Amber to Teal.",
++            "Convert from Cyan to to Amber.",
++            "Choose Cyan then choose Amber then Teal.",
++            "Do not choose \"Cyan\" then choose \"Amber\".",
++            "If available choose \"Cyan\" then choose \"Amber\".",
++            "Choose Cyan then choose \"Amber\".",
++            "Choose \"Cyan\" then choose Amber.",
++            "Choose \"Cyan\" then choose \"Amber\". In the main dropdown.",
++            "Choose \"Cyan\" then choose \"Amber\". Use only the dropdowns, except the main one.",
++            "Choose \"Cyan\" then choose \"Amber\". Use only the dropdowns. Actually choose \"Teal\".",
++            "Choose \"Cyan\" from list 2, then choose \"Amber\".",
++            "Choose \"Cyan\" then choose \"Amber\"?",
++            "Choose \"Cyan then choose Amber.",
++        ] {
++            assert!(normalize(goal).is_none(), "{goal}");
++        }
++    }
++}
+diff --git a/src/task_runner.rs b/src/task_runner.rs
+--- a/src/task_runner.rs
++++ b/src/task_runner.rs
+@@ -14,6 +14,11 @@
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::time::{Duration, Instant};
+
++mod adaptive;
++mod compound;
++mod dependent;
++mod form_audit;
++mod grammar;
+ mod preparation;
+
+ pub trait RunControl {
+@@ -1625,7 +1630,33 @@
+                 let mut snapshot_sequence = 0u64;
+                 let mut pending_trace: Option<ActionTrace> = None;
+                 let mut preparation = preparation::Preparation::new(goal, values);
++                let group_enabled = mode == "isolated"
++                    && !requested.is_empty()
++                    && session.is_some()
++                    && matches!(
++                        std::env::var("DB_FORM_ARM").as_deref(),
++                        Ok("B" | "D" | "T" | "U" | "V" | "W" | "X")
++                    );
++                let b8 = std::env::var("DB_FORM_ARM").as_deref() == Ok("X");
++                let mut retry = adaptive::context::Retry::default();
++                let b7 = b8 || std::env::var("DB_FORM_ARM").as_deref() == Ok("W");
++                let mut watching = None;
++                let b6 = b7 || std::env::var("DB_FORM_ARM").as_deref() == Ok("V");
++                let b5 = group_enabled
++                    && values.is_empty()
++                    && (b6 || std::env::var("DB_FORM_ARM").as_deref() == Ok("U"))
++                    && adaptive::focus::enabled(goal);
++                let mut b5_edited = false;
++                let b3 = b6
++                    || std::env::var("DB_FORM_ARM").as_deref() == Ok("U")
++                    || std::env::var("DB_FORM_ARM").as_deref() == Ok("T");
++                let dynamic = b3 || std::env::var("DB_FORM_ARM").as_deref() == Ok("D");
++                let mut policy = adaptive::sequence::Policy::default();
++                let mut adaptive = adaptive::Queue::default();
++                let mut group = compound::Queue::default();
+                 loop {
++                    let last_watch = watching.take();
++                    let mut pending_watch = None;
+                     alive(budget.deadline)?;
+                     let checking_route = std::mem::take(&mut awaiting_route);
+                     if checking_route && !after_action {
+@@ -1653,6 +1684,8 @@
+                         return reject("observation_limit");
+                     }
+                     private_text(&snapshot, &blocked)?;
++                    group.observe(&snapshot, page.observation_context(), &mut outcome.evidence);
++                    adaptive.observe(&snapshot, page.observation_context(), &mut outcome.evidence);
+                     if let Some(mut trace) = pending_trace.take() {
+                         trace.snapshot = snapshot_sequence;
+                         trace.record(&mut outcome.evidence, "observation", "received");
+@@ -1692,6 +1725,8 @@
+                     // Simple snapshots already revalidate the document with
+                     // the cancellation guard. They have no checks to verify.
+                     let verified = !simple && checks(page, requested)?;
++                    let verified =
++                        form_audit::observe(page, requested, verified, snapshot_sequence == 1)?;
+                     alive(budget.deadline)?;
+                     if oversized && !verified {
+                         outcome.note_browser_diagnostic("action_observation", "observation_limit");
+@@ -1791,6 +1826,153 @@
+                         });
+                     }
+                     let prepared_selection = preparation.select(&snapshot, values, &mut available);
++                    if prepared_selection.is_some() {
++                        group.reset(&mut outcome.evidence);
++                        adaptive.reset("interrupted", &mut outcome.evidence);
++                        policy.discard();
++                    }
++                    let continued = if prepared_selection.is_none() {
++                        group
++                            .continuation(&available, &mut outcome.evidence)
++                            .or_else(|| adaptive.next(&snapshot, &available, &mut outcome.evidence))
++                    } else {
++                        None
++                    };
++                    let can_offer = group_enabled
++                        && prepared_selection.is_none()
++                        && continued.is_none()
++                        && available.len()
++                            < session
++                                .as_ref()
++                                .map_or(255, |session| session.max_choices());
++                    let room = budget.max_steps.saturating_sub(budget.steps);
++                    let mut group_plan = if can_offer && !dynamic && !group.retired() {
++                        compound::offer(&snapshot, values, &available).filter(|p| p.fits(room))
++                    } else {
++                        None
++                    };
++                    let prior_context = page
++                        .observation_context()
++                        .map(|(id, loader)| (id, loader.to_owned()));
++                    let mut dynamic_plan =
++                        if can_offer && dynamic && values.is_empty() && adaptive.available() {
++                            if b3 {
++                                policy.propose(
++                                    &snapshot,
++                                    page.observation_context(),
++                                    goal,
++                                    &available,
++                                    room,
++                                    &mut outcome.evidence,
++                                )
++                            } else {
++                                adaptive::offer(&snapshot, goal, &available, room)
++                            }
++                        } else {
++                            policy.discard();
++                            None
++                        };
++                    if b5
++                        && dynamic_plan
++                            .as_ref()
++                            .is_some_and(|p| adaptive::focus::conflict(&snapshot, goal, p))
++                    {
++                        dynamic_plan = None;
++                        outcome.evidence.push("b5:context_rejected".into());
++                    }
++                    if let Some(item) =
++                        group_plan.as_ref().map(compound::Plan::action).or_else(|| {
++                            dynamic_plan.as_ref().map(|p| {
++                                if b3 {
++                                    adaptive::sequence::menu(p, &snapshot)
++                                } else {
++                                    p.action()
++                                }
++                            })
++                        })
++                    {
++                        available.insert(0, item);
++                        outcome.evidence.push("group:offered".to_owned());
++                    }
++                    let mut previewed = false;
++                    let mut candidate = None;
++                    let mut original = Vec::new();
++                    let event_start = outcome.evidence.len();
++                    let max_menu = session.as_ref().map_or(255, |s| s.max_choices());
++                    if b5
++                        && prepared_selection.is_none()
++                        && continued.is_none()
++                        && ordered_unable_pending.is_none()
++                        && done_recovery != DoneRecovery::Pending
++                        && reobserve_available
++                    {
++                        let eligible = b8
++                            && dynamic_plan.is_none()
++                            && group_plan.is_none()
++                            && available.len() <= max_menu
++                            && control_offset == 0;
++                        if eligible && b5_edited {
++                            original = available.clone();
++                        }
++                        adaptive::focus::filter(
++                            &snapshot,
++                            goal,
++                            &mut available,
++                            b5_edited,
++                            &mut outcome.evidence,
++                        );
++                        if b6 && dynamic_plan.is_none() {
++                            let hinted = adaptive::next_choice::suggest(
++                                &snapshot,
++                                goal,
++                                &mut available,
++                                &mut outcome.evidence,
++                            );
++                            if b7 && hinted {
++                                pending_watch = adaptive::stall::check(
++                                    last_watch,
++                                    page.observation_context(),
++                                    &snapshot,
++                                    &mut available,
++                                    session.as_ref().map_or(255, |s| s.max_choices()),
++                                    &mut outcome.evidence,
++                                );
++                            }
++                            if eligible
++                                && budget.calls == 0
++                                && budget.steps == 0
++                                && adaptive::context::preview(&snapshot, goal, &mut available)
++                            {
++                                previewed = true;
++                                outcome.evidence.push("b8:preview".into());
++                            }
++                            if eligible
++                                && b5_edited
++                                && hinted
++                                && outcome.evidence[event_start..]
++                                    .iter()
++                                    .any(|e| e == "b6:followup")
++                            {
++                                candidate = adaptive::context::bind(
++                                    &snapshot,
++                                    page.observation_context(),
++                                    &original,
++                                    &available,
++                                    max_menu,
++                                );
++                            }
++                        }
++                    }
++                    if retry.pending() {
++                        outcome.evidence.truncate(event_start);
++                        if !retry.restore(candidate.as_ref(), original, &mut available) {
++                            outcome.evidence.push("b8:cancelled".into());
++                            finish(&mut outcome, true, true);
++                            return Ok(());
++                        }
++                        outcome.evidence.push("b8:expanded".into());
++                        pending_watch = None;
++                    }
+                     let state_key = crate::sha256_hex(&serde_json::to_vec(&json!([
+                         snapshot["text"],
+                         available
+@@ -1835,7 +2017,7 @@
+                     let reconsidering_done = done_recovery == DoneRecovery::Pending;
+                     let base_labels = base_labels(&offered, reconsidering_done);
+                     private_text(&json!(base_labels), &blocked)?;
+-                    let mut selected = if let Some(action) = prepared_selection {
++                    let mut selected = if let Some(action) = prepared_selection.or(continued) {
+                         action
+                     } else if let Some(session) = &session {
+                         let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
+@@ -1942,8 +2124,30 @@
+                             .ok_or("no_choices")?
+                             .clone()
+                     };
++                    if selected.operation == "adaptive" {
++                        selected = adaptive
++                            .select(
++                                dynamic_plan.take().ok_or("invalid_choice")?,
++                                &snapshot,
++                                page.observation_context(),
++                                &mut outcome.evidence,
++                            )
++                            .ok_or("document_changed")?;
++                    }
++                    if selected.operation == "group" {
++                        selected = group
++                            .select(
++                                group_plan.take().ok_or("invalid_choice")?,
++                                page.observation_context(),
++                                &mut outcome.evidence,
++                            )
++                            .ok_or("document_changed")?;
++                    }
+                     alive(budget.deadline)?;
+                     if !page.confirm_document_snapshot(&snapshot, &|| alive(budget.deadline))? {
++                        group.reset(&mut outcome.evidence);
++                        adaptive.reset("interrupted", &mut outcome.evidence);
++                        policy.discard();
+                         // The call is already accounted for. No new input has
+                         // been sent, so spend the existing stale-choice retry.
+                         reobserve_available = false;
+@@ -2013,6 +2217,21 @@
+                     }
+                     if matches!(selected.operation.as_str(), "done" | "unable") {
+                         let model_with_checks = session.is_some() && !requested.is_empty();
++                        if selected.operation == "unable"
++                            && b8
++                            && model_with_checks
++                            && !ordered_unable_reconsidered
++                            && done_recovery == DoneRecovery::Available
++                            && budget.calls < budget.max_calls
++                            && budget.steps < budget.max_steps
++                            && budget.input_bytes < budget.max_input
++                            && budget.output_bytes < budget.max_output
++                            && retry.request(candidate)
++                        {
++                            outcome.evidence.push("model:unable".into());
++                            outcome.evidence.push("b8:request".into());
++                            continue;
++                        }
+                         if selected.operation == "unable"
+                             && !ordered_unable_reconsidered
+                             && done_recovery == DoneRecovery::Available
+@@ -2261,6 +2480,9 @@
+                         Ok(expires) => expires,
+                         Err(error) => {
+                             proof.note_error(error.as_ref());
++                            group.reset(&mut outcome.evidence);
++                            adaptive.reset("interrupted", &mut outcome.evidence);
++                            policy.discard();
+                             active_recovery_proof.set(Some(proof));
+                             if let Some(trace) = &action_trace {
+                                 trace.record(
+@@ -2295,6 +2517,7 @@
+                     };
+                     let action_guard = || check_action_permit(action_expires);
+                     action_guard()?;
++                    form_audit::authorize(page, &selected, &scope, &action_guard)?;
+                     let mut settlement_route = None;
+                     let mut exact_route_click = false;
+                     let mut pending_link = None;
+@@ -2425,6 +2648,9 @@
+                             next_action: RecoveryNextAction::InspectResult,
+                             proof: Some(proof),
+                         });
++                        group.reset(&mut outcome.evidence);
++                        adaptive.reset("interrupted", &mut outcome.evidence);
++                        policy.discard();
+                         if !page.input_started() {
+                             if mode == "isolated"
+                                 && reobserve_available
+@@ -2506,6 +2732,29 @@
+                         pending_trace = Some(trace);
+                     }
+                     preparation.dispatched(&snapshot, &selected, true);
++                    group.dispatched(&selected, &mut outcome.evidence);
++                    adaptive.dispatched(&selected, &mut outcome.evidence);
++                    if previewed
++                        && selected.operation == "scroll"
++                        && selected.value.as_deref() == Some("down")
++                    {
++                        outcome.evidence.push("b8:preview_used".into());
++                    }
++                    watching = adaptive::stall::delivered(
++                        pending_watch,
++                        &selected.operation,
++                        &mut outcome.evidence,
++                    );
++                    b5_edited |= b5 && selected.operation == "select";
++                    if b3 {
++                        policy.delivered(
++                            dynamic_plan.take(),
++                            &selected,
++                            &snapshot,
++                            prior_context.as_ref().map(|(id, l)| (*id, l.as_str())),
++                            &mut outcome.evidence,
++                        );
++                    }
+                     progress.start_browser_step(&selected)?;
+                     history.push(selected.description.clone());
+                 }

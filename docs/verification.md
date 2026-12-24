@@ -460,3 +460,8 @@ live acceptance, exact version metadata and reviewed artifacts. See the
 Reports under `docs/benchmarks` retain earlier Python and native measurements
 with their original dates and environments. The pre-migration verifier and
 source tests remain in [the pinned migration base](https://github.com/HaffASE/decision-browser/tree/7babeb4114130e1bf97bd0f23599405b70965372).
+
+The [dynamic forms B8 handoff](benchmarks/2026-12-24-dynamic-forms/README.md)
+includes the historical comparison, an offline data check and a
+[stabilization plan](benchmarks/2026-12-24-dynamic-forms/IMPLEMENTATION.md)
+for a future implementation.
