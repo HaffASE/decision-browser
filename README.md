@@ -140,6 +140,17 @@ before connecting a signed-in browser.
 
 ## Benchmarks
 
+In the [24 December repeat](docs/benchmarks/2026-12-24-latency/README.md),
+Decision Browser finished **72/72** navigation attempts, jev-ultrafast
+**60/72** and jev-ra **40/72**. After subtracting each tool's startup,
+Decision Browser took 9.6% less time than jev-ultrafast on 60 shared
+finishes and 15.6% less than jev-ra on 40. On Books, jev-ultrafast still
+finished sooner. No MDN runs qualified for paired timing, and jev-ra
+had no shared finishes with Luna. The report includes all 216 attempts,
+707 model calls and [local timing checks](docs/benchmarks/2026-12-24-latency/README.md#controlled-local-checks).
+
+### Previous comparison
+
 On 23 December 2026, the local 1.0.0 build of Decision Browser finished
 **70 of 72** navigation attempts, [jev-ultrafast](https://github.com/browser-use/jev-ultrafast/tree/86e0096bf086cc327dccfc365e6cf06af38ac7e6)
 finished **58**, and jev-ra finished **48**. Most of the gap with
