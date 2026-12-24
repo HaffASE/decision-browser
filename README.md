@@ -165,6 +165,11 @@ Gemini finished 4/4 on MDN with the same timeouts and six-call limit.
 Decision Browser stayed at 11/12 overall. One Luna attempt left the
 target for `join()` and timed out. Neither peer finished any attempts.
 
+In the [MDN section-link repeat](docs/benchmarks/2026-12-24-mdn-luna/README.md),
+Decision Browser ended on the target in 12/12 attempts with no network
+settlement timeouts. Completion fell to 10/12. Two Luna clicks required
+confirmation and were blocked before dispatch. Neither peer finished.
+
 The [earlier 216 attempts](docs/benchmarks/2026-12-24-latency/README.md)
 and two Books studies of [link navigation](docs/benchmarks/2026-12-24-books/README.md)
 and [Chrome shutdown](docs/benchmarks/2026-12-24-books-cleanup/README.md)
