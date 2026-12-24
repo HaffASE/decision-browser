@@ -1,7 +1,7 @@
 [
   {
     "name": "start_task",
-    "description": "Start one asynchronous browser task that can interact with external pages.\n\nCall once for a new task, after checking capabilities and agreeing the scope\nwith the user. This launches real work; it is not a preview or an approval.\nReturns result (including run_id) and pending_proposal, initially often null\nwith reason preparing_admission. Poll get_task; when awaiting_human_admission\nwith a pending proposal, use present_admission with its exact identifiers.\nIf an unkeyed start response is lost, call get_task without run_id to recover\nthe current run, or most recent completed run. Never retry an unkeyed start_task\nautomatically.\nbusy means a task is active or finalizing. After cleanup, a new task may start\nwhile earlier results remain readable by run_id for 120 seconds.\nretention_limit means 32 runs or the 100 MiB artifact reservation limit would\nbe exceeded; preserve needed evidence and wait for older results to expire.\nExtraction reserves the smaller of max_stored_bytes and extract.max_bytes.\nCoordinate callers during lost-response recovery: a newer task can become the\nID-less result, which alone cannot identify an earlier goal.\nTool errors use isError=true and {\"error\": code}; inspect them before acting.\n\nOptional extract reads one exact HTTP(S) page without a model call or input.\nChoose main, text, links or tables with an optional byte budget. Empty values\nand visual=false are required. Existing admission, privacy and independent\nchecks still apply; read the resulting page_extract artifact through read_artifact.\n\nIn task_scope, ordinary startup uses no admission form. An eligible unresolved\naction in isolated Chrome pauses this same run for one action confirmation.\nKeep polling the exact run_id and present the pending identifiers.\n\nFor retry-safe startup, copy capabilities.server_instance_id and supply it with\na caller-generated idempotency_key outside request. Retrying the identical pair\nand canonical task returns the original run_id before busy or capacity checks.\nA changed task returns idempotency_conflict. Consumed keys survive result expiry\nand return idempotency_expired. A server restart changes the instance ID and\nrejects an old pair with server_instance_mismatch. Without the pair, preserve\nthe existing single-start recovery workflow above.\n\nSet request.require_confirmation=true to request an initial scope form for this task. It strengthens the server policy, requires a form-capable client, and cannot authorize an action.\n",
+    "description": "Start one asynchronous browser task that can interact with external pages.\n\nCall once for a new task, after checking capabilities and agreeing the scope\nwith the user. This launches real work; it is not a preview or an approval.\nReturns result (including run_id) and pending_proposal, initially often null\nwith reason preparing_admission. Poll get_task; when awaiting_human_admission\nwith a pending proposal, use present_admission with its exact identifiers.\nIf an unkeyed start response is lost, call get_task without run_id to recover\nthe current run, or most recent completed run. Never retry an unkeyed start_task\nautomatically.\nbusy means a task is active or finalizing. After cleanup, a new task may start\nwhile earlier results remain readable by run_id for 120 seconds.\nretention_limit means 32 runs or the 100 MiB artifact reservation limit would\nbe exceeded; preserve needed evidence and wait for older results to expire.\nExtraction reserves the smaller of max_stored_bytes and extract.max_bytes.\nCoordinate callers during lost-response recovery: a newer task can become the\nID-less result, which alone cannot identify an earlier goal.\nTool errors use isError=true and {\"error\": code}; inspect them before acting.\n\nOptional extract reads one exact HTTP(S) page without a model call or input.\nChoose main, text, links or tables with an optional byte budget. Empty values\nand visual=false are required. Existing admission, privacy and independent\nchecks still apply; read the resulting page_extract artifact through read_artifact.\n\nIn task_scope, ordinary startup uses no admission form. An eligible unresolved\naction in isolated Chrome pauses this same run for one action confirmation.\nKeep polling the exact run_id and present the pending identifiers.\n\nFor retry-safe startup, copy capabilities.server_instance_id and supply it with\na caller-generated idempotency_key outside request. Retrying the identical pair\nand canonical task returns the original run_id before busy or capacity checks.\nA changed task returns idempotency_conflict. Consumed keys survive result expiry\nand return idempotency_expired. A server restart changes the instance ID and\nrejects an old pair with server_instance_mismatch. Without the pair, preserve\nthe existing single-start recovery workflow above.\n\nSet request.require_confirmation=true to request an initial scope form for this task. It strengthens the server policy, requires a form-capable client, and cannot authorize an action.\n\nOptional verification_goal selects version 2 completion evidence. Check capabilities.verification_v2 first. A business task requires an operator-configured trusted observer and matching plan. page and unspecified allow observation only. Never remove this requirement and retry after rejection or an unknown outcome.\n",
     "inputSchema": {
       "properties": {
         "request": {
@@ -222,6 +222,15 @@
               "type": "boolean",
               "const": true,
               "description": "Require a human scope form before any work, while preserving the server admission policy. Omit to retain that policy. A form-capable client is required. This request is not an approval."
+            },
+            "verification_goal": {
+              "type": "string",
+              "enum": [
+                "business",
+                "page",
+                "unspecified"
+              ],
+              "description": "Opt into verification version 2 after checking capabilities.verification_v2. business requires a trusted host plan and independent data/history evidence. Without a matching plan, fails with verification_unavailable before input. page and unspecified permit observation only. Cannot be combined with extract. Omitting this field preserves the legacy page-check contract."
             }
           },
           "required": [
@@ -602,26 +611,98 @@
               "type": "array"
             },
             "verification": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
-              "properties": {
-                "page_checks": {
-                  "type": "string",
-                  "enum": [
-                    "not_run",
-                    "verified",
-                    "not_established"
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
+                  "properties": {
+                    "page_checks": {
+                      "type": "string",
+                      "enum": [
+                        "not_run",
+                        "verified",
+                        "not_established"
+                      ]
+                    },
+                    "external_effect": {
+                      "type": "string",
+                      "const": "unknown"
+                    }
+                  },
+                  "required": [
+                    "page_checks",
+                    "external_effect"
                   ]
                 },
-                "external_effect": {
-                  "type": "string",
-                  "const": "unknown"
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Version 2 independent completion evidence. Business success requires verified page checks, stored data and operation history. Missing evidence never proves success.",
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "const": 2
+                    },
+                    "goal": {
+                      "type": "string",
+                      "enum": [
+                        "page",
+                        "business",
+                        "unspecified"
+                      ]
+                    },
+                    "page_checks": {
+                      "type": "string",
+                      "enum": [
+                        "not_run",
+                        "verified",
+                        "not_established"
+                      ]
+                    },
+                    "data": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown",
+                        "not_applicable"
+                      ]
+                    },
+                    "history": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown",
+                        "not_applicable"
+                      ]
+                    },
+                    "external_effect": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown"
+                      ]
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "goal",
+                    "page_checks",
+                    "data",
+                    "history",
+                    "external_effect",
+                    "reasons"
+                  ]
                 }
-              },
-              "required": [
-                "page_checks",
-                "external_effect"
               ]
             }
           },
@@ -1233,26 +1314,98 @@
               "type": "array"
             },
             "verification": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
-              "properties": {
-                "page_checks": {
-                  "type": "string",
-                  "enum": [
-                    "not_run",
-                    "verified",
-                    "not_established"
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
+                  "properties": {
+                    "page_checks": {
+                      "type": "string",
+                      "enum": [
+                        "not_run",
+                        "verified",
+                        "not_established"
+                      ]
+                    },
+                    "external_effect": {
+                      "type": "string",
+                      "const": "unknown"
+                    }
+                  },
+                  "required": [
+                    "page_checks",
+                    "external_effect"
                   ]
                 },
-                "external_effect": {
-                  "type": "string",
-                  "const": "unknown"
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Version 2 independent completion evidence. Business success requires verified page checks, stored data and operation history. Missing evidence never proves success.",
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "const": 2
+                    },
+                    "goal": {
+                      "type": "string",
+                      "enum": [
+                        "page",
+                        "business",
+                        "unspecified"
+                      ]
+                    },
+                    "page_checks": {
+                      "type": "string",
+                      "enum": [
+                        "not_run",
+                        "verified",
+                        "not_established"
+                      ]
+                    },
+                    "data": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown",
+                        "not_applicable"
+                      ]
+                    },
+                    "history": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown",
+                        "not_applicable"
+                      ]
+                    },
+                    "external_effect": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown"
+                      ]
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "goal",
+                    "page_checks",
+                    "data",
+                    "history",
+                    "external_effect",
+                    "reasons"
+                  ]
                 }
-              },
-              "required": [
-                "page_checks",
-                "external_effect"
               ]
             }
           },
@@ -1857,26 +2010,98 @@
               "type": "array"
             },
             "verification": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
-              "properties": {
-                "page_checks": {
-                  "type": "string",
-                  "enum": [
-                    "not_run",
-                    "verified",
-                    "not_established"
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
+                  "properties": {
+                    "page_checks": {
+                      "type": "string",
+                      "enum": [
+                        "not_run",
+                        "verified",
+                        "not_established"
+                      ]
+                    },
+                    "external_effect": {
+                      "type": "string",
+                      "const": "unknown"
+                    }
+                  },
+                  "required": [
+                    "page_checks",
+                    "external_effect"
                   ]
                 },
-                "external_effect": {
-                  "type": "string",
-                  "const": "unknown"
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Version 2 independent completion evidence. Business success requires verified page checks, stored data and operation history. Missing evidence never proves success.",
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "const": 2
+                    },
+                    "goal": {
+                      "type": "string",
+                      "enum": [
+                        "page",
+                        "business",
+                        "unspecified"
+                      ]
+                    },
+                    "page_checks": {
+                      "type": "string",
+                      "enum": [
+                        "not_run",
+                        "verified",
+                        "not_established"
+                      ]
+                    },
+                    "data": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown",
+                        "not_applicable"
+                      ]
+                    },
+                    "history": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown",
+                        "not_applicable"
+                      ]
+                    },
+                    "external_effect": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown"
+                      ]
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "goal",
+                    "page_checks",
+                    "data",
+                    "history",
+                    "external_effect",
+                    "reasons"
+                  ]
                 }
-              },
-              "required": [
-                "page_checks",
-                "external_effect"
               ]
             }
           },
@@ -2586,6 +2811,24 @@
             "confirmed"
           ],
           "additionalProperties": false
+        },
+        "verification_v2": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "type": "integer",
+              "const": 2
+            },
+            "business_observer": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "version",
+            "business_observer"
+          ],
+          "description": "Version 2 completion contract availability. business_observer reports whether this host has configured a trusted observer. A matching plan is still required for each business task."
         }
       },
       "required": [
@@ -3050,26 +3293,98 @@
               "type": "array"
             },
             "verification": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
-              "properties": {
-                "page_checks": {
-                  "type": "string",
-                  "enum": [
-                    "not_run",
-                    "verified",
-                    "not_established"
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Output-only page-check evidence. External effects require an independent oracle and remain unknown in the product result.",
+                  "properties": {
+                    "page_checks": {
+                      "type": "string",
+                      "enum": [
+                        "not_run",
+                        "verified",
+                        "not_established"
+                      ]
+                    },
+                    "external_effect": {
+                      "type": "string",
+                      "const": "unknown"
+                    }
+                  },
+                  "required": [
+                    "page_checks",
+                    "external_effect"
                   ]
                 },
-                "external_effect": {
-                  "type": "string",
-                  "const": "unknown"
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Version 2 independent completion evidence. Business success requires verified page checks, stored data and operation history. Missing evidence never proves success.",
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "const": 2
+                    },
+                    "goal": {
+                      "type": "string",
+                      "enum": [
+                        "page",
+                        "business",
+                        "unspecified"
+                      ]
+                    },
+                    "page_checks": {
+                      "type": "string",
+                      "enum": [
+                        "not_run",
+                        "verified",
+                        "not_established"
+                      ]
+                    },
+                    "data": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown",
+                        "not_applicable"
+                      ]
+                    },
+                    "history": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown",
+                        "not_applicable"
+                      ]
+                    },
+                    "external_effect": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "failed",
+                        "unknown"
+                      ]
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "goal",
+                    "page_checks",
+                    "data",
+                    "history",
+                    "external_effect",
+                    "reasons"
+                  ]
                 }
-              },
-              "required": [
-                "page_checks",
-                "external_effect"
               ]
             }
           },
