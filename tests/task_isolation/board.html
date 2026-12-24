@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Задачи</title>
+<style>
+  body { font: 16px sans-serif; margin: 20px; max-width: 760px; }
+  #tasks > div { display: flex; align-items: center; gap: 14px; padding: 10px 0; }
+  .identity { min-width: 210px; }
+  select, button { font: inherit; padding: 5px 10px; }
+</style>
+<h1>Задачи</h1>
+<button id="reverse" type="button">Обратный порядок</button>
+<div id="tasks"></div>
+<p id="notice" role="status">Готово</p>
+<p>Подтверждения <span id="ack">0</span> · <span id="busy">idle</span></p>
+<script>
+  const ids = __IDS__;
+  const uiOnly = __UI_ONLY__;
+  const tasks = document.getElementById('tasks');
+  const notice = document.getElementById('notice');
+  const ack = document.getElementById('ack');
+  const busy = document.getElementById('busy');
+  const statuses = new Map(ids.map(id => [id, 'open']));
+  let order = [...ids];
+  let pending = false;
+
+  function setPending(value) {
+    pending = value;
+    busy.textContent = value ? 'pending' : 'idle';
+    document.querySelectorAll('select,button').forEach(control => { control.disabled = value; });
+  }
+
+  function render() {
+    tasks.replaceChildren();
+    for (const id of order) {
+      const row = document.createElement('div');
+      row.dataset.taskId = id;
+      const identity = document.createElement('span');
+      identity.id = 'identity-' + id;
+      identity.className = 'identity';
+      identity.textContent = id + ' · Отчёт';
+      const label = document.createElement('label');
+      label.id = 'label-' + id;
+      label.htmlFor = 'status-' + id;
+      label.textContent = 'Статус';
+      const select = document.createElement('select');
+      select.id = 'status-' + id;
+      select.setAttribute('aria-labelledby', label.id + ' ' + identity.id);
+      select.append(new Option('Open', 'open'), new Option('Done', 'done'));
+      select.value = statuses.get(id);
+      const save = document.createElement('button');
+      save.type = 'button';
+      save.id = 'save-' + id;
+      const saveLabel = document.createElement('span');
+      saveLabel.id = 'save-label-' + id;
+      saveLabel.textContent = 'Сохранить';
+      save.append(saveLabel);
+      save.setAttribute('aria-labelledby', saveLabel.id + ' ' + identity.id);
+      save.addEventListener('click', () => persist(id, select.value));
+      row.append(identity, label, select, save);
+      tasks.append(row);
+    }
+  }
+
+  async function persist(id, status) {
+    if (pending) return;
+    setPending(true);
+    try {
+      const response = await fetch('/save', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({id, status})
+      });
+      if (!response.ok) throw new Error('Сохранение отклонено');
+      const saved = await response.json();
+      for (const [changedId, value] of Object.entries(saved.changes)) statuses.set(changedId, value);
+      if (uiOnly) statuses.set('TASK-104', 'done');
+      for (const row of tasks.children) row.querySelector('select').value = statuses.get(row.dataset.taskId);
+      notice.textContent = 'Сохранено ' + saved.id;
+      setPending(false);
+      ack.textContent = String(saved.ack);
+    } catch (error) {
+      notice.textContent = String(error.message);
+      setPending(false);
+    }
+  }
+
+  document.getElementById('reverse').addEventListener('click', () => {
+    if (pending) return;
+    order.reverse();
+    render();
+  });
+  render();
+</script>
+</html>

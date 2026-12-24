@@ -1367,6 +1367,8 @@ pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) ->
         TaskExecution::Model(provider),
         control,
         ExistingTabPresentation::Foreground,
+        None,
+        None,
     )
 }
 
@@ -1375,6 +1377,8 @@ pub(crate) fn execute_with_existing_tab(
     execution: TaskExecution,
     control: &dyn RunControl,
     presentation: ExistingTabPresentation,
+    mut operation: Option<&mut crate::verification::Operation>,
+    mut observation: Option<&mut crate::verification::PageEvidence>,
 ) -> TaskOutcome {
     let mut normalized = request.clone();
     if let Some(fields) = normalized.as_object_mut() {
@@ -1434,6 +1438,18 @@ pub(crate) fn execute_with_existing_tab(
     };
     let result = (|| -> BrowserResult<()> {
         let mode = request["mode"].as_str().unwrap_or("isolated");
+        let strict = request.get("verification_goal").is_some();
+        if strict
+            && (observation.is_none()
+                || !matches!(execution, TaskExecution::Model(_))
+                || request["verification_goal"] == "business" && operation.is_none()
+                || !matches!(
+                    request["verification_goal"].as_str(),
+                    Some("business" | "page" | "unspecified")
+                ))
+        {
+            return reject("unsupported_mode");
+        }
         if !matches!(mode, "isolated" | "existing_chrome") {
             return reject("unsupported_mode");
         }
@@ -1691,6 +1707,16 @@ pub(crate) fn execute_with_existing_tab(
                     // Simple snapshots already revalidate the document with
                     // the cancellation guard. They have no checks to verify.
                     let verified = !simple && checks(page, requested)?;
+                    if strict
+                        && !requested.is_empty()
+                        && let Some(last) = observation.as_deref_mut()
+                    {
+                        *last = if verified {
+                            crate::verification::PageEvidence::Passed(requested.len())
+                        } else {
+                            crate::verification::PageEvidence::Mismatch
+                        };
+                    }
                     alive(budget.deadline)?;
                     if oversized && !verified {
                         outcome.note_browser_diagnostic("action_observation", "observation_limit");
@@ -1749,12 +1775,23 @@ pub(crate) fn execute_with_existing_tab(
                         alive(budget.deadline)?;
                         outcome.functional = "verified".to_owned();
                         alive(budget.deadline)?;
-                        outcome
-                            .evidence
-                            .push("All independent completion checks passed.".to_owned());
+                        outcome.evidence.push(
+                            if strict {
+                                "Page checks passed."
+                            } else {
+                                "All independent completion checks passed."
+                            }
+                            .to_owned(),
+                        );
                         if let Some(evidence) = preparation.completion_evidence() {
                             outcome.evidence.push(evidence.to_owned());
                         }
+                        return Ok(());
+                    }
+                    // No provider decision, recovery, or second admission can
+                    // follow the last possible input. Only observe the result.
+                    if strict && operation.as_ref().is_none_or(|op| op.spent()) {
+                        finish(&mut outcome, !requested.is_empty(), false);
                         return Ok(());
                     }
                     if done_recovery == DoneRecovery::VerifyFinal {
@@ -1773,6 +1810,20 @@ pub(crate) fn execute_with_existing_tab(
                             .is_some_and(|session| session.text_helper_available()),
                     )?;
                     progress.omit_repeated_invalid_submits(&snapshot, &mut available)?;
+                    if let Some(op) = operation.as_ref() {
+                        if previous_url != parsed || !op.current() {
+                            return reject("unresolved_action_scope");
+                        }
+                        available.retain(|a| {
+                            matches!(a.operation.as_str(), "done" | "unable")
+                                || op.matches(
+                                    &snapshot,
+                                    &a.operation,
+                                    &a.target,
+                                    a.value.as_deref(),
+                                )
+                        });
+                    }
                     // A confirmed SPA transition may leave other checks pending.
                     // The same destination may be rendered as a new DOM node.
                     if let Some((world, loader, href)) = &activated_link
@@ -2059,6 +2110,17 @@ pub(crate) fn execute_with_existing_tab(
                         );
                         return Ok(());
                     }
+                    if let Some(op) = operation.as_ref()
+                        && (!op.current()
+                            || !op.matches(
+                                &snapshot,
+                                &selected.operation,
+                                &selected.target,
+                                selected.value.as_deref(),
+                            ))
+                    {
+                        return reject("unresolved_action_scope");
+                    }
                     let scope = proposal(&snapshot, &selected)?;
                     private_text(&scope, &blocked)?;
                     let mut generated_fill = None;
@@ -2145,6 +2207,19 @@ pub(crate) fn execute_with_existing_tab(
                         (Some(_), Some(_)) => {
                             return reject("target semantics changed after snapshot");
                         }
+                    };
+                    let action_precondition = if strict {
+                        if action_precondition.is_some() {
+                            return reject("unresolved_action_scope");
+                        }
+                        Some(ActionPrecondition::Controls(
+                            snapshot["choices"]
+                                .as_array()
+                                .ok_or("observation_failed")?
+                                .clone(),
+                        ))
+                    } else {
+                        action_precondition
                     };
                     let mut action_trace = None;
                     if let Some(evidence) =
@@ -2342,6 +2417,26 @@ pub(crate) fn execute_with_existing_tab(
                     if let Some(trace) = &action_trace {
                         trace.record(&mut outcome.evidence, "dispatch", "started");
                     }
+                    if let Some(op) = operation.as_mut() {
+                        if !op.reserve(
+                            &snapshot,
+                            &selected.operation,
+                            &selected.target,
+                            selected.value.as_deref(),
+                        ) {
+                            unobserved_input = false;
+                            return reject("unresolved_action_scope");
+                        }
+                        if op.spent() {
+                            outcome
+                                .evidence
+                                .push("verification:write_reserved".to_owned())
+                        }
+                    }
+                    // The previous observation cannot establish a postcondition.
+                    if let Some(last) = observation.as_deref_mut() {
+                        *last = crate::verification::PageEvidence::NotRun
+                    }
                     if let Err(error) = page.act_guarded_with_precondition(
                         &selected.operation,
                         &selected.target,
@@ -2394,6 +2489,10 @@ pub(crate) fn execute_with_existing_tab(
                         } else {
                             budget.steps -= 1;
                             unobserved_input = false;
+                            // Never advance to a different step after a failed reservation.
+                            if strict {
+                                return Err(error);
+                            }
                         }
                         outcome.note_browser_error(error.as_ref());
                         outcome

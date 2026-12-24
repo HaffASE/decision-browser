@@ -180,6 +180,12 @@ fn artifact_contains_blocked(bytes: &[u8], blocked: &[String]) -> bool {
     })
 }
 
+#[derive(Default)]
+struct WorkerResult {
+    findings: crate::verification::Findings,
+    observation: crate::verification::PageEvidence,
+}
+
 struct Run {
     id: String,
     result: Value,
@@ -187,7 +193,7 @@ struct Run {
     simple_call: Option<(Value, Instant)>,
     initial_confirmation_pending: bool,
     gate: Arc<Gate>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<WorkerResult>>,
     completed: Option<Instant>,
     artifacts: BTreeMap<String, Artifact>,
     blocked: Vec<String>,
@@ -233,6 +239,7 @@ impl Run {
     }
 }
 struct Server {
+    verifier: Option<Box<dyn crate::verification::VerificationHost>>,
     initialized: bool,
     received_initialize: bool,
     form: bool,
@@ -251,6 +258,7 @@ struct IdempotencyRecord {
 impl Server {
     fn new(mode: &str, events: mpsc::Sender<Event>) -> Self {
         Self {
+            verifier: None,
             initialized: false,
             received_initialize: false,
             form: false,
@@ -379,6 +387,7 @@ impl Server {
             &["isolated", "existing_chrome"][..]
         };
         let mut facts = json!({"modes":modes,"ops":["scroll","wait","navigate","click","fill","select","enter","submit"],"classes":["fixture_mapped","observe_driver","ordinary_admitted","ordinary_task_scoped","ordinary_beta_admitted","consequential","unresolved","owned_loopback_document"],"artifact_read":{"format":"decision-browser-artifact-range-v1","max_chunk_bytes":RANGE,"default_channel":"legacy","channels":["legacy","structured","resource"]},"deferred_consequences":true,"native_human":"NOT_RUN","live_ac10":"NOT_RUN","both_modes":"NOT_RUN","production_ready":false,"admission_mode":self.mode,"human_grant_channel":if self.mode=="standard_form"{json!("standard_mcp_form")}else{Value::Null},"form_candidate_unverified":self.mode=="standard_form"});
+        facts["verification_v2"] = json!({"version":2,"business_observer":self.verifier.is_some()});
         facts["workflows"] = json!({
             "simple":{"tool":"browser_run","wait_seconds":SIMPLE_WAIT.as_secs()},
             "confirmed":{"tool":"start_task","require_confirmation":true}
@@ -482,6 +491,12 @@ impl Server {
         if self.run.as_ref().is_some_and(|run| run.completed.is_none()) {
             return domain("busy");
         }
+        // A host dedicated to verified writes cannot be used through the
+        // legacy contract to bypass its binding or repeat an operation.
+        let business = request["verification_goal"] == "business";
+        if business != self.verifier.is_some() {
+            return domain("verification_unavailable");
+        }
         let initial_confirmation_pending = request["require_confirmation"] == true;
         if initial_confirmation_pending && !self.form {
             return domain("no_supported_human_grant_channel");
@@ -515,6 +530,17 @@ impl Server {
             return domain("retention_limit");
         }
         let id = new_id("run");
+        let mut operation = if let Some(host) = &mut self.verifier {
+            let Some(op) = host
+                .begin(&id, request)
+                .and_then(crate::verification::Operation::new)
+            else {
+                return domain("verification_unavailable");
+            };
+            Some(op)
+        } else {
+            None
+        };
         if let Some((key, request_digest)) = keyed {
             self.idempotency.insert(
                 key,
@@ -539,7 +565,10 @@ impl Server {
         let presentation = existing_tab_presentation(&self.mode, request);
         let request = request.clone();
         let isolated = request["mode"] != "existing_chrome";
-        let result = json!({"run_id":id,"terminal":"queued","functional":"not_run","visual_diagnostic":if request["visual"]==true{"not_run"}else{"not_requested"},"usage":{"calls":0,"input_bytes":0,"output_bytes":0,"steps":0,"stored_bytes":0},"timings":{},"artifact_ids":[],"reason":"preparing_admission","recovery":null,"admission_class":"unresolved","effect_guarantee":"none","development_only":false,"last_url":null,"evidence":[],"verification":{"page_checks":"not_run","external_effect":"unknown"}});
+        let mut result = json!({"run_id":id,"terminal":"queued","functional":"not_run","visual_diagnostic":if request["visual"]==true{"not_run"}else{"not_requested"},"usage":{"calls":0,"input_bytes":0,"output_bytes":0,"steps":0,"stored_bytes":0},"timings":{},"artifact_ids":[],"reason":"preparing_admission","recovery":null,"admission_class":"unresolved","effect_guarantee":"none","development_only":false,"last_url":null,"evidence":[],"verification":{"page_checks":"not_run","external_effect":"unknown"}});
+        if let Some(goal) = request["verification_goal"].as_str() {
+            result["verification"] = crate::verification::pending(goal);
+        }
         let blocked = request["privacy"]["blocked_literals"]
             .as_array()
             .map(|l| {
@@ -552,12 +581,15 @@ impl Server {
         let worker_gate = gate.clone();
         let events = self.events.clone();
         let worker = thread::spawn(move || {
+            let mut observation = crate::verification::PageEvidence::NotRun;
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 task_runner::execute_with_existing_tab(
                     &request,
                     execution,
                     worker_gate.as_ref(),
                     presentation,
+                    operation.as_mut(),
+                    Some(&mut observation),
                 )
             })).unwrap_or_else(|_| TaskOutcome {
                 terminal:"outcome_unknown".to_owned(), functional:"failed".to_owned(), visual_diagnostic:if request["visual"]==true {"not_run".to_owned()} else {"not_requested".to_owned()},
@@ -565,7 +597,17 @@ impl Server {
                 usage:json!({"calls":0,"steps":0,"input_bytes":0,"output_bytes":0,"stored_bytes":0}),
                 timings:json!({}), evidence:Vec::new(), recovery:None, artifacts:Vec::new()
             });
+            let findings = operation
+                .map(|op| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op.close()))
+                        .unwrap_or_else(|_| crate::verification::Findings::unavailable())
+                })
+                .unwrap_or_default();
             let _ = events.send(Event::Finished(Box::new(outcome)));
+            WorkerResult {
+                findings,
+                observation,
+            }
         });
         if let Some(previous) = self.run.take() {
             self.retained.insert(previous.id.clone(), previous);
@@ -874,9 +916,14 @@ impl Server {
         let Some(run) = self.run.as_mut() else {
             return;
         };
-        if let Some(worker) = run.worker.take() {
-            let _ = worker.join();
-        }
+        let WorkerResult {
+            findings,
+            observation,
+        } = run
+            .worker
+            .take()
+            .and_then(|worker| worker.join().ok())
+            .unwrap_or_default();
         if let Some(pending) = run.pending.take()
             && let Some((call, _)) = pending.presentation
         {
@@ -924,6 +971,23 @@ impl Server {
                 } else {
                     "failed"
                 });
+        }
+        let strict = run.result["verification"]["version"] == 2;
+        if strict
+            && matches!(
+                run.result["terminal"].as_str(),
+                Some("verified" | "verification_failed" | "completed_unverified")
+            )
+        {
+            if run.gate.cancelled() {
+                run.result["terminal"] = json!("cancelled");
+                run.result["functional"] = json!("failed");
+                run.result["reason"] = json!("cancelled");
+            } else if Instant::now() >= run.gate.deadline {
+                run.result["terminal"] = json!("limit_exceeded");
+                run.result["functional"] = json!("failed");
+                run.result["reason"] = json!("budget_limit");
+            }
         }
         if run.extraction
             && matches!(
@@ -973,9 +1037,14 @@ impl Server {
                 checked_artifact_published = run.extraction
                     || serde_json::from_slice::<Value>(&bytes).is_ok_and(|artifact| {
                         artifact.as_object().is_some_and(|fields| fields.len() == 1)
-                            && artifact["checks_passed"]
-                                .as_u64()
-                                .is_some_and(|checks| checks > 0)
+                            && artifact["checks_passed"].as_u64().is_some_and(|checks| {
+                                checks > 0
+                                    && (!strict
+                                        || observation
+                                            == crate::verification::PageEvidence::Passed(
+                                                checks as usize,
+                                            ))
+                            })
                     });
             }
             stored += bytes.len();
@@ -984,6 +1053,15 @@ impl Server {
         }
         run.result["usage"]["stored_bytes"] = json!(stored);
         run.result["artifact_ids"] = json!(run.artifacts.keys().collect::<Vec<_>>());
+        if strict {
+            crate::verification::publish(
+                &mut run.result,
+                observation,
+                checked_artifact_published,
+                findings,
+            );
+            return;
+        }
         let page_checks = match run.result["functional"].as_str() {
             Some("not_run") => "not_run",
             Some("verified")
@@ -1069,6 +1147,21 @@ fn write(stdout: &mut impl Write, value: &Value) -> io::Result<()> {
     stdout.flush()
 }
 pub fn serve(admission_mode: &str) -> io::Result<()> {
+    serve_configured(admission_mode, None)
+}
+
+/// Serve exclusively host-bound v2 operations. The verifier never crosses
+/// the MCP or page boundary.
+pub fn serve_with_verifier(
+    admission_mode: &str,
+    host: Box<dyn crate::verification::VerificationHost>,
+) -> io::Result<()> {
+    serve_configured(admission_mode, Some(host))
+}
+fn serve_configured(
+    admission_mode: &str,
+    verifier: Option<Box<dyn crate::verification::VerificationHost>>,
+) -> io::Result<()> {
     if !["standard_form", "task_scope"].contains(&admission_mode) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1086,6 +1179,7 @@ pub fn serve(admission_mode: &str) -> io::Result<()> {
         let _ = reader.send(Event::Closed);
     });
     let mut server = Server::new(admission_mode, sender);
+    server.verifier = verifier;
     let mut output = io::stdout().lock();
     let mut connected = true;
     loop {
@@ -2660,6 +2754,45 @@ mod tests {
             if condition == "success" {
                 assert_eq!(run.artifacts.values().next().unwrap().bytes, report);
             }
+        }
+    }
+
+    #[test]
+    fn v2_observation_is_bound_to_published_count_and_survives_late_cancellation() {
+        for (reported, cancelled, terminal, page) in [
+            (1, false, "verified", "verified"),
+            (29, false, "completed_unverified", "not_established"),
+            (1, true, "cancelled", "verified"),
+        ] {
+            let mut server = server();
+            retained(&mut server);
+            let run = server.run.as_mut().unwrap();
+            run.result["verification"] = crate::verification::pending("page");
+            run.worker = Some(thread::spawn(|| WorkerResult {
+                observation: crate::verification::PageEvidence::Passed(1),
+                ..WorkerResult::default()
+            }));
+            if cancelled {
+                run.gate.cancel()
+            }
+            server.finished(TaskOutcome {
+                terminal: "verified".into(),
+                functional: "verified".into(),
+                visual_diagnostic: "not_requested".into(),
+                reason: None,
+                last_url: None,
+                usage: json!({"steps":0}),
+                timings: json!({}),
+                evidence: vec![],
+                recovery: None,
+                artifacts: vec![(
+                    "application/json".into(),
+                    json!({"checks_passed":reported}).to_string().into_bytes(),
+                )],
+            });
+            let r = &server.run.as_ref().unwrap().result;
+            assert_eq!(r["terminal"], terminal);
+            assert_eq!(r["verification"]["page_checks"], page);
         }
     }
 

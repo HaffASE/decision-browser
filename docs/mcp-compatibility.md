@@ -112,9 +112,95 @@ Development results can include output-only `verification` evidence.
 `page_checks` is `not_run` before execution, `verified` when functional checks
 passed and their result artifact survived publication limits, privacy and
 cleanup, or `not_established` for other outcomes. `external_effect` remains
-`unknown` in the product result. The qualification harness can independently
+`unknown` in the legacy product result. The qualification harness can independently
 prove exact external events through its fixture oracle. Existing result
 fields and the raw `{"checks_passed": N}` artifact keep their formats.
+
+## Version 2 business verification
+
+Check `capabilities.verification_v2` before starting a strict task. Its closed
+object contains `version: 2` and a boolean `business_observer`. The flag reports
+whether the operator configured a trusted observer in this host. Every business
+task also needs a matching host-owned plan. A model, page or tool caller cannot
+supply a verifier URL, executable or success assertion.
+
+Opt in with `start_task.request.verification_goal` or the flat
+`browser_run.verification_goal`. The field accepts `business`, `page` or
+`unspecified` and has no default. A business request without a matching trusted
+plan receives the domain error `verification_unavailable` before browser input.
+The `page` and `unspecified` modes permit observation only. Combining this field
+with `extract` is an invalid argument. Removing the field after a
+rejection and automatically retrying can repeat an effect and is unsafe.
+
+Version 2 results contain the following closed `verification` object. Lifecycle
+snapshots and final responses use the same schema across `browser_run`,
+`start_task`, `get_task`, `present_admission` and `cancel_task`.
+
+| Field | Values |
+| --- | --- |
+| `version` | `2` |
+| `goal` | `page`, `business`, `unspecified` |
+| `page_checks` | `not_run`, `verified`, `not_established` |
+| `data` and `history` | `verified`, `failed`, `unknown`, `not_applicable` |
+| `external_effect` | `verified`, `failed`, `unknown` |
+| `reasons` | Array of diagnostic strings |
+
+A business task reaches `verified` only after the page checks, direct comparison
+of stored data and complete operation history all pass. The result artifact
+must survive publication limits and privacy checks. A proven violation yields
+`verification_failed`. Missing evidence leaves the result unverified. An
+uncertain dispatch retains `outcome_unknown`, and cancellation, admission and
+budget failures retain their execution state. A model choosing DONE never
+establishes a business effect. `{"checks_passed": N}` continues to describe
+page evidence alone.
+
+The observer takes a before snapshot and independently reads final data and
+the full operation window after browser cleanup. It detects extra changes,
+wrong destinations and duplicate operations, including saves that change
+nothing. A correct operation history cannot conceal a change made outside
+that history. The initial adapter supports isolated local test boards. Other
+applications need an operator-provided adapter with scoped read access.
+
+The host plan binds each permitted input to its logical operation. After the
+first possible save dispatch, the runner only observes and reconciles. It
+does not propose another save or request another form for that operation,
+including after a lost reply or document replacement. Separate planned actions
+can each require consent. Application-side idempotency is still needed to
+deduplicate effects across tasks, process restarts and network retries.
+
+Omitting `verification_goal` preserves the legacy result object and its page
+success meaning. Clients requiring business evidence must fail closed when
+version 2 is unavailable. Existing clients should treat legacy `verified` as
+page evidence.
+
+### Reproduce the isolated board checks
+
+The normal `serve` command has no business observer. It rejects a business
+request before input. The [business_boards host](../examples/business_boards.rs)
+uses the same stdio server with an in-process observer. This dedicated host
+accepts only its own one-use business requests, so dropping the field cannot
+bypass the guard. The host authorizes the next operation in a known sequence.
+The model can select it or stop. This measures verification and enforcement
+within a plan. It does not measure unrestricted target selection.
+
+Build the host with `cargo build --locked --example business_boards`. Configure
+a form-capable MCP client to launch `target/debug/examples/business_boards`
+with a fresh private output directory as its sole argument and a configured
+provider. Use the client's own human form handling. After initialization,
+check provider readiness, the observer and the standard form channel. For
+each case send the entire matching value from `ready.json` to `start_task`
+once. Continue the same run through `get_task` and `present_admission`.
+Compare final evidence with the run-bound `<case>.server.json`. A normal
+run requests one save per board, plus the sort on S6. Never resubmit a
+write when an answer is lost or the resulting screen disagrees.
+
+The offline regression uses Chrome, a local provider and a synthetic MCP
+peer. Run it separately from human trials and the existing product matrix.
+
+```sh
+cargo build --locked --example business_boards
+cargo test --locked --test business_verification -- --include-ignored --test-threads=1
+```
 
 Standard-form admission is optional and uses
 `elicitation/create`. The client must support form

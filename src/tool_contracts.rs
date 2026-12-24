@@ -54,6 +54,9 @@ fn definitions() -> &'static [Value] {
             "inputSchema":input,
             "outputSchema":task["outputSchema"]
         }));
+        let simple = definitions.last_mut().unwrap();
+        let description = simple["description"].as_str().unwrap().to_owned();
+        simple["description"] = json!(description + " Optional verification_goal selects version 2 completion evidence after checking capabilities.verification_v2. business requires a trusted host plan and independent data/history evidence. page and unspecified allow observation only. Cannot be combined with extract. Never remove verification_goal and retry after rejection or an unknown outcome.");
         definitions
     })
 }
@@ -325,6 +328,9 @@ fn valid_task(task: &Value) -> bool {
         return false;
     };
     if !checks.iter().all(valid_check) {
+        return false;
+    }
+    if task.get("verification_goal").is_some() && task.get("extract").is_some() {
         return false;
     }
     if let Some(extract) = task.get("extract") {
@@ -772,6 +778,150 @@ mod tests {
         supplied["request"]["verification"] =
             json!({"page_checks":"verified","external_effect":"unknown"});
         assert_eq!(validate("start_task", &supplied), Err("invalid_arguments"));
+    }
+
+    #[test]
+    fn verification_v2_opt_in_is_strict_and_changes_task_identity() {
+        let legacy = request();
+        assert_eq!(validate("start_task", &legacy), Ok(()));
+        assert!(
+            browser_run_request(&legacy["request"])
+                .get("verification_goal")
+                .is_none()
+        );
+        for goal in ["page", "business", "unspecified"] {
+            let mut args = legacy.clone();
+            args["request"]["verification_goal"] = json!(goal);
+            assert_eq!(validate("start_task", &args), Ok(()));
+            assert_eq!(validate("browser_run", &args["request"]), Ok(()));
+            assert_ne!(
+                task_digest(&legacy["request"]),
+                task_digest(&args["request"])
+            );
+            assert_eq!(
+                browser_run_request(&args["request"])["verification_goal"],
+                goal
+            );
+            let mut invalid = legacy.clone();
+            invalid["request"]["extract"] = json!({"mode":"text"});
+            invalid["request"]["verification_goal"] = json!(goal);
+            assert_eq!(validate("start_task", &invalid), Err("invalid_arguments"));
+            assert_eq!(
+                validate("browser_run", &invalid["request"]),
+                Err("invalid_arguments")
+            );
+        }
+        for goal in [
+            Value::Null,
+            json!(true),
+            json!(2),
+            json!({}),
+            json!([]),
+            json!("verified"),
+        ] {
+            let mut invalid = legacy.clone();
+            invalid["request"]["verification_goal"] = goal;
+            assert_eq!(validate("start_task", &invalid), Err("invalid_arguments"));
+            assert_eq!(
+                validate("browser_run", &invalid["request"]),
+                Err("invalid_arguments")
+            );
+        }
+    }
+
+    #[test]
+    fn verification_v2_evidence_is_complete_closed_and_shared_by_all_task_surfaces() {
+        let definitions = tools();
+        let mut schemas = Vec::new();
+        for tool in &definitions {
+            let Some(schema) =
+                tool.pointer("/outputSchema/$defs/TaskResult/properties/verification")
+            else {
+                continue;
+            };
+            schemas.push(schema);
+            let root = &tool["outputSchema"];
+            for goal in ["page", "business", "unspecified"] {
+                for state in ["verified", "failed", "unknown", "not_applicable"] {
+                    let evidence = json!({"version":2,"goal":goal,"page_checks":"not_established",
+                        "data":state,"history":state,"external_effect":"unknown","reasons":["missing_evidence"]});
+                    assert!(matches_schema(&evidence, schema, root), "{}", tool["name"]);
+                    for field in evidence.as_object().unwrap().keys() {
+                        let mut incomplete = evidence.clone();
+                        incomplete.as_object_mut().unwrap().remove(field);
+                        assert!(
+                            !matches_schema(&incomplete, schema, root),
+                            "{} {field}",
+                            tool["name"]
+                        );
+                    }
+                }
+            }
+            let evidence = json!({"version":2,"goal":"business","page_checks":"verified",
+                "data":"verified","history":"verified","external_effect":"verified","reasons":[]});
+            assert!(matches_schema(&evidence, schema, root));
+            for (field, value) in [
+                ("version", json!(1)),
+                ("version", json!("2")),
+                ("goal", json!("write")),
+                ("page_checks", json!("failed")),
+                ("data", json!(true)),
+                ("history", json!("not_run")),
+                ("external_effect", json!("not_applicable")),
+                ("reasons", json!("missing_evidence")),
+                ("reasons", json!([true])),
+                ("trusted_endpoint", json!("https://example.test/check")),
+            ] {
+                let mut invalid = evidence.clone();
+                invalid[field] = value;
+                assert!(
+                    !matches_schema(&invalid, schema, root),
+                    "{} {field}",
+                    tool["name"]
+                );
+            }
+        }
+        assert_eq!(schemas.len(), 5);
+        assert!(schemas.windows(2).all(|pair| pair[0] == pair[1]));
+        let mut forged = request();
+        forged["request"]["verification_goal"] = json!("business");
+        forged["request"]["verification"] = json!({"version":2,"external_effect":"verified"});
+        assert_eq!(validate("start_task", &forged), Err("invalid_arguments"));
+        assert_eq!(
+            validate("browser_run", &forged["request"]),
+            Err("invalid_arguments")
+        );
+    }
+
+    #[test]
+    fn verification_v2_capability_requires_version_and_observer_flag() {
+        let definitions = tools();
+        let root = &tool_definition(&definitions, "capabilities").unwrap()["outputSchema"];
+        let schema = &root["properties"]["verification_v2"];
+        assert!(
+            !root["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("verification_v2"))
+        );
+        for available in [true, false] {
+            let capability = json!({"version":2,"business_observer":available});
+            assert!(matches_schema(&capability, schema, root));
+            for field in ["version", "business_observer"] {
+                let mut missing = capability.clone();
+                missing.as_object_mut().unwrap().remove(field);
+                assert!(!matches_schema(&missing, schema, root));
+            }
+            for (field, value) in [
+                ("version", json!(1)),
+                ("business_observer", json!("true")),
+                ("endpoint", json!("https://example.test/")),
+            ] {
+                let mut invalid = capability.clone();
+                invalid[field] = value;
+                assert!(!matches_schema(&invalid, schema, root));
+            }
+        }
     }
 
     #[test]

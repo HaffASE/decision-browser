@@ -70,7 +70,25 @@ Both paths use the same executor, page checks, budgets, retention and cleanup.
 single-action proposal in isolated Chrome under `task_scope`. Unresolved actions
 in existing Chrome under that policy stop without individual review. No checks
 means completion remains unverified. `verification.page_checks` reports page
-evidence while `verification.external_effect` remains `unknown`.
+evidence while the legacy `verification.external_effect` remains `unknown`.
+
+Development hosts advertise `capabilities.verification_v2` with `version: 2`
+and `business_observer`. The optional task field `verification_goal` selects
+`business`, `page` or `unspecified`. Business execution requires a matching
+trusted host plan. A missing observer or plan returns `verification_unavailable`
+before input. Page and unspecified tasks permit observation only. `extract`
+cannot be combined with this field. Check capabilities first and
+keep the requirement when recovering a rejected or interrupted task.
+
+The version 2 `verification` object reports `goal`, `page_checks`, `data`,
+`history`, `external_effect` and `reasons` alongside `version: 2`.
+Business success requires independent page, stored-data and operation-history
+checks. A missing source keeps the result unverified. After a possible save,
+the planned operation permits only reading and reconciliation, which prevents
+a second save and form for the same operation. Separate legitimate actions
+need separate host plan entries. All task response surfaces share this result
+schema. Calls omitting `verification_goal` retain the legacy contract.
+[Business verification](mcp-compatibility.md#version-2-business-verification)
 
 Check live discovery before use. Older servers can omit `workflows` and
 `browser_run`. Use their existing `start_task` and polling contract. To require
