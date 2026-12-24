@@ -2400,8 +2400,66 @@ fn simple_scroll_reobserves_a_changed_document_without_charging_input() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn simple_link_reserves_two_section_visits_and_done_at_the_call_limit() {
+    let server = Loopback::serve(|path, _| {
+        let html = match path {
+            "/" => r#"<a href="/index">Index</a>"#,
+            "/index" => r#"<a href="/list">List</a>"#,
+            "/list" => r#"<a href="/guide">Guide</a>"#,
+            "/guide" => {
+                thread::sleep(Duration::from_millis(250));
+                r#"<p>Loading</p><a href="/first">First</a><script>
+                    setTimeout(() => document.querySelector('p').textContent = 'Ready', 80);
+                </script>"#
+            }
+            "/first" => r#"<a href="/second">Second</a>"#,
+            _ => "Both sections read",
+        };
+        (
+            "text/html; charset=utf-8".to_owned(),
+            format!("<!doctype html>{html}"),
+        )
+    });
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Click "))
+            .unwrap_or_else(|| {
+                options
+                    .iter()
+                    .position(|(_, label)| label.starts_with("DONE"))
+                    .unwrap()
+            })
+    });
+    let mut client = adapter.client();
+    let request = json!({
+        "goal":"Open the guide and read both sections", "start_url":format!("{}/",server.url),
+        "mode":"isolated", "checks":[], "values":{}, "privacy":{},
+        "limits":{"max_seconds":30, "max_steps":6, "max_provider_calls":6}
+    });
+    let result = run(&mut client, request, &[]).result;
+    let decisions = adapter.decisions.lock().unwrap();
+    assert_eq!(result["terminal"], "completed_unverified", "{result}");
+    assert_eq!(result["last_url"], format!("{}/second", server.url));
+    assert_eq!(result["usage"]["steps"], 5);
+    assert_eq!(result["usage"]["calls"], 6);
+    assert_eq!(decisions.len(), 6);
+    assert!(
+        decisions[3]["request"]["state"]["page"]["page"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Ready")
+    );
+    assert_eq!(
+        decisions[5]["request"]["state"]["page"]["page"]["text"],
+        "Both sections read"
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn simple_link_does_not_finish_on_a_transient_destination_snapshot() {
-    for max_calls in [2, 3] {
+    for max_calls in [2, 3, 6] {
         let server = Loopback::serve(|path, _| {
             let html = if path == "/details" {
                 // The direct GET outlasts the quiet window. A timer changes

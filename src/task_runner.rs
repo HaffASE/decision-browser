@@ -1631,8 +1631,10 @@ pub(crate) fn execute_with_existing_tab(
                     if checking_route && !after_action {
                         page.wait_for_route_change(&|| alive(budget.deadline))?;
                     }
-                    // Reserve the last call for a fully settled observation.
-                    if budget.calls + 1 >= budget.max_calls || !reobserve_available {
+                    // A speculative decision on a changing document costs a call
+                    // even when discarded. Leave room for two more actions and
+                    // the final DONE decision on settled observations.
+                    if budget.max_calls.saturating_sub(budget.calls) <= 3 || !reobserve_available {
                         page.finish_document_wait(&|| alive(budget.deadline))?;
                     }
                     let mut snapshot = if std::mem::take(&mut after_action) {
