@@ -140,38 +140,50 @@ before connecting a signed-in browser.
 
 ## Benchmarks
 
-On 22 December 2026, Decision Browser completed **70 of 72** public navigation
-attempts and jev-ra 0.2.8 completed **47 of 72**. We tested
-[commit `c96c563`](https://github.com/HaffASE/decision-browser/commit/c96c563064b037b96a897b266f9db1ba104b6a4c)
-before review fixes. Each row covers six sites and four rounds per site.
+On 23 December 2026, the local 1.0.0 build of Decision Browser finished
+**70 of 72** navigation attempts, [jev-ultrafast](https://github.com/browser-use/jev-ultrafast/tree/86e0096bf086cc327dccfc365e6cf06af38ac7e6)
+finished **58**, and jev-ra finished **48**. Most of the gap with
+jev-ultrafast came from MDN. Decision Browser finished 11 of 12 attempts
+there and jev-ultrafast finished none. On the other five sites the score
+was 59 to 58.
+
+Each row covers six sites and four rounds. **Reached** means the observed
+URL and page title matched the target. **Finished** also requires a normal
+stop. Median time includes startup and failed attempts. Costs are
+API-equivalent estimates for all 24 attempts in the row.
 
 | Tool and model | Reached | Finished | Median time | Cost for 24 runs |
 | --- | ---: | ---: | ---: | ---: |
-| Decision Browser · Jev 1.16 | 23 | 23 | 7.38 s | $0.003025 |
-| jev-ra · Jev 1.16 | 21 | 20 | 9.57 s | $0.006006 |
-| Decision Browser · GPT-6 Luna | 23 | 23 | 6.26 s | $0.010511 |
-| jev-ra · GPT-6 Luna | 24 | 7 | 8.39 s | $0.025789 |
-| Decision Browser · Gemini Decision 2 | 24 | 24 | 5.63 s | $0.014241 |
-| jev-ra · Gemini Decision 2 | 20 | 20 | 6.20 s | $0.019899 |
-| Standalone GPT-6.1 Terra Medium · Playwright | 24 | 21 | 8.36 s | $0.077821 |
+| Decision Browser · Jev 1.16 | 23 | 23/24 | 6.18 s | $0.003191 |
+| jev-ra · Jev 1.16 | 21 | 20/24 | 6.75 s | $0.006096 |
+| jev-ultrafast · Jev 1.16 | 23 | 20/24 | 6.17 s | $0.008401 |
+| Decision Browser · GPT-6 Luna | 23 | 23/24 | 6.79 s | $0.010242 |
+| jev-ra · GPT-6 Luna | 24 | 8/24 | 8.25 s | $0.026789 |
+| jev-ultrafast · GPT-6 Luna | 19 | 19/24 | 6.84 s | $0.017023 |
+| Decision Browser · Gemini Decision 2 | 24 | 24/24 | 6.89 s | $0.015011 |
+| jev-ra · Gemini Decision 2 | 20 | 20/24 | 7.33 s | $0.020303 |
+| jev-ultrafast · Gemini Decision 2 | 23 | 19/24 | 7.59 s | $0.028431 |
 
-**Reached** means the final URL and title matched. **Finished** also requires
-normal completion. The medians include startup and failures. Costs are
-API-equivalent estimates for all attempts. Terra ran separately.
+Decision Browser and jev-ultrafast were close on speed. Across their **58
+shared finishes**, Decision Browser took 2.1% less time by median paired
+ratio. It took 3.8% more time after subtracting tool startup. Excluding
+one round with heavy host load put Decision Browser 0.9% behind with
+startup included. Across all 72 attempts, Decision Browser cost **47.2%
+less** than jev-ultrafast and **46.5% less** than jev-ra.
 
-On the 46 attempts both MCP tools finished, Decision Browser took **15.8% less
-time** by median paired ratio, or **6.5% less** after subtracting MCP startup.
-It made 112 model calls to jev-ra's 132. On the 27 pairs with equal call
-counts it took **1.4% more time** without startup. Host load varied, and only
-six Luna pairs qualified for the timing comparison.
+[Results by site, paired times and method](docs/benchmarks/2026-12-23-ultrafast/README.md) ·
+[216 attempts](docs/benchmarks/2026-12-23-ultrafast/attempts.csv) ·
+[681 model calls](docs/benchmarks/2026-12-23-ultrafast/calls.csv)
 
-In [21 browser scenarios](docs/browser-scenarios.md), each model verified
-14 tasks unaided and seven more with a scripted client answering confirmation
-forms. Standalone Terra passed all 21 directly through Playwright.
+**Earlier comparisons.** In the [22 December benchmark](docs/benchmarks/2026-12-22-navigation/README.md),
+standalone GPT-6.1 Terra Medium using Playwright reached 24 pages and finished
+21 attempts (8.36 s median, $0.077821 total). In [21 browser scenarios](docs/browser-scenarios.md),
+each Decision Browser model verified 14 tasks unaided and seven more with
+a client answering confirmation forms. Terra passed all 21 directly.
+That run used an earlier Decision Browser build.
 
-[Method and all 366 attempts](docs/benchmarks/2026-12-22-navigation/README.md) ·
-[Raw CSV](docs/benchmarks/2026-12-22-navigation/attempts.csv) ·
-[Earlier measurements](docs/browser-tasks.md#earlier-measurements)
+[All 366 earlier attempts](docs/benchmarks/2026-12-22-navigation/attempts.csv) ·
+[Benchmark archive](docs/browser-tasks.md#earlier-measurements)
 
 ## MCP tools
 

@@ -142,6 +142,7 @@ skill or client configuration can stop an update.
 
 ## Earlier measurements
 
+- [22 December navigation, standalone Terra and 21 browser scenarios](benchmarks/2026-12-22-navigation/README.md)
 - [21 December navigation and standalone Terra](benchmarks/2026-12-21-navigation/report.md)
 - [20 December navigation](benchmarks/2026-12-20-navigation/report.md)
 - [Development MCP qualification](benchmarks/2026-12-01-development-mcp/report.md)
