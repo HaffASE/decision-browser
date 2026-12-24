@@ -140,23 +140,25 @@ before connecting a signed-in browser.
 
 ## Benchmarks
 
-In the [24 December repeat](docs/benchmarks/2026-12-24-latency/README.md),
-Decision Browser finished **72/72** navigation attempts, jev-ultrafast
-**60/72** and jev-ra **40/72**. After subtracting each tool's startup,
-Decision Browser took 9.6% less time than jev-ultrafast on 60 shared
-finishes and 15.6% less than jev-ra on 40. No MDN runs qualified for
-paired timing, and jev-ra had no shared finishes with Luna.
-The report includes all 216 attempts,
-707 model calls and [local timing checks](docs/benchmarks/2026-12-24-latency/README.md#controlled-local-checks).
+In the [latest 216 attempts](docs/benchmarks/2026-12-24-final216/README.md)
+on 24 December, Decision Browser finished **71/72** tasks. It reached the
+target on all 72, but one MDN attempt hit the six-call limit.
 
-On Books, Decision Browser still took 12.4% longer than jev-ultrafast.
-After overlapping the final navigation wait with the next decision, the
-gap fell to **4.2%** in a [separate 12-pair Books repeat](docs/benchmarks/2026-12-24-books/README.md).
-In the [next 12 pairs](docs/benchmarks/2026-12-24-books-cleanup/README.md),
-Decision Browser finished **2.2% sooner** and its median time after the
-last model reply fell from 259 to 172.5 ms. Both tools finished all 12 attempts.
-Both also took longer overall than in the preceding repeat. Site and
-model latency varied. The earlier six-site results are unchanged.
+| Compared with | Peer finished | Shared finishes | DB finished sooner | DB time excluding MCP startup |
+| --- | ---: | ---: | ---: | ---: |
+| jev-ultrafast | 60/72 | 60 | 51/60 | **14.0% less** |
+| jev-ra | 40/72 | 40 | 34/40 | **15.1% less** |
+
+We subtract each tool's own startup and take the median time ratio
+across matching site, model and round combinations that both finished.
+Neither peer finished MDN. No Luna attempts qualified against jev-ra.
+On Books, Decision Browser took 4.8% less time than jev-ultrafast across
+12 pairs and 8.1% less than jev-ra across eight.
+
+The [earlier 216 attempts](docs/benchmarks/2026-12-24-latency/README.md)
+and two Books studies of [link navigation](docs/benchmarks/2026-12-24-books/README.md)
+and [Chrome shutdown](docs/benchmarks/2026-12-24-books-cleanup/README.md)
+remain available separately.
 
 ### Previous comparison
 
