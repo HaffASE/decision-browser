@@ -81,7 +81,7 @@ function median(values) {
   return values.length ? values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2 : null;
 }
 
-export function verifyBenchmark(directory = new URL('.', import.meta.url), {report = true} = {}) {
+export function verifyBenchmark(directory = new URL('.', import.meta.url), {report = true, expectedRows = null, budgetNano = 1e9} = {}) {
   const file = name => new URL(name, directory);
   // Hash every listed file, and require coverage of both measurement tables.
   const hashed = new Set();
@@ -103,26 +103,32 @@ export function verifyBenchmark(directory = new URL('.', import.meta.url), {repo
   const calls = csv(file, 'calls.csv', [...identityFields, 'call', 'at_s', 'api_s', 'previous_gap_s',
     ...tokenFields, 'usd', 'http', 'tier', 'list_cost', 'go_allowance', 'balance_cost',
     'refusal_fields', 'singleton_targets']);
-  assert.equal(rows.length, 216, 'incomplete attempt inventory');
   assert.equal(new Set(rows.map(key)).size, rows.length, 'duplicate attempt');
-  const expected = models.flatMap(model => tools.flatMap(tool => sites.flatMap(task =>
-    [1, 2, 3, 4].map(round => ['navigation', 'matched', tool, model, task, round].join('/')))));
-  assert.deepEqual(rows.map(key).sort(), expected.sort(), 'attempt coverage differs');
+  if (expectedRows) {
+    assert.equal(rows.length, expectedRows.length, 'incomplete attempt inventory');
+    const identity = row => [key(row), row.position];
+    assert.deepEqual(rows.map(identity), expectedRows.map(identity), 'attempt order or positions differ');
+  } else {
+    assert.equal(rows.length, 216, 'incomplete attempt inventory');
+    const expected = models.flatMap(model => tools.flatMap(tool => sites.flatMap(task =>
+      [1, 2, 3, 4].map(round => ['navigation', 'matched', tool, model, task, round].join('/')))));
+    assert.deepEqual(rows.map(key).sort(), expected.sort(), 'attempt coverage differs');
 
-  const orders = new Map();
-  for (let offset = 0; offset < rows.length; offset += 3) {
-    const group = rows.slice(offset, offset + 3);
-    const order = group.map(row => row.tool).join('/');
-    orders.set(order, (orders.get(order) || 0) + 1);
-    assert(group.every(row => triple(row) === triple(group[0])), 'comparison triple is not contiguous');
-    assert.deepEqual(group.map(row => row.tool).sort(), tools.slice().sort(), 'triple lacks a tool');
-    assert.deepEqual(group.map(row => row.position), ['1', '2', '3'], 'triple position differs from CSV order');
-  }
-  assert.equal(orders.size, 6, 'expected every permutation of the libraries');
-  for (const [order, count] of orders) assert.equal(count, 12, `unbalanced order: ${order}`);
-  for (const model of models) for (const tool of tools) for (const position of ['1', '2', '3']) {
-    assert.equal(rows.filter(row => row.model === model && row.tool === tool && row.position === position).length,
-      8, `${model}/${tool}: unbalanced position ${position}`);
+    const orders = new Map();
+    for (let offset = 0; offset < rows.length; offset += 3) {
+      const group = rows.slice(offset, offset + 3);
+      const order = group.map(row => row.tool).join('/');
+      orders.set(order, (orders.get(order) || 0) + 1);
+      assert(group.every(row => triple(row) === triple(group[0])), 'comparison triple is not contiguous');
+      assert.deepEqual(group.map(row => row.tool).sort(), tools.slice().sort(), 'triple lacks a tool');
+      assert.deepEqual(group.map(row => row.position), ['1', '2', '3'], 'triple position differs from CSV order');
+    }
+    assert.equal(orders.size, 6, 'expected every permutation of the libraries');
+    for (const [order, count] of orders) assert.equal(count, 12, `unbalanced order: ${order}`);
+    for (const model of models) for (const tool of tools) for (const position of ['1', '2', '3']) {
+      assert.equal(rows.filter(row => row.model === model && row.tool === tool && row.position === position).length,
+        8, `${model}/${tool}: unbalanced position ${position}`);
+    }
   }
 
   const wires = new Map(rows.map(row => [key(row), []]));
@@ -199,7 +205,7 @@ export function verifyBenchmark(directory = new URL('.', import.meta.url), {repo
 
   const cost = sum(rows, price);
   const conservative = sum(rows, row => price(row) * (row.model === models[0] ? 2 : 1));
-  assert(conservative <= 1e9, 'conservative API-equivalent total exceeds the $1 campaign cap');
+  assert(conservative <= budgetNano, `conservative API-equivalent total exceeds the $${budgetNano / 1e9} campaign cap`);
   const usd = value => (value / 1e9).toFixed(9);
   // The recorded times have millisecond precision. A median may land halfway between two ticks.
   const ms = seconds => Math.round(Number(seconds) * 1000);
@@ -253,7 +259,7 @@ export function verifyBenchmark(directory = new URL('.', import.meta.url), {repo
     }
     console.log('Saved-data verification does not repeat live page checks or provider requests.');
   }
-  return {rows, calls, wires, hashed};
+  return {rows, calls, wires, hashed, cost, conservative};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

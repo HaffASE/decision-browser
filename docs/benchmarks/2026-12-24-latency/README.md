@@ -7,7 +7,9 @@ comparison DB took 3.8% and 1.2% more time, respectively.
 
 The biggest change was the time to the first model request. DB still spent
 longer between calls and after the final response. On Books it remained
-**12.4% slower than jev-ultrafast**.
+**12.4% slower than jev-ultrafast**. A [later change and Books-only
+repeat](../2026-12-24-books/README.md) reduced that gap to 4.2%.
+The 216 results here describe the earlier executable.
 
 ## Results
 
