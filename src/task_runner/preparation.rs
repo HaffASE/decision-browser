@@ -2575,6 +2575,22 @@ mod tests {
     }
 
     #[test]
+    fn db2_consuming_a_choice_does_not_hide_a_same_named_link() {
+        let values = json!({});
+        let mut prep = new("Choose Alerts then open Alerts.", &values);
+        let mut snapshot = page(json!([
+            checkbox("setting", "Alerts", false),
+            {"id":"link","tag":"A","label":"Alerts","operation":"click",
+             "effect":{"href":"https://example.test/alerts","destination":null}}
+        ]));
+        let first = choose(&mut prep, &snapshot, &values).0.unwrap();
+        prep.dispatched(&snapshot, &first, true);
+        snapshot["choices"][0]["current"] = json!("true");
+        let (_, menu) = choose(&mut prep, &snapshot, &values);
+        assert!(menu.iter().any(|action| action.target == "link"));
+    }
+
+    #[test]
     fn db2_attempted_choice_stays_hidden_if_another_control_disappears() {
         let values = json!({});
         let mut prep = new("Select Weekly and Email.", &values);
