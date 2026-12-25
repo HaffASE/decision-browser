@@ -2605,6 +2605,28 @@ mod tests {
     }
 
     #[test]
+    fn db2_time_choice_before_the_pair_is_visible_is_not_repeated() {
+        let values = json!({});
+        for (index, target) in [(0, "time"), (1, "access")] {
+            let mut prep = new(TIME_GOAL, &values);
+            let mut full = time_page(&["12:30"]);
+            let partial = page(json!([full["choices"][index]]));
+            let (selected, menu) = choose(&mut prep, &partial, &values);
+            assert!(selected.is_none());
+            let first = menu.iter().find(|action| action.target == target).unwrap();
+            prep.dispatched(&partial, first, true);
+            if index == 0 {
+                full["choices"][1]["current"] = json!("true");
+            } else {
+                full["choices"][0]["current"] = json!("12:30");
+            }
+            let (next, menu) = choose(&mut prep, &full, &values);
+            assert!(next.is_none(), "repeated {target} after pair appeared");
+            assert!(!menu.iter().any(|action| action.target == target));
+        }
+    }
+
+    #[test]
     fn db2_earliest_time_select_rollback_is_not_repeated() {
         let values = json!({});
         for completed in [false, true] {
