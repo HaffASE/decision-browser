@@ -2524,10 +2524,19 @@ impl MatrixPage {
             "(globalThis.__matrixHasFocus({element}) ? {geometry_expression} : null)"
         ))?;
         // Native fields may move or resize on focus. The geometry helper
-        // already hit-tested the new center. Keep every other comparison.
+        // already hit-tested the new center.
         if approved["editable"] == false && current.is_object() {
             for coordinate in ["x", "y"] {
                 current[coordinate] = approved[coordinate].clone();
+            }
+            // Focusing a combobox can open its list without changing the
+            // field. Keep all other comparisons and generated-text checks.
+            if !generated
+                && approved["role"] == "combobox"
+                && current["effect"]["ariaState"]["expanded"] == "true"
+            {
+                current["effect"]["ariaState"]["expanded"] =
+                    approved["effect"]["ariaState"]["expanded"].clone();
             }
         }
         // The last focus probe can itself receive a pending write.

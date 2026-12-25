@@ -82,7 +82,6 @@ struct PendingAction {
     action: Action,
     label: String,
     link: Option<LinkTransition>,
-    choice_progress: Option<ChoiceReservation>,
     explicit_open: bool,
 }
 
@@ -140,38 +139,43 @@ struct ChoiceReservation {
     choices: Vec<ReservedChoice>,
 }
 
+impl ExactChoice {
+    fn matches_action(&self, action: &Action) -> bool {
+        let operation = if self.value.is_some() {
+            "select"
+        } else {
+            "click"
+        };
+        !self.current_matches
+            && self.target == action.target
+            && self.value == action.value
+            && action.operation == operation
+    }
+}
+
 impl ChoiceReservation {
-    fn action_index(&self, action: &Action) -> Option<usize> {
-        self.choices.iter().position(|choice| {
-            let expected = &choice.expected;
-            !expected.current_matches
-                && expected.target == action.target
-                && match expected.value.as_deref() {
-                    Some(value) => {
-                        action.operation == "select" && action.value.as_deref() == Some(value)
-                    }
-                    None => action.operation == "click" && action.value.is_none(),
-                }
-        })
+    fn matches_action(&self, action: &Action) -> bool {
+        self.choices
+            .iter()
+            .any(|choice| choice.expected.matches_action(action))
     }
 
-    fn confirmed(
+    // None invalidates the proof. A still-bound but unchanged control may
+    // reflect a delayed update, so keep waiting without repeating the input.
+    fn observed_match(
         &self,
         phase: usize,
         intent: &Phase,
         document: Option<&DocumentIdentity>,
         choices: &[Value],
-    ) -> bool {
+    ) -> Option<bool> {
         if self.phase != phase || document != Some(&self.document) {
-            return false;
+            return None;
         }
-        let Some(bound) = bind_choices(intent, choices) else {
-            return false;
-        };
-        bound.len() == self.choices.len()
+        let bound = bind_choices(intent, choices)?;
+        let unchanged = bound.len() == self.choices.len()
             && bound.iter().zip(&self.choices).all(|(current, previous)| {
-                current.current_matches
-                    && current.target == previous.expected.target
+                current.target == previous.expected.target
                     && current.value == previous.expected.value
                     && choices
                         .iter()
@@ -179,7 +183,8 @@ impl ChoiceReservation {
                         .is_some_and(|choice| {
                             choice_identity(choice) == choice_identity(&previous.control)
                         })
-            })
+            });
+        unchanged.then(|| bound.iter().all(|choice| choice.current_matches))
     }
 }
 
@@ -194,6 +199,7 @@ pub(super) struct Preparation {
     attempted_choices: HashSet<ChoiceSlot>,
     pending: Option<PendingAction>,
     choice_reservation: Option<ChoiceReservation>,
+    awaiting_choice: Option<ChoiceReservation>,
     initial_choices: Option<ChoiceReservation>,
     initial_choices_observed: bool,
     sequence_action: Option<SequenceAction>,
@@ -244,7 +250,7 @@ impl Preparation {
             });
             return result;
         }
-        let mut pieces = body.split(" then ");
+        let mut pieces = body.split(" then ").flat_map(split_open_edit);
         let first = pieces.next().unwrap_or_default().trim_end_matches(',');
         if let Some(phase) = parse_phase(first, values) {
             result.phases.push(phase);
@@ -340,6 +346,15 @@ impl Preparation {
                 .filter(|bound| bound.iter().all(|item| item.current_matches))
                 .and_then(|bound| reserve_choices(0, document.as_ref(), choices, &bound));
         }
+        if let Some(proof) = self.awaiting_choice.take()
+            && let Some(phase) = self.phases.get(self.phase)
+        {
+            match proof.observed_match(self.phase, phase, document.as_ref(), choices) {
+                Some(true) => self.phase += 1,
+                Some(false) => self.awaiting_choice = Some(proof),
+                None => {}
+            }
+        }
         let pending = self.pending.take();
         let followed_link = pending
             .as_ref()
@@ -360,21 +375,13 @@ impl Preparation {
                 });
             }
             if let Some(phase) = self.phases.get(self.phase) {
-                let selected_matches = pending.choice_progress.as_ref().is_some_and(|proof| {
-                    proof.confirmed(self.phase, phase, document.as_ref(), choices)
-                });
                 let opened = phase.open.as_deref().is_some_and(|open| {
                     action.operation == "click" && open.eq_ignore_ascii_case(label) && followed_link
                 });
                 if opened && pending.explicit_open {
                     self.find_open_completed = true;
                 }
-                if opened
-                    || self.phase + 1 < self.phases.len()
-                        && phase.fills.is_empty()
-                        && phase.open.is_none()
-                        && selected_matches
-                {
+                if opened {
                     self.phase += 1;
                 }
             }
@@ -478,7 +485,8 @@ impl Preparation {
         let choices = public_choices(snapshot);
         if let Some(initial) = self.initial_choices.take()
             && self.phase == 0
-            && initial.confirmed(0, &self.phases[0], self.document.as_ref(), choices)
+            && initial.observed_match(0, &self.phases[0], self.document.as_ref(), choices)
+                == Some(true)
             && let Some(next) = self.phases.get(1).filter(|phase| phase.is_choice_only())
             && let Some(bound) = bind_choices(next, choices)
             && bound.len() == initial.choices.len()
@@ -504,6 +512,22 @@ impl Preparation {
             .as_ref()
             .is_some_and(|sequence| sequence.phase == self.phase);
         if let Some(phase) = self.phases.get(self.phase) {
+            // Keep a later edit out of the model's menu as well as the
+            // automatic path until the named link transition is witnessed.
+            if phase.open.is_some()
+                && phase.choices.is_empty()
+                && phase.fills.is_empty()
+                && let Some(next) = self.phases.get(self.phase + 1)
+            {
+                available.retain(|action| {
+                    !(action.operation == "fill"
+                        && next
+                            .fills
+                            .iter()
+                            .any(|intent| action.value.as_ref() == Some(&intent.value)))
+                });
+                hide_choices(available, choices, next.choices.iter());
+            }
             if !searched && (!phase.reject_before_fill || self.rejected) {
                 for intent in &phase.fills {
                     if let Some((key, target)) = bind_fill(intent, choices, values)
@@ -524,22 +548,31 @@ impl Preparation {
                     self.fallback = Some("supplied_fill_not_applicable");
                 }
             }
+            // A partial menu cannot authorize a correction or prove progress,
+            // but it must still exclude choices that were already attempted.
+            hide_choices(
+                available,
+                choices,
+                phase
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, wanted)| {
+                        self.attempted_choices
+                            .contains(&ChoiceSlot::Requested {
+                                phase: self.phase,
+                                index,
+                            })
+                            .then_some(wanted)
+                    }),
+            );
             if let Some(bound) = bind_choices(phase, choices) {
                 if !searched {
                     self.choice_reservation =
                         reserve_choices(self.phase, self.document.as_ref(), choices, &bound);
                 }
                 self.governed = true;
-                available.retain(|action| {
-                    !contradicts(action, &bound)
-                        && !bound.iter().enumerate().any(|(index, item)| {
-                            item.target == action.target
-                                && self.attempted_choices.contains(&ChoiceSlot::Requested {
-                                    phase: self.phase,
-                                    index,
-                                })
-                        })
-                });
+                available.retain(|action| !contradicts(action, &bound));
                 if let Some(open) = &phase.open
                     && !bound.iter().all(|item| item.current_matches)
                 {
@@ -699,7 +732,7 @@ impl Preparation {
         if let Some(reservation) = &self.choice_reservation
             && reservation.phase == self.phase
             && Some(&reservation.document) == self.document.as_ref()
-            && reservation.action_index(action).is_some()
+            && reservation.matches_action(action)
         {
             return Some(ActionPrecondition::Controls(
                 reservation
@@ -792,25 +825,46 @@ impl Preparation {
         }
         // A lost acknowledgement or a reset control cannot prove that the
         // handler did nothing. Only consume an attempt once input has started.
-        let choice_progress = self.choice_reservation.take().and_then(|reservation| {
-            let index = reservation.action_index(action)?;
-            self.attempted_choices.insert(ChoiceSlot::Requested {
-                phase: reservation.phase,
-                index,
-            });
-            (completed && reservation.phase == self.phase && ordinary(snapshot, action))
-                .then_some(reservation)
-        });
-        if let Some((minutes, condition)) = &self.time_condition {
-            if action.operation == "select" && action.target == condition.select_target {
-                self.attempted_choices
-                    .insert(ChoiceSlot::EarliestTime(*minutes));
-            } else if action.operation == "click" && action.target == condition.checkbox_target {
-                self.attempted_choices.insert(ChoiceSlot::TimeCheckbox);
-            } else if self.is_same_form_submit(snapshot, action, condition) {
-                self.time_consumed = true;
-                self.time_active = false;
+        let target = choices.iter().find(|choice| choice["id"] == action.target);
+        if let Some(phase) = self.phases.get(self.phase)
+            && matches!(action.operation.as_str(), "click" | "select")
+            && let Some(target) = target
+        {
+            for (index, wanted) in phase.choices.iter().enumerate() {
+                if bind_choice(wanted, std::slice::from_ref(target))
+                    .is_some_and(|choice| choice.matches_action(action))
+                {
+                    self.attempted_choices.insert(ChoiceSlot::Requested {
+                        phase: self.phase,
+                        index,
+                    });
+                }
             }
+        }
+        // Only an acknowledged dispatch on a full binding can establish
+        // phase progress. Intervening input invalidates it, a wait does not.
+        if action.operation != "wait" {
+            self.awaiting_choice = self.choice_reservation.take().filter(|reservation| {
+                completed
+                    && reservation.phase == self.phase
+                    && self.phase + 1 < self.phases.len()
+                    && self.phases[self.phase].is_choice_only()
+                    && reservation.matches_action(action)
+                    && ordinary(snapshot, action)
+            });
+        }
+        if let Some((_, condition)) = &self.time_condition
+            && self.is_same_form_submit(snapshot, action, condition)
+        {
+            self.time_consumed = true;
+            self.time_active = false;
+        } else if let Some(intent) = &self.time
+            && !self.time_consumed
+            && (self.time_active || matches!(intent.activation, TimeActivation::Initial))
+            && let Some(target) = target
+            && let Some(slot) = intent.dispatched_slot(target, action)
+        {
+            self.attempted_choices.insert(slot);
         }
         if action.operation == "fill"
             && let Some(phase) = self.phases.get(self.phase)
@@ -823,9 +877,7 @@ impl Preparation {
                 }
             }
         }
-        let label = choices
-            .iter()
-            .find(|choice| choice["id"] == action.target)
+        let label = target
             .and_then(|choice| choice["label"].as_str())
             .unwrap_or_default();
         self.pending = if completed {
@@ -834,7 +886,6 @@ impl Preparation {
                 action: action.clone(),
                 label: label.to_owned(),
                 link,
-                choice_progress,
                 explicit_open,
             })
         } else {
@@ -1432,6 +1483,27 @@ fn parse_ordered_choice(body: &str) -> Option<Phase> {
     })
 }
 
+// A leading open followed directly by a requested edit has the same
+// sequencing requirement as an explicit "then".
+fn split_open_edit(text: &str) -> impl Iterator<Item = &str> {
+    let text = text.trim();
+    let parts = strip_verb(text, "open ").and_then(|_| {
+        [" and ", ", "]
+            .into_iter()
+            .filter_map(|separator| text.split_once(separator))
+            .find(|(open, edit)| {
+                open.len() > "open ".len()
+                    && [
+                        "replace ", "search ", "choose ", "select ", "enable ", "turn on ",
+                    ]
+                    .iter()
+                    .any(|verb| strip_verb(edit, verb).is_some())
+            })
+    });
+    let (first, next) = parts.map_or((text, None), |(open, edit)| (open, Some(edit)));
+    std::iter::once(first).chain(next)
+}
+
 fn parse_phase(text: &str, values: &Map<String, Value>) -> Option<Phase> {
     let text = text.trim().trim_end_matches(['.', ',']);
     let mut phase = Phase::default();
@@ -1844,58 +1916,79 @@ fn bind_field<'a>(
     candidates.pop()
 }
 
+fn hide_choices<'a>(
+    available: &mut Vec<Action>,
+    choices: &[Value],
+    requested: impl Iterator<Item = &'a String>,
+) {
+    let mut hidden = HashSet::new();
+    for wanted in requested {
+        for control in choices {
+            if let Some(bound) = bind_choice(wanted, std::slice::from_ref(control)) {
+                hidden.insert(bound.target);
+            }
+        }
+    }
+    if !hidden.is_empty() {
+        available.retain(|action| !hidden.contains(&action.target));
+    }
+}
+
+fn bind_choice(wanted: &str, choices: &[Value]) -> Option<ExactChoice> {
+    let mut matches = Vec::new();
+    for choice in choices {
+        if choice["tag"] == "SELECT"
+            && choice["operation"] == "select"
+            && choice["multiple"] != true
+        {
+            for option in choice["options"].as_array().into_iter().flatten() {
+                if option["label"]
+                    .as_str()
+                    .is_some_and(|label| label.eq_ignore_ascii_case(wanted))
+                    && option["disabled"] != true
+                    && let Some(value) = option["value"].as_str().filter(|value| !value.is_empty())
+                {
+                    if choice["options"]
+                        .as_array()?
+                        .iter()
+                        .filter(|option| option["value"] == value)
+                        .count()
+                        != 1
+                    {
+                        return None;
+                    }
+                    matches.push(ExactChoice {
+                        target: choice["id"].as_str()?.to_owned(),
+                        value: Some(value.to_owned()),
+                        current_matches: choice["current"] == value,
+                    });
+                }
+            }
+        } else if choice["label"]
+            .as_str()
+            .is_some_and(|label| label.eq_ignore_ascii_case(wanted))
+            && let Some(checked) = native_checkbox_state(choice)
+        {
+            matches.push(ExactChoice {
+                target: choice["id"].as_str()?.to_owned(),
+                value: None,
+                current_matches: checked,
+            });
+        }
+    }
+    if matches.len() != 1 {
+        return None;
+    }
+    matches.pop()
+}
+
 fn bind_choices(phase: &Phase, choices: &[Value]) -> Option<Vec<ExactChoice>> {
     if phase.choices.is_empty() {
         return None;
     }
     let mut bound = Vec::new();
     for wanted in &phase.choices {
-        let mut matches = Vec::new();
-        for choice in choices {
-            if choice["tag"] == "SELECT"
-                && choice["operation"] == "select"
-                && choice["multiple"] != true
-            {
-                for option in choice["options"].as_array().into_iter().flatten() {
-                    if option["label"]
-                        .as_str()
-                        .is_some_and(|label| label.eq_ignore_ascii_case(wanted))
-                        && option["disabled"] != true
-                        && let Some(value) =
-                            option["value"].as_str().filter(|value| !value.is_empty())
-                    {
-                        if choice["options"]
-                            .as_array()?
-                            .iter()
-                            .filter(|option| option["value"] == value)
-                            .count()
-                            != 1
-                        {
-                            return None;
-                        }
-                        matches.push(ExactChoice {
-                            target: choice["id"].as_str()?.to_owned(),
-                            value: Some(value.to_owned()),
-                            current_matches: choice["current"] == value,
-                        });
-                    }
-                }
-            } else if choice["label"]
-                .as_str()
-                .is_some_and(|label| label.eq_ignore_ascii_case(wanted))
-                && let Some(checked) = native_checkbox_state(choice)
-            {
-                matches.push(ExactChoice {
-                    target: choice["id"].as_str()?.to_owned(),
-                    value: None,
-                    current_matches: checked,
-                });
-            }
-        }
-        if matches.len() != 1 {
-            return None;
-        }
-        let matched = matches.pop()?;
+        let matched = bind_choice(wanted, choices)?;
         if bound
             .iter()
             .any(|previous: &ExactChoice| previous.target == matched.target)
@@ -1905,6 +1998,33 @@ fn bind_choices(phase: &Phase, choices: &[Value]) -> Option<Vec<ExactChoice>> {
         bound.push(matched);
     }
     Some(bound)
+}
+
+impl TimeIntent {
+    // A model can act on one control before its companion becomes visible.
+    // Record the logical choice without using a partial pair to authorize input.
+    fn dispatched_slot(&self, target: &Value, action: &Action) -> Option<ChoiceSlot> {
+        match action.operation.as_str() {
+            "click"
+                if native_checkbox_state(target) == Some(false)
+                    && target["label"]
+                        .as_str()?
+                        .eq_ignore_ascii_case(&self.checkbox) =>
+            {
+                Some(ChoiceSlot::TimeCheckbox)
+            }
+            "select" if target["tag"] == "SELECT" => {
+                let value = action.value.as_deref()?;
+                let option = target["options"]
+                    .as_array()?
+                    .iter()
+                    .find(|option| option["value"] == value)?;
+                let minutes = parse_minutes(option["label"].as_str()?)?;
+                (minutes > self.after).then_some(ChoiceSlot::EarliestTime(minutes))
+            }
+            _ => None,
+        }
+    }
 }
 
 fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<(u16, FormActionPrecondition)> {
@@ -2010,11 +2130,8 @@ fn contradicts(action: &Action, bound: &[ExactChoice]) -> bool {
 
 fn correction(snapshot: &Value, actions: &[Action], bound: &[ExactChoice]) -> Option<Action> {
     for desired in bound.iter().filter(|desired| !desired.current_matches) {
-        if let Some(action) = actions.iter().find(|action| {
-            action.target == desired.target
-                && action.value == desired.value
-                && matches!(action.operation.as_str(), "click" | "select")
-        }) && ordinary(snapshot, action)
+        if let Some(action) = actions.iter().find(|action| desired.matches_action(action))
+            && ordinary(snapshot, action)
         {
             return Some(action.clone());
         }

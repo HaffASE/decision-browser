@@ -354,15 +354,18 @@ and live precondition checks. Preparation grants no implicit approval. A
 fallback to model choice keeps the task's origin, budget and binding limits,
 including submission restrictions already established for a requested form.
 
-An explicit `Open … then …` requires an observed link transition before the
-next phase can prepare input. Unsupported combinations such as `Open Bob and
-replace Name with Grace` fall back to the model. For supplied and generated
-text, the browser checks the focused field before selecting text and again
-after key release, before insertion.
+For `Open Bob then replace Name with Grace`, `Open Bob and replace Name with
+Grace` and `Open Bob, choose Email`, the requested edit stays out of both
+preparation and the model's menu until the named link leads to the expected
+URL in a new document. For supplied and generated text, the browser checks
+the focused field before selecting text and again after key release, before
+insertion.
 
 Dispatch consumes each requested choice in its phase even if the control
-resets or the acknowledgement is lost. A later explicit phase may request
-the same choice again. For a changing schedule, a different earliest time
+resets, another control disappears or the acknowledgement is lost. A later
+explicit phase may request the same choice again. An acknowledged choice
+can be confirmed after waiting while the original binding remains intact.
+For a changing schedule, a different earliest time
 can be selected once. Changing only the option ID does not permit a retry.
 
 | Rule and source | Activation | Consumption, stopping and fallback |
