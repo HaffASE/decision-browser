@@ -5371,6 +5371,11 @@ mod tests {
                         const note = document.querySelector('#note');
                         const other = document.querySelector('#other');
                         const phase = {};
+                        if (phase === 'expand') {{
+                            note.setAttribute('role', 'combobox');
+                            note.setAttribute('aria-expanded', 'false');
+                            note.addEventListener('focus', () => note.setAttribute('aria-expanded', 'true'));
+                        }}
                         document.addEventListener('input', () => {{
                             document.documentElement.dataset.inputs = String(
                                 Number(document.documentElement.dataset.inputs) + 1);
@@ -5395,8 +5400,14 @@ mod tests {
                     None,
                     &|| Ok(()),
                 );
-                if phase == "resize" {
+                if matches!(phase, "resize" | "expand") {
                     result?;
+                    if phase == "expand" {
+                        assert_eq!(
+                            page.eval("document.activeElement.getAttribute('aria-expanded')")?,
+                            "true"
+                        );
+                    }
                     assert_eq!(
                         page.eval("document.querySelector('#note').value")?,
                         "supplied value"
@@ -5440,6 +5451,12 @@ mod tests {
     #[ignore = "requires installed sandboxed Chrome"]
     fn supplied_fill_allows_native_resize_on_focus() -> BrowserResult<()> {
         supplied_fill_focus_fixture("resize")
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn supplied_fill_allows_combobox_expansion_on_focus() -> BrowserResult<()> {
+        supplied_fill_focus_fixture("expand")
     }
 
     #[test]

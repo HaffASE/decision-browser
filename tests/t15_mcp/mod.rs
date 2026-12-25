@@ -1874,31 +1874,49 @@ impl Page {
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
 fn db1_open_before_edit_only_changes_the_destination() {
-    for (goal, values, field, edit, expected) in [
+    let name = r#"<label>Name <input value="Alice"></label>"#;
+    let email = r#"<label><input type="checkbox">Email</label>"#;
+    for (goal, values, field, decisions, expected) in [
         (
             "Open Bob and replace Name with Grace.",
             json!({"Name":"Grace"}),
-            r#"<label>Name <input value="Alice"></label>"#,
-            r#"Fill "Name""#,
+            name,
+            vec![r#"Fill "Name""#, r#"Click "Bob""#],
             json!("Grace"),
         ),
         (
             "Open Bob, choose Email.",
             json!({}),
-            r#"<label><input type="checkbox">Email</label>"#,
-            r#"Check "Email""#,
+            email,
+            vec![r#"Check "Email""#, r#"Click "Bob""#],
+            json!(true),
+        ),
+        // For supported phases the model only navigates. Preparation must
+        // rebind the requested control on the destination before editing.
+        (
+            "Open Bob then replace Name with Grace.",
+            json!({"Name":"Grace"}),
+            name,
+            vec![r#"Click "Bob""#],
+            json!("Grace"),
+        ),
+        (
+            "Open Bob then choose Email.",
+            json!({}),
+            email,
+            vec![r#"Click "Bob""#],
             json!(true),
         ),
     ] {
-        // Both cards offer the same field. Record actual input, including any
-        // premature edit that a subsequent navigation would hide.
+        // Both cards offer the same field. Even a model preferring the edit
+        // must never get that action before navigation.
         let page = Page::new(&format!(
             r#"<!doctype html>{field}<a href="/bob">Bob</a>
             <script>document.addEventListener('input', ({{target}}) =>
                 fetch('/event', {{method:'POST', body:JSON.stringify([location.pathname,
                     target.type === 'checkbox' ? target.checked : target.value])}}))</script>"#
         ));
-        let adapter = Adapter::priorities(vec![r#"Click "Bob""#, edit]);
+        let adapter = Adapter::priorities(decisions);
         let mut request = page.request(goal, values);
         request["checks"] = json!([]);
         let result = run(&mut adapter.client(), request, &[]).result;
@@ -1908,6 +1926,29 @@ fn db1_open_before_edit_only_changes_the_destination() {
             "{goal}: {result}"
         );
         assert_eq!(result["terminal"], "completed_unverified", "{result}");
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn db3_focus_redirect_reports_partial_dispatch_without_inserting_text() {
+    for event in ["focus", "keyup"] {
+        let page = Page::new(&format!(
+            r#"<!doctype html><input aria-label="Search" on{event}="document.querySelector('textarea').focus()">
+            <textarea aria-label="Notes"></textarea>
+            <script>document.addEventListener('input', () => fetch('/event', {{method:'POST',body:'true'}}))</script>"#
+        ));
+        let adapter = Adapter::priorities(vec![]);
+        let mut request = page.request("Search for rings.", json!({"Search":"rings"}));
+        request["checks"] = json!([]);
+        let result = run(&mut adapter.client(), request, &[]).result;
+        assert_eq!(result["terminal"], "outcome_unknown", "{event}: {result}");
+        assert_eq!(
+            result["reason"], "action_outcome_unknown",
+            "{event}: {result}"
+        );
+        assert_eq!(result["usage"]["steps"], 1);
+        assert!(page.events.lock().unwrap().is_empty());
     }
 }
 

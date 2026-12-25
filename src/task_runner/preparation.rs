@@ -2404,7 +2404,90 @@ mod tests {
             "Open Bob then replace Name with Grace.",
         ] {
             let mut prep = new(goal, &values);
-            assert!(choose(&mut prep, &snapshot, &values).0.is_none(), "{goal}");
+            let (selected, menu) = choose(&mut prep, &snapshot, &values);
+            assert!(selected.is_none(), "{goal}");
+            let blocked = if goal.contains("Email") {
+                "email"
+            } else if goal.contains("rings") {
+                "query"
+            } else {
+                "name"
+            };
+            assert!(
+                !menu.iter().any(|action| action.target == blocked),
+                "{goal}"
+            );
+        }
+    }
+
+    #[test]
+    fn db2_attempted_choice_stays_hidden_if_another_control_disappears() {
+        let values = json!({});
+        let mut prep = new("Select Weekly and Email.", &values);
+        let delivery = select("delivery", "Delivery", "Daily", &["Daily", "Weekly"]);
+        let initial = page(json!([delivery, checkbox("email", "Email", false)]));
+        let first = choose(&mut prep, &initial, &values).0.unwrap();
+        assert_eq!(first.target, "delivery");
+        prep.dispatched(&initial, &first, true);
+        let partial = page(json!([delivery]));
+        let (selected, menu) = choose(&mut prep, &partial, &values);
+        assert!(selected.is_none());
+        assert!(!menu.iter().any(|action| action.target == "delivery"));
+    }
+
+    #[test]
+    fn db2_model_choice_before_the_other_control_appears_is_not_repeated() {
+        let values = json!({});
+        let alerts = checkbox("alerts", "Alerts", false);
+        let email = checkbox("email", "Email", false);
+        for completed in [false, true] {
+            let mut prep = new("Enable Alerts and Email.", &values);
+            let initial = page(json!([alerts]));
+            let (selected, menu) = choose(&mut prep, &initial, &values);
+            assert!(selected.is_none());
+            let first = menu
+                .iter()
+                .find(|action| action.target == "alerts")
+                .unwrap();
+            prep.dispatched(&initial, first, completed);
+            let changed = page(json!([alerts, email]));
+            let (next, menu) = choose(&mut prep, &changed, &values);
+            assert_eq!(next.unwrap().target, "email");
+            assert!(!menu.iter().any(|action| action.target == "alerts"));
+        }
+    }
+
+    #[test]
+    fn db2_late_confirmation_allows_only_the_next_explicit_phase() {
+        let values = json!({});
+        let goal = "Select A, then select B, then select A.";
+        let initial = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
+        let confirmed = page(json!([select("mode", "Mode", "B", &["A", "B"])]));
+        for changed_binding in [false, true] {
+            let mut prep = new(goal, &values);
+            let first = choose(&mut prep, &initial, &values).0.unwrap();
+            assert_eq!(first.value.as_deref(), Some("B"));
+            prep.dispatched(&initial, &first, true);
+            let (selected, menu) = choose(&mut prep, &initial, &values);
+            assert!(selected.is_none());
+            assert!(!menu.iter().any(|action| action.target == "mode"));
+            let wait = menu
+                .iter()
+                .find(|action| action.operation == "wait")
+                .unwrap();
+            prep.dispatched(&initial, wait, true);
+            if changed_binding {
+                let replacement = page(json!([select("other", "Mode", "B", &["A", "B"])]));
+                assert!(choose(&mut prep, &replacement, &values).0.is_none());
+                assert!(choose(&mut prep, &confirmed, &values).0.is_none());
+                assert_eq!(prep.phase, 1);
+            } else {
+                let next = choose(&mut prep, &confirmed, &values).0.unwrap();
+                assert_eq!(prep.phase, 2);
+                assert_eq!(next.value.as_deref(), Some("A"));
+                prep.dispatched(&confirmed, &next, true);
+                assert!(choose(&mut prep, &initial, &values).0.is_none());
+            }
         }
     }
 
