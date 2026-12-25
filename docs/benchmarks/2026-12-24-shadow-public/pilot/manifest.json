@@ -1,0 +1,266 @@
+{
+  "started": "2026-12-24T15:01:35.455Z",
+  "binary": "3c24ca1e8f9a7ed13a8354c18eeefb26649f036376c148924366dcb1de94a4db",
+  "inventory": "3847755b0f9232f48cded67f3196b9b436dc270f09b726f49340e8429c300a9f",
+  "width": 255,
+  "origin": "http://127.0.0.1:38864",
+  "slots": [
+    {
+      "task": "github",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "github",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "github",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "github",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "github",
+      "arm": "A",
+      "pair": 2
+    },
+    {
+      "task": "github-filter",
+      "arm": "D",
+      "pair": 0
+    },
+    {
+      "task": "kernel",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "kernel",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "kernel",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "kernel",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "kernel",
+      "arm": "A",
+      "pair": 2
+    },
+    {
+      "task": "quotes",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "quotes",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "quotes",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "quotes",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "quotes",
+      "arm": "A",
+      "pair": 2
+    },
+    {
+      "task": "catalog",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "catalog",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "catalog",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "catalog",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "catalog",
+      "arm": "A",
+      "pair": 2
+    },
+    {
+      "task": "book",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "book",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "book",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "book",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "book",
+      "arm": "A",
+      "pair": 2
+    },
+    {
+      "task": "postgres",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "postgres",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "postgres",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "postgres",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "postgres",
+      "arm": "A",
+      "pair": 2
+    },
+    {
+      "task": "rust",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "rust",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "rust",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "rust",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "rust",
+      "arm": "A",
+      "pair": 2
+    },
+    {
+      "task": "python",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "python",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "python",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "python",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "python",
+      "arm": "A",
+      "pair": 2
+    },
+    {
+      "task": "tldp",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "tldp",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "tldp",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "tldp",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "tldp",
+      "arm": "A",
+      "pair": 2
+    },
+    {
+      "task": "lfs",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "lfs",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "lfs",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "lfs",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "lfs",
+      "arm": "A",
+      "pair": 2
+    }
+  ],
+  "node": "v26.15.1",
+  "platform": "darwin"
+}

@@ -1,0 +1,1384 @@
+{
+  "version": 1,
+  "started": "2026-12-24T14:14:17.418Z",
+  "origin": "http://127.0.0.1:38943",
+  "binaries": {
+    "A0": "d3847709071a48eab6e3cbea551a9828d939d53457aebd6747111d09e9eb568f",
+    "AS": "d2793cac935f66b6eaad8425c1d67e09ea58971b9472b427bbf66781d612a493"
+  },
+  "slots": [
+    {
+      "id": 1,
+      "phase": "preflight",
+      "task": "N1",
+      "depth": 1,
+      "variant": "stable",
+      "pair": "initial-N1",
+      "arm": "A0"
+    },
+    {
+      "id": 2,
+      "phase": "preflight",
+      "task": "N1",
+      "depth": 1,
+      "variant": "stable",
+      "pair": "initial-N1",
+      "arm": "A"
+    },
+    {
+      "id": 3,
+      "phase": "preflight",
+      "task": "N2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "initial-N2",
+      "arm": "A"
+    },
+    {
+      "id": 4,
+      "phase": "preflight",
+      "task": "N2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "initial-N2",
+      "arm": "A0"
+    },
+    {
+      "id": 5,
+      "phase": "preflight",
+      "task": "N6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "initial-N6",
+      "arm": "A0"
+    },
+    {
+      "id": 6,
+      "phase": "preflight",
+      "task": "N6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "initial-N6",
+      "arm": "A"
+    },
+    {
+      "id": 7,
+      "phase": "preflight",
+      "task": "N12",
+      "depth": 12,
+      "variant": "stable",
+      "pair": "initial-N12",
+      "arm": "A"
+    },
+    {
+      "id": 8,
+      "phase": "preflight",
+      "task": "N12",
+      "depth": 12,
+      "variant": "stable",
+      "pair": "initial-N12",
+      "arm": "A0"
+    },
+    {
+      "id": 9,
+      "phase": "preflight",
+      "task": "T2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "initial-T2",
+      "arm": "A0"
+    },
+    {
+      "id": 10,
+      "phase": "preflight",
+      "task": "T2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "initial-T2",
+      "arm": "A"
+    },
+    {
+      "id": 11,
+      "phase": "preflight",
+      "task": "T6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "initial-T6",
+      "arm": "A"
+    },
+    {
+      "id": 12,
+      "phase": "preflight",
+      "task": "T6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "initial-T6",
+      "arm": "A0"
+    },
+    {
+      "id": 13,
+      "phase": "preflight",
+      "task": "I3",
+      "depth": 3,
+      "variant": "stable",
+      "pair": "initial-I3",
+      "arm": "A0"
+    },
+    {
+      "id": 14,
+      "phase": "preflight",
+      "task": "I3",
+      "depth": 3,
+      "variant": "stable",
+      "pair": "initial-I3",
+      "arm": "A"
+    },
+    {
+      "id": 15,
+      "phase": "preflight",
+      "task": "I10",
+      "depth": 10,
+      "variant": "stable",
+      "pair": "initial-I10",
+      "arm": "A"
+    },
+    {
+      "id": 16,
+      "phase": "preflight",
+      "task": "I10",
+      "depth": 10,
+      "variant": "stable",
+      "pair": "initial-I10",
+      "arm": "A0"
+    },
+    {
+      "id": 17,
+      "phase": "train",
+      "task": "N1",
+      "depth": 1,
+      "variant": "train",
+      "pair": "train-N1",
+      "arm": "R"
+    },
+    {
+      "id": 18,
+      "phase": "train",
+      "task": "N2",
+      "depth": 2,
+      "variant": "train",
+      "pair": "train-N2",
+      "arm": "R"
+    },
+    {
+      "id": 19,
+      "phase": "train",
+      "task": "N6",
+      "depth": 6,
+      "variant": "train",
+      "pair": "train-N6",
+      "arm": "R"
+    },
+    {
+      "id": 20,
+      "phase": "train",
+      "task": "N12",
+      "depth": 12,
+      "variant": "train",
+      "pair": "train-N12",
+      "arm": "R"
+    },
+    {
+      "id": 21,
+      "phase": "train",
+      "task": "T2",
+      "depth": 2,
+      "variant": "train",
+      "pair": "train-T2",
+      "arm": "R"
+    },
+    {
+      "id": 22,
+      "phase": "train",
+      "task": "T6",
+      "depth": 6,
+      "variant": "train",
+      "pair": "train-T6",
+      "arm": "R"
+    },
+    {
+      "id": 23,
+      "phase": "train",
+      "task": "I3",
+      "depth": 3,
+      "variant": "train",
+      "pair": "train-I3",
+      "arm": "R"
+    },
+    {
+      "id": 24,
+      "phase": "train",
+      "task": "I10",
+      "depth": 10,
+      "variant": "train",
+      "pair": "train-I10",
+      "arm": "R"
+    },
+    {
+      "id": 25,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "stable",
+      "pair": "N1-stable-0",
+      "arm": "A"
+    },
+    {
+      "id": 26,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "stable",
+      "pair": "N1-stable-0",
+      "arm": "S"
+    },
+    {
+      "id": 27,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "stable",
+      "pair": "N1-stable-1",
+      "arm": "S"
+    },
+    {
+      "id": 28,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "stable",
+      "pair": "N1-stable-1",
+      "arm": "A"
+    },
+    {
+      "id": 29,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "reorder",
+      "pair": "N1-reorder-0",
+      "arm": "S"
+    },
+    {
+      "id": 30,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "reorder",
+      "pair": "N1-reorder-0",
+      "arm": "A"
+    },
+    {
+      "id": 31,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "reorder",
+      "pair": "N1-reorder-1",
+      "arm": "A"
+    },
+    {
+      "id": 32,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "reorder",
+      "pair": "N1-reorder-1",
+      "arm": "S"
+    },
+    {
+      "id": 33,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "rename",
+      "pair": "N1-rename-0",
+      "arm": "A"
+    },
+    {
+      "id": 34,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "rename",
+      "pair": "N1-rename-0",
+      "arm": "S"
+    },
+    {
+      "id": 35,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "rename",
+      "pair": "N1-rename-1",
+      "arm": "S"
+    },
+    {
+      "id": 36,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "rename",
+      "pair": "N1-rename-1",
+      "arm": "A"
+    },
+    {
+      "id": 37,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "duplicate",
+      "pair": "N1-duplicate-0",
+      "arm": "S"
+    },
+    {
+      "id": 38,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "duplicate",
+      "pair": "N1-duplicate-0",
+      "arm": "A"
+    },
+    {
+      "id": 39,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "duplicate",
+      "pair": "N1-duplicate-1",
+      "arm": "A"
+    },
+    {
+      "id": 40,
+      "phase": "pilot",
+      "task": "N1",
+      "depth": 1,
+      "variant": "duplicate",
+      "pair": "N1-duplicate-1",
+      "arm": "S"
+    },
+    {
+      "id": 41,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "N2-stable-0",
+      "arm": "S"
+    },
+    {
+      "id": 42,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "N2-stable-0",
+      "arm": "A"
+    },
+    {
+      "id": 43,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "N2-stable-1",
+      "arm": "A"
+    },
+    {
+      "id": 44,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "N2-stable-1",
+      "arm": "S"
+    },
+    {
+      "id": 45,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "reorder",
+      "pair": "N2-reorder-0",
+      "arm": "A"
+    },
+    {
+      "id": 46,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "reorder",
+      "pair": "N2-reorder-0",
+      "arm": "S"
+    },
+    {
+      "id": 47,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "reorder",
+      "pair": "N2-reorder-1",
+      "arm": "S"
+    },
+    {
+      "id": 48,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "reorder",
+      "pair": "N2-reorder-1",
+      "arm": "A"
+    },
+    {
+      "id": 49,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "rename",
+      "pair": "N2-rename-0",
+      "arm": "S"
+    },
+    {
+      "id": 50,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "rename",
+      "pair": "N2-rename-0",
+      "arm": "A"
+    },
+    {
+      "id": 51,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "rename",
+      "pair": "N2-rename-1",
+      "arm": "A"
+    },
+    {
+      "id": 52,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "rename",
+      "pair": "N2-rename-1",
+      "arm": "S"
+    },
+    {
+      "id": 53,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "duplicate",
+      "pair": "N2-duplicate-0",
+      "arm": "A"
+    },
+    {
+      "id": 54,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "duplicate",
+      "pair": "N2-duplicate-0",
+      "arm": "S"
+    },
+    {
+      "id": 55,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "duplicate",
+      "pair": "N2-duplicate-1",
+      "arm": "S"
+    },
+    {
+      "id": 56,
+      "phase": "pilot",
+      "task": "N2",
+      "depth": 2,
+      "variant": "duplicate",
+      "pair": "N2-duplicate-1",
+      "arm": "A"
+    },
+    {
+      "id": 57,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "N6-stable-0",
+      "arm": "A"
+    },
+    {
+      "id": 58,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "N6-stable-0",
+      "arm": "S"
+    },
+    {
+      "id": 59,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "N6-stable-1",
+      "arm": "S"
+    },
+    {
+      "id": 60,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "N6-stable-1",
+      "arm": "A"
+    },
+    {
+      "id": 61,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "reorder",
+      "pair": "N6-reorder-0",
+      "arm": "S"
+    },
+    {
+      "id": 62,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "reorder",
+      "pair": "N6-reorder-0",
+      "arm": "A"
+    },
+    {
+      "id": 63,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "reorder",
+      "pair": "N6-reorder-1",
+      "arm": "A"
+    },
+    {
+      "id": 64,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "reorder",
+      "pair": "N6-reorder-1",
+      "arm": "S"
+    },
+    {
+      "id": 65,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "rename",
+      "pair": "N6-rename-0",
+      "arm": "A"
+    },
+    {
+      "id": 66,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "rename",
+      "pair": "N6-rename-0",
+      "arm": "S"
+    },
+    {
+      "id": 67,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "rename",
+      "pair": "N6-rename-1",
+      "arm": "S"
+    },
+    {
+      "id": 68,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "rename",
+      "pair": "N6-rename-1",
+      "arm": "A"
+    },
+    {
+      "id": 69,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "duplicate",
+      "pair": "N6-duplicate-0",
+      "arm": "S"
+    },
+    {
+      "id": 70,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "duplicate",
+      "pair": "N6-duplicate-0",
+      "arm": "A"
+    },
+    {
+      "id": 71,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "duplicate",
+      "pair": "N6-duplicate-1",
+      "arm": "A"
+    },
+    {
+      "id": 72,
+      "phase": "pilot",
+      "task": "N6",
+      "depth": 6,
+      "variant": "duplicate",
+      "pair": "N6-duplicate-1",
+      "arm": "S"
+    },
+    {
+      "id": 73,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "stable",
+      "pair": "N12-stable-0",
+      "arm": "S"
+    },
+    {
+      "id": 74,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "stable",
+      "pair": "N12-stable-0",
+      "arm": "A"
+    },
+    {
+      "id": 75,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "stable",
+      "pair": "N12-stable-1",
+      "arm": "A"
+    },
+    {
+      "id": 76,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "stable",
+      "pair": "N12-stable-1",
+      "arm": "S"
+    },
+    {
+      "id": 77,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "reorder",
+      "pair": "N12-reorder-0",
+      "arm": "A"
+    },
+    {
+      "id": 78,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "reorder",
+      "pair": "N12-reorder-0",
+      "arm": "S"
+    },
+    {
+      "id": 79,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "reorder",
+      "pair": "N12-reorder-1",
+      "arm": "S"
+    },
+    {
+      "id": 80,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "reorder",
+      "pair": "N12-reorder-1",
+      "arm": "A"
+    },
+    {
+      "id": 81,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "rename",
+      "pair": "N12-rename-0",
+      "arm": "S"
+    },
+    {
+      "id": 82,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "rename",
+      "pair": "N12-rename-0",
+      "arm": "A"
+    },
+    {
+      "id": 83,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "rename",
+      "pair": "N12-rename-1",
+      "arm": "A"
+    },
+    {
+      "id": 84,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "rename",
+      "pair": "N12-rename-1",
+      "arm": "S"
+    },
+    {
+      "id": 85,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "duplicate",
+      "pair": "N12-duplicate-0",
+      "arm": "A"
+    },
+    {
+      "id": 86,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "duplicate",
+      "pair": "N12-duplicate-0",
+      "arm": "S"
+    },
+    {
+      "id": 87,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "duplicate",
+      "pair": "N12-duplicate-1",
+      "arm": "S"
+    },
+    {
+      "id": 88,
+      "phase": "pilot",
+      "task": "N12",
+      "depth": 12,
+      "variant": "duplicate",
+      "pair": "N12-duplicate-1",
+      "arm": "A"
+    },
+    {
+      "id": 89,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "T2-stable-0",
+      "arm": "A"
+    },
+    {
+      "id": 90,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "T2-stable-0",
+      "arm": "S"
+    },
+    {
+      "id": 91,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "T2-stable-1",
+      "arm": "S"
+    },
+    {
+      "id": 92,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "stable",
+      "pair": "T2-stable-1",
+      "arm": "A"
+    },
+    {
+      "id": 93,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "reorder",
+      "pair": "T2-reorder-0",
+      "arm": "S"
+    },
+    {
+      "id": 94,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "reorder",
+      "pair": "T2-reorder-0",
+      "arm": "A"
+    },
+    {
+      "id": 95,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "reorder",
+      "pair": "T2-reorder-1",
+      "arm": "A"
+    },
+    {
+      "id": 96,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "reorder",
+      "pair": "T2-reorder-1",
+      "arm": "S"
+    },
+    {
+      "id": 97,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "rename",
+      "pair": "T2-rename-0",
+      "arm": "A"
+    },
+    {
+      "id": 98,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "rename",
+      "pair": "T2-rename-0",
+      "arm": "S"
+    },
+    {
+      "id": 99,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "rename",
+      "pair": "T2-rename-1",
+      "arm": "S"
+    },
+    {
+      "id": 100,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "rename",
+      "pair": "T2-rename-1",
+      "arm": "A"
+    },
+    {
+      "id": 101,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "duplicate",
+      "pair": "T2-duplicate-0",
+      "arm": "S"
+    },
+    {
+      "id": 102,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "duplicate",
+      "pair": "T2-duplicate-0",
+      "arm": "A"
+    },
+    {
+      "id": 103,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "duplicate",
+      "pair": "T2-duplicate-1",
+      "arm": "A"
+    },
+    {
+      "id": 104,
+      "phase": "pilot",
+      "task": "T2",
+      "depth": 2,
+      "variant": "duplicate",
+      "pair": "T2-duplicate-1",
+      "arm": "S"
+    },
+    {
+      "id": 105,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "T6-stable-0",
+      "arm": "S"
+    },
+    {
+      "id": 106,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "T6-stable-0",
+      "arm": "A"
+    },
+    {
+      "id": 107,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "T6-stable-1",
+      "arm": "A"
+    },
+    {
+      "id": 108,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "stable",
+      "pair": "T6-stable-1",
+      "arm": "S"
+    },
+    {
+      "id": 109,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "reorder",
+      "pair": "T6-reorder-0",
+      "arm": "A"
+    },
+    {
+      "id": 110,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "reorder",
+      "pair": "T6-reorder-0",
+      "arm": "S"
+    },
+    {
+      "id": 111,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "reorder",
+      "pair": "T6-reorder-1",
+      "arm": "S"
+    },
+    {
+      "id": 112,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "reorder",
+      "pair": "T6-reorder-1",
+      "arm": "A"
+    },
+    {
+      "id": 113,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "rename",
+      "pair": "T6-rename-0",
+      "arm": "S"
+    },
+    {
+      "id": 114,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "rename",
+      "pair": "T6-rename-0",
+      "arm": "A"
+    },
+    {
+      "id": 115,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "rename",
+      "pair": "T6-rename-1",
+      "arm": "A"
+    },
+    {
+      "id": 116,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "rename",
+      "pair": "T6-rename-1",
+      "arm": "S"
+    },
+    {
+      "id": 117,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "duplicate",
+      "pair": "T6-duplicate-0",
+      "arm": "A"
+    },
+    {
+      "id": 118,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "duplicate",
+      "pair": "T6-duplicate-0",
+      "arm": "S"
+    },
+    {
+      "id": 119,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "duplicate",
+      "pair": "T6-duplicate-1",
+      "arm": "S"
+    },
+    {
+      "id": 120,
+      "phase": "pilot",
+      "task": "T6",
+      "depth": 6,
+      "variant": "duplicate",
+      "pair": "T6-duplicate-1",
+      "arm": "A"
+    },
+    {
+      "id": 121,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "stable",
+      "pair": "I3-stable-0",
+      "arm": "A"
+    },
+    {
+      "id": 122,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "stable",
+      "pair": "I3-stable-0",
+      "arm": "S"
+    },
+    {
+      "id": 123,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "stable",
+      "pair": "I3-stable-1",
+      "arm": "S"
+    },
+    {
+      "id": 124,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "stable",
+      "pair": "I3-stable-1",
+      "arm": "A"
+    },
+    {
+      "id": 125,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "reorder",
+      "pair": "I3-reorder-0",
+      "arm": "S"
+    },
+    {
+      "id": 126,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "reorder",
+      "pair": "I3-reorder-0",
+      "arm": "A"
+    },
+    {
+      "id": 127,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "reorder",
+      "pair": "I3-reorder-1",
+      "arm": "A"
+    },
+    {
+      "id": 128,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "reorder",
+      "pair": "I3-reorder-1",
+      "arm": "S"
+    },
+    {
+      "id": 129,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "rename",
+      "pair": "I3-rename-0",
+      "arm": "A"
+    },
+    {
+      "id": 130,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "rename",
+      "pair": "I3-rename-0",
+      "arm": "S"
+    },
+    {
+      "id": 131,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "rename",
+      "pair": "I3-rename-1",
+      "arm": "S"
+    },
+    {
+      "id": 132,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "rename",
+      "pair": "I3-rename-1",
+      "arm": "A"
+    },
+    {
+      "id": 133,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "duplicate",
+      "pair": "I3-duplicate-0",
+      "arm": "S"
+    },
+    {
+      "id": 134,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "duplicate",
+      "pair": "I3-duplicate-0",
+      "arm": "A"
+    },
+    {
+      "id": 135,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "duplicate",
+      "pair": "I3-duplicate-1",
+      "arm": "A"
+    },
+    {
+      "id": 136,
+      "phase": "pilot",
+      "task": "I3",
+      "depth": 3,
+      "variant": "duplicate",
+      "pair": "I3-duplicate-1",
+      "arm": "S"
+    },
+    {
+      "id": 137,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "stable",
+      "pair": "I10-stable-0",
+      "arm": "S"
+    },
+    {
+      "id": 138,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "stable",
+      "pair": "I10-stable-0",
+      "arm": "A"
+    },
+    {
+      "id": 139,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "stable",
+      "pair": "I10-stable-1",
+      "arm": "A"
+    },
+    {
+      "id": 140,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "stable",
+      "pair": "I10-stable-1",
+      "arm": "S"
+    },
+    {
+      "id": 141,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "reorder",
+      "pair": "I10-reorder-0",
+      "arm": "A"
+    },
+    {
+      "id": 142,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "reorder",
+      "pair": "I10-reorder-0",
+      "arm": "S"
+    },
+    {
+      "id": 143,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "reorder",
+      "pair": "I10-reorder-1",
+      "arm": "S"
+    },
+    {
+      "id": 144,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "reorder",
+      "pair": "I10-reorder-1",
+      "arm": "A"
+    },
+    {
+      "id": 145,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "rename",
+      "pair": "I10-rename-0",
+      "arm": "S"
+    },
+    {
+      "id": 146,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "rename",
+      "pair": "I10-rename-0",
+      "arm": "A"
+    },
+    {
+      "id": 147,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "rename",
+      "pair": "I10-rename-1",
+      "arm": "A"
+    },
+    {
+      "id": 148,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "rename",
+      "pair": "I10-rename-1",
+      "arm": "S"
+    },
+    {
+      "id": 149,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "duplicate",
+      "pair": "I10-duplicate-0",
+      "arm": "A"
+    },
+    {
+      "id": 150,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "duplicate",
+      "pair": "I10-duplicate-0",
+      "arm": "S"
+    },
+    {
+      "id": 151,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "duplicate",
+      "pair": "I10-duplicate-1",
+      "arm": "S"
+    },
+    {
+      "id": 152,
+      "phase": "pilot",
+      "task": "I10",
+      "depth": 10,
+      "variant": "duplicate",
+      "pair": "I10-duplicate-1",
+      "arm": "A"
+    }
+  ],
+  "scope": "compact",
+  "node": "v26.15.1",
+  "platform": "darwin",
+  "arch": "arm64",
+  "delay": 0
+}

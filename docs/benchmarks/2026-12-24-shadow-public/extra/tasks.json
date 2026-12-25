@@ -1,0 +1,98 @@
+[
+  {
+    "id": "github-issue",
+    "urls": [
+      "https://github.com/psf/requests/issues?q=is%3Aissue%20state%3Aopen%20label%3Abug",
+      "https://github.com/psf/requests/issues/6102"
+    ],
+    "labels": [
+      "HTTPDigestAuth fails on non-latin credentials"
+    ],
+    "request": {
+      "start_url": "https://github.com/psf/requests/issues?q=is%3Aissue%20state%3Aopen%20label%3Abug",
+      "goal": "Read public issue 6102 by opening its title from the list of open bugs.",
+      "mode": "isolated",
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://github.com/psf/requests/issues/6102"
+        },
+        {
+          "kind": "text",
+          "target": "h1 [data-testid=\"issue-title\"]",
+          "expected": "HTTPDigestAuth fails on non-latin credentials"
+        },
+        {
+          "kind": "visible",
+          "target": "h1 [data-testid=\"issue-title\"]",
+          "expected": true
+        }
+      ],
+      "privacy": {},
+      "values": {},
+      "limits": {
+        "max_seconds": 110,
+        "max_steps": 20,
+        "max_provider_calls": 18,
+        "max_stored_bytes": 1048576
+      }
+    }
+  },
+  {
+    "id": "catalog-ten",
+    "urls": [
+      "https://books.toscrape.com/",
+      "https://books.toscrape.com/catalogue/category/books/travel_2/index.html",
+      "https://books.toscrape.com/catalogue/category/books/mystery_3/index.html",
+      "https://books.toscrape.com/catalogue/category/books/historical-fiction_4/index.html",
+      "https://books.toscrape.com/catalogue/category/books/sequential-art_5/index.html",
+      "https://books.toscrape.com/catalogue/category/books/classics_6/index.html",
+      "https://books.toscrape.com/catalogue/category/books/philosophy_7/index.html",
+      "https://books.toscrape.com/catalogue/category/books/romance_8/index.html",
+      "https://books.toscrape.com/catalogue/category/books/womens-fiction_9/index.html",
+      "https://books.toscrape.com/catalogue/category/books/fiction_10/index.html",
+      "https://books.toscrape.com/catalogue/category/books/childrens_11/index.html"
+    ],
+    "labels": [
+      "Travel",
+      "Mystery",
+      "Historical Fiction",
+      "Sequential Art",
+      "Classics",
+      "Philosophy",
+      "Romance",
+      "Womens Fiction",
+      "Fiction",
+      "Childrens"
+    ],
+    "request": {
+      "start_url": "https://books.toscrape.com/",
+      "goal": "Open the public page by following these navigation links in order: Travel, Mystery, Historical Fiction, Sequential Art, Classics, Philosophy, Romance, Womens Fiction, Fiction, Childrens. Stop at Childrens.",
+      "mode": "isolated",
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://books.toscrape.com/catalogue/category/books/childrens_11/index.html"
+        },
+        {
+          "kind": "text",
+          "target": "h1",
+          "expected": "Childrens"
+        },
+        {
+          "kind": "visible",
+          "target": "h1",
+          "expected": true
+        }
+      ],
+      "privacy": {},
+      "values": {},
+      "limits": {
+        "max_seconds": 110,
+        "max_steps": 20,
+        "max_provider_calls": 18,
+        "max_stored_bytes": 1048576
+      }
+    }
+  }
+]

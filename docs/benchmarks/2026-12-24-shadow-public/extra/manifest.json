@@ -1,0 +1,67 @@
+{
+  "started": "2026-12-24T15:06:06.037Z",
+  "binary": "0f817b64313f3659273e3dc75b97bcb46f60f44114217227433f07db923ee200",
+  "inventory": "f7dcb8cb7ba37001ceab0878337bd17b4fe191a8b9ea8547cb49cc344e35bf2f",
+  "mode": "extra",
+  "sources": {
+    "run.mjs": "bb18d6cd4b992dbd5e8aeba14ac0654d9b4380061cab03a839d25c9ffce45d59",
+    "protocol.mjs": "adcf36b6a976ce31712ba17d051b76130a8b8cbf2784929a831311871d618fce",
+    "../verified-replay/client.mjs": "805a6f32325f3adfff80285d5412f2c2b94477c4aa9b3897f9bb367b1ddc663c"
+  },
+  "width": 255,
+  "origin": "http://127.0.0.1:38864",
+  "slots": [
+    {
+      "task": "github-issue",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "github-issue",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "github-issue",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "github-issue",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "github-issue",
+      "arm": "A",
+      "pair": 2
+    },
+    {
+      "task": "catalog-ten",
+      "arm": "R",
+      "pair": 0
+    },
+    {
+      "task": "catalog-ten",
+      "arm": "A",
+      "pair": 1
+    },
+    {
+      "task": "catalog-ten",
+      "arm": "S",
+      "pair": 1
+    },
+    {
+      "task": "catalog-ten",
+      "arm": "S",
+      "pair": 2
+    },
+    {
+      "task": "catalog-ten",
+      "arm": "A",
+      "pair": 2
+    }
+  ],
+  "node": "v26.15.1",
+  "platform": "darwin"
+}
