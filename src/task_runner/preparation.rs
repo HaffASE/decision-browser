@@ -2579,6 +2579,28 @@ mod tests {
     }
 
     #[test]
+    fn db2_opening_settings_does_not_consume_the_same_named_checkbox() {
+        let values = json!({});
+        let mut prep = new("Enable Alerts.", &values);
+        let initial = page(json!([button("show", "Alerts")]));
+        let (selected, menu) = choose(&mut prep, &initial, &values);
+        assert!(selected.is_none());
+        let show = menu.iter().find(|action| action.target == "show").unwrap();
+        prep.dispatched(&initial, show, true);
+        let expanded = page(json!([
+            button("show", "Alerts"),
+            checkbox("setting", "Alerts", false)
+        ]));
+        let check = choose(&mut prep, &expanded, &values).0.unwrap();
+        assert_eq!(check.target, "setting");
+        prep.dispatched(&expanded, &check, true);
+        let (next, menu) = choose(&mut prep, &expanded, &values);
+        assert!(next.is_none());
+        assert!(!menu.iter().any(|action| action.target == "setting"));
+        assert!(menu.iter().any(|action| action.target == "show"));
+    }
+
+    #[test]
     fn db2_consuming_a_choice_does_not_hide_a_same_named_link() {
         let values = json!({});
         let mut prep = new("Choose Alerts then open Alerts.", &values);
