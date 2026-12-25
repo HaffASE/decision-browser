@@ -1,7 +1,8 @@
 # Admission modes
 
 The server operator selects an admission mode at startup. MCP task arguments
-can request additional confirmation for a task while retaining that policy. Version 0.4.0 defaults to `task_scope` for
+can request additional confirmation for a task while retaining that policy.
+The 1.0.0 candidate keeps the `task_scope` default introduced in 0.4.0 for
 server startup and new managed installations. Version 0.3.0 defaulted to
 `standard_form`.
 
@@ -22,17 +23,17 @@ decision-browser upgrade codex --global --admission task_scope
 
 An explicitly selected mode is recorded per client and retained across later
 managed installations and upgrades. An older registration with no recorded
-choice adopts `task_scope` when upgraded to 0.4.0. Select the installation
+choice uses `task_scope` on upgrade. Select the installation
 with `--project PATH` or `--global` when managing its admission mode.
 
 ## Choose a workflow
 
 Use `browser_run` for a goal call with a bounded wait, or `start_task` with
 `request.require_confirmation: true` for explicit scope confirmation before
-navigation. Both follow the configured admission mode. Read
-[the workflow contract](mcp-tool-metadata.md#two-workflows) and live
-`capabilities.workflows` before use. These entry points are available in the
-development build. Published 0.4.0 uses `start_task` and polling.
+navigation. Both follow the configured admission mode. Check live
+`capabilities.workflows` before using these features from the 1.0.0
+candidate. Published 0.4.0 uses `start_task` and polling.
+[Workflow contract](mcp-tool-metadata.md#two-workflows)
 
 Under `task_scope`, explicit confirmation adds an initial form for that run.
 Accepting it preserves the exact origin for isolated and existing Chrome tasks.
@@ -56,7 +57,7 @@ operator-selected policy. Ordinary startup proceeds without a form.
 Consequential, foreign-origin or unsupported actions stop according to their
 classification.
 
-In the development build, an eligible scripted control with an unresolved
+In the 1.0.0 candidate, an eligible scripted control with an unresolved
 effect in isolated Chrome pauses the same run for one action confirmation.
 Read `pending_proposal` and call `present_admission` with its exact `run_id`,
 `proposal_id` and `digest`. The client presents a form for that action. The
@@ -117,7 +118,7 @@ An already dispatched effect can have happened before cancellation. Inspect
 `terminal`, `reason`, `recovery` and evidence together. Reconcile unknown outcomes
 before deciding whether another run is appropriate.
 
-For retry-safe startup in the development build, supply the optional top-level
+For retry-safe startup, supply the optional top-level
 `idempotency_key` and current `capabilities.server_instance_id` together on
 `start_task`. The same pair and canonical request recover the original run.
 Consumed keys remain reserved for the lifetime of that server instance, even

@@ -9,16 +9,17 @@ without calling a model.
 [Quick start](#quick-start) · [Examples](#examples) · [Results](#read-the-result) ·
 [Benchmarks](#benchmarks) · [MCP tools](#mcp-tools) · [Guides](#guides)
 
-> **Which version do I need?** Build from this checkout for `browser_run` and
-> per-task confirmation. The [published 0.4.0 release](https://github.com/HaffASE/decision-browser/releases/tag/v0.4.0)
+> **1.0.0 candidate** · Build this checkout or [install a local package](docs/installation.md#guided-setup)
+> for `browser_run` and per-task confirmation. The [published 0.4.0 release](https://github.com/HaffASE/decision-browser/releases/tag/v0.4.0)
 > uses `start_task` and `get_task`. Both can read pages and check results.
+> See the [1.0.0 upgrade notes](docs/release-1.0.0.md) for changes to MCP replies.
 
 ## Quick start
 
 Install Chrome or Chromium. Choose **one** setup path for your Mac with Apple
 silicon or your Linux x64 machine.
 
-**From source** · For the two workflows below, use Rust 1.100.0 or newer
+**From source (1.0.0 candidate)** · For the two workflows below, use Rust 1.100.0 or newer
 and Cargo. From the repository root, run
 
 ```sh
@@ -26,7 +27,7 @@ cargo build --locked --release --bin decision-browser
 ./target/release/decision-browser setup
 ```
 
-**Published package** · With Node.js 20 or newer, run
+**Published package (0.4.0)** · With Node.js 20 or newer, run
 
 ```sh
 npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup
@@ -40,7 +41,8 @@ It includes the same setup wizard and runs without Node.js.
    You can keep the current settings for the reading example. A key entered
    in setup is stored unencrypted in a private profile shared across projects.
 3. Restart the client. Ask it to list the available Decision Browser tools
-   and call `capabilities`. This checks local setup without spending model tokens.
+   and call `capabilities`. For the candidate, check that `server_version` is
+   `1.0.0` and look for `browser_run` in the tool list. These checks use no model tokens.
 
 Try this prompt in your coding client on either version.
 
@@ -141,7 +143,7 @@ before connecting a signed-in browser.
 ## Benchmarks
 
 In the [latest 216 attempts](docs/benchmarks/2026-12-24-repeat216/README.md)
-on 24 December 2026, Decision Browser finished **72/72** across six sites,
+on 24 December 2026, development build [`1c9d064`](https://github.com/HaffASE/decision-browser/commit/1c9d06474c6def205349e5e4fd2995cec9604f73) finished **72/72** across six sites,
 three models and four rounds. It finished **12/12 on MDN**. Neither peer
 finished MDN, so those attempts contribute only to the completion and
 all-attempt metrics.
@@ -169,7 +171,7 @@ remain available separately.
 
 ### Previous comparison
 
-On 23 December 2026, the local 1.0.0 build of Decision Browser finished
+On 23 December 2026, an earlier local 1.0.0 build of Decision Browser finished
 **70 of 72** navigation attempts, [jev-ultrafast](https://github.com/browser-use/jev-ultrafast/tree/86e0096bf086cc327dccfc365e6cf06af38ac7e6)
 finished **58**, and jev-ra finished **48**. Most of the gap with
 jev-ultrafast came from MDN. Decision Browser finished 11 of 12 attempts

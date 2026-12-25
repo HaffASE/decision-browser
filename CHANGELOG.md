@@ -5,6 +5,12 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
+[Upgrade from 0.4.0](docs/release-1.0.0.md) · [MCP compatibility](docs/mcp-compatibility.md)
+
+### Workflows and compatibility
+
 - Run an ordinary goal with `browser_run`. It returns a task snapshot on
   completion, a human handoff or 60 seconds of waiting. Continuing tasks keep
   their original run ID and limits.
@@ -13,9 +19,25 @@ Versions follow the policy in [Releasing](docs/releasing.md).
   with independent page checks. Retain the configured admission policy and
   the existing action confirmation flow.
 - Advertise both workflows in `capabilities.workflows` and live tool discovery.
-
+- Recover a lost `start_task` reply using the same `idempotency_key` and
+  `server_instance_id` on the same running server. Allow structured
+  `recovery`, an `unknown` effect guarantee and optional verification in task results.
 - Start the next browser task as soon as the previous task finishes cleanup.
   Earlier results and artifacts remain available by run ID for 120 seconds.
+
+### Browser actions
+
+- Follow same-origin navigation and wait for deferred page updates before
+  deciding what to do next.
+- Wait for the requested navigation and identify the target again before
+  editing a field or choosing a value.
+- Avoid repeating a choice in the same phase after a delayed response,
+  a partial selection or a rollback.
+- Recheck field focus before selecting text and after the selection shortcut
+  so redirected input stops before text is inserted.
+
+### Installation and diagnostics
+
 - Identify the responding build in `capabilities`. Show the selected
   installation scope, CLI version and verifiable registered runtime versions
   in `doctor` and `install-status`.
