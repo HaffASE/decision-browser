@@ -5358,6 +5358,92 @@ mod tests {
         })
     }
 
+    fn supplied_fill_focus_fixture(phase: &str) -> BrowserResult<()> {
+        for tag in ["input", "textarea"] {
+            let server = HttpProbe::start(None)?;
+            run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+                page.snapshot()?;
+                let markup = format!(
+                    "<{tag} id=note aria-label=Note></{tag}><input id=other aria-label=Other value=preserved>"
+                );
+                page.eval(&format!(
+                    r#"(() => {{
+                        document.body.innerHTML = {};
+                        document.documentElement.dataset.inputs = '0';
+                        const note = document.querySelector('#note');
+                        const other = document.querySelector('#other');
+                        const phase = {};
+                        note.addEventListener('input', () => {{
+                            document.documentElement.dataset.inputs = String(
+                                Number(document.documentElement.dataset.inputs) + 1);
+                        }});
+                        other.addEventListener('input', () => {{
+                            document.documentElement.dataset.inputs = String(
+                                Number(document.documentElement.dataset.inputs) + 1);
+                        }});
+                        if (phase === 'focus') note.addEventListener('focus', () => other.focus(), {{once:true}});
+                        if (phase === 'keyup') note.addEventListener('keyup', () => other.focus(), {{once:true}});
+                        if (phase === 'resize') note.addEventListener('focus', () => {{
+                            note.style.width = '340px'; note.style.marginLeft = '30px';
+                        }}, {{once:true}});
+                        return true;
+                    }})()"#,
+                    serde_json::to_string(&markup)?, serde_json::to_string(phase)?
+                ))?;
+                let snapshot = page.snapshot()?;
+                let target = offered_control(&snapshot, "Note")?
+                    .ok_or_else(|| failure("native field was not offered"))?;
+                let result = page.act_guarded_with_precondition(
+                    "fill",
+                    &target,
+                    Some("supplied value"),
+                    None,
+                    None,
+                    &|| Ok(()),
+                );
+                if phase == "resize" {
+                    result?;
+                    assert_eq!(
+                        page.eval("document.querySelector('#note').value")?,
+                        "supplied value"
+                    );
+                    assert_eq!(page.eval("document.documentElement.dataset.inputs")?, "1");
+                } else {
+                    assert!(
+                        result.is_err(),
+                        "{tag} accepted a supplied fill after {phase} redirected focus"
+                    );
+                    assert_eq!(page.eval("document.querySelector('#note').value")?, "");
+                    assert_eq!(page.eval("document.documentElement.dataset.inputs")?, "0");
+                }
+                assert_eq!(
+                    page.eval("document.querySelector('#other').value")?,
+                    "preserved"
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn supplied_fill_rejects_focus_redirected_before_key_input() -> BrowserResult<()> {
+        supplied_fill_focus_fixture("focus")
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn supplied_fill_rejects_focus_redirected_after_keyup() -> BrowserResult<()> {
+        supplied_fill_focus_fixture("keyup")
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn supplied_fill_allows_native_resize_on_focus() -> BrowserResult<()> {
+        supplied_fill_focus_fixture("resize")
+    }
+
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
     fn generated_fill_rechecks_focus_after_the_last_observation() -> BrowserResult<()> {

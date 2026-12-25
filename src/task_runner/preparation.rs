@@ -2340,6 +2340,146 @@ mod tests {
     }
 
     #[test]
+    fn db1_missing_navigation_target_never_prepares_an_edit() {
+        let values = json!({"Name":"Grace", "Query":"rings"});
+        let snapshot = page(json!([
+            input("name", "Name", "Alice"),
+            input("query", "Query", ""),
+            checkbox("email", "Email", false),
+        ]));
+        for goal in [
+            "Open Bob and replace Name with Grace.",
+            "Open Bob, choose Email.",
+            "Open Bob and search for rings.",
+            "Open Bob then replace Name with Grace.",
+        ] {
+            let mut prep = new(goal, &values);
+            assert!(choose(&mut prep, &snapshot, &values).0.is_none(), "{goal}");
+        }
+    }
+
+    #[test]
+    fn db2_choice_consumption_survives_replaced_controls() {
+        let values = json!({});
+        let mut prep = new("Enable Alerts.", &values);
+        let before = page(json!([checkbox("original", "Alerts", false)]));
+        let selected = choose(&mut prep, &before, &values).0.unwrap();
+        prep.dispatched(&before, &selected, true);
+        let replacement = page(json!([checkbox("replacement", "Alerts", false)]));
+        assert!(choose(&mut prep, &replacement, &values).0.is_none());
+    }
+
+    fn assert_choice_rollback_is_not_repeated(choice: Value, goal: &str, completed: bool) {
+        let values = json!({});
+        let snapshot = page(json!([choice, input("note", "Note", "")]));
+        let mut prep = new(goal, &values);
+        let selected = choose(&mut prep, &snapshot, &values).0.unwrap();
+        assert_eq!(selected.target, "setting");
+        prep.dispatched(&snapshot, &selected, completed);
+
+        // A handler may send a request and then restore the previous state.
+        // An uncertain acknowledgement likewise does not prove that no input occurred.
+        for observation in 0..2 {
+            let (selected, menu) = choose(&mut prep, &snapshot, &values);
+            assert!(
+                selected.is_none(),
+                "repeated automatic correction after dispatch: completed={completed}, observation={observation}"
+            );
+            assert!(menu.iter().any(|action| action.target == "note"));
+        }
+    }
+
+    #[test]
+    fn db2_acknowledged_checkbox_rollback_is_not_repeated() {
+        assert_choice_rollback_is_not_repeated(
+            checkbox("setting", "Alerts", false),
+            "Enable Alerts.",
+            true,
+        );
+    }
+
+    #[test]
+    fn db2_uncertain_checkbox_rollback_is_not_repeated() {
+        assert_choice_rollback_is_not_repeated(
+            checkbox("setting", "Alerts", false),
+            "Enable Alerts.",
+            false,
+        );
+    }
+
+    #[test]
+    fn db2_acknowledged_select_rollback_is_not_repeated() {
+        assert_choice_rollback_is_not_repeated(
+            select("setting", "Delivery", "Daily", &["Daily", "Weekly"]),
+            "Select Weekly.",
+            true,
+        );
+    }
+
+    #[test]
+    fn db2_uncertain_select_rollback_is_not_repeated() {
+        assert_choice_rollback_is_not_repeated(
+            select("setting", "Delivery", "Daily", &["Daily", "Weekly"]),
+            "Select Weekly.",
+            false,
+        );
+    }
+
+    #[test]
+    fn db2_dispatched_choice_does_not_consume_other_requested_choices() {
+        let values = json!({});
+        for completed in [false, true] {
+            let snapshot = page(json!([
+                checkbox("alerts", "Alerts", false),
+                checkbox("email", "Email", false)
+            ]));
+            let mut prep = new("Enable Alerts and Email.", &values);
+            let first = choose(&mut prep, &snapshot, &values).0.unwrap();
+            assert_eq!(first.target, "alerts");
+            prep.dispatched(&snapshot, &first, completed);
+            let next = choose(&mut prep, &snapshot, &values).0.unwrap();
+            assert_eq!(next.target, "email", "completed={completed}");
+            prep.dispatched(&snapshot, &next, completed);
+            assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+        }
+    }
+
+    #[test]
+    fn db2_earliest_time_select_rollback_is_not_repeated() {
+        let values = json!({});
+        for completed in [false, true] {
+            let mut snapshot = time_page(&["12:00", "12:30", "13:00"]);
+            snapshot["choices"][1]["current"] = json!("true");
+            let mut prep = new(TIME_GOAL, &values);
+            let selected = choose(&mut prep, &snapshot, &values).0.unwrap();
+            assert_eq!(selected.target, "time");
+            assert_eq!(selected.value.as_deref(), Some("12:30"));
+            prep.dispatched(&snapshot, &selected, completed);
+            assert!(
+                choose(&mut prep, &snapshot, &values).0.is_none(),
+                "time selection repeated after dispatch: completed={completed}"
+            );
+        }
+    }
+
+    #[test]
+    fn db2_earliest_time_checkbox_rollback_is_not_repeated() {
+        let values = json!({});
+        for completed in [false, true] {
+            let mut snapshot = time_page(&["12:00", "12:30", "13:00"]);
+            snapshot["choices"][0]["current"] = json!("12:30");
+            let mut prep = new(TIME_GOAL, &values);
+            let selected = choose(&mut prep, &snapshot, &values).0.unwrap();
+            assert_eq!(selected.target, "access");
+            prep.dispatched(&snapshot, &selected, completed);
+            assert!(
+                choose(&mut prep, &snapshot, &values).0.is_none(),
+                "time checkbox repeated after dispatch: completed={completed}"
+            );
+        }
+    }
+
+    #[test]
     fn t15_u09_unproven_current() {
         let values = json!({});
         let snapshot = page(json!([select("mode", "Mode", "A", &["A", "B"])]));
