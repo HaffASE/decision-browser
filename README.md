@@ -140,6 +140,35 @@ before connecting a signed-in browser.
 
 ## Benchmarks
 
+In the [latest 216 attempts](docs/benchmarks/2026-12-24-repeat216/README.md)
+on 24 December 2026, Decision Browser finished **72/72** across six sites,
+three models and four rounds. It finished **12/12 on MDN**. Neither peer
+finished MDN, so those attempts contribute only to the completion and
+all-attempt metrics.
+
+| Compared with | Peer finished | DB finished sooner | DB time excluding MCP startup | Median paired difference |
+| --- | ---: | ---: | ---: | ---: |
+| jev-ultrafast | 59/72 | 46/59 | **10.2% less** | −527 ms |
+| jev-ra | 44/72 | 37/44 | **12.7% less** | −599 ms |
+
+We subtract each attempt's own MCP startup and take the median time
+ratio across matching site, model and round combinations that both
+tools finished. On Books the result was close against jev-ultrafast.
+Each won six pairs and DB took 1.0% less time. DB took 12.4% less
+time than jev-ra across eight Books pairs.
+
+DB finished [71/72 in the previous full series](docs/benchmarks/2026-12-24-final216/README.md).
+The separate MDN studies cover the [call limit](docs/benchmarks/2026-12-24-mdn/README.md),
+[network settlement](docs/benchmarks/2026-12-24-mdn-network/README.md),
+[section links](docs/benchmarks/2026-12-24-mdn-luna/README.md) and
+[confirmation support](docs/benchmarks/2026-12-24-mdn-grant/README.md).
+The [earlier 216 attempts](docs/benchmarks/2026-12-24-latency/README.md)
+and Books studies of [link navigation](docs/benchmarks/2026-12-24-books/README.md)
+and [Chrome shutdown](docs/benchmarks/2026-12-24-books-cleanup/README.md)
+remain available separately.
+
+### Previous comparison
+
 On 23 December 2026, the local 1.0.0 build of Decision Browser finished
 **70 of 72** navigation attempts, [jev-ultrafast](https://github.com/browser-use/jev-ultrafast/tree/86e0096bf086cc327dccfc365e6cf06af38ac7e6)
 finished **58**, and jev-ra finished **48**. Most of the gap with

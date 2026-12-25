@@ -311,6 +311,11 @@ impl TaskOutcome {
         }
         let mut source = Some(error);
         while let Some(error) = source {
+            if let Some(timeout) = error.downcast_ref::<crate::browser::NetworkSettlementTimeout>()
+            {
+                self.evidence
+                    .push(format!("browser:settlement:{}", timeout.0));
+            }
             if let Some(error) = error.downcast_ref::<NetworkGuardCommandError>() {
                 self.evidence.push(format!(
                     "browser:network_guard command={} code={}",
@@ -977,8 +982,55 @@ fn decision_labels(
         .collect()
 }
 
+fn link_caption(choice: &Value, document: Option<&reqwest::Url>) -> String {
+    let effect = &choice["effect"];
+    let Some(url) = effect["href"].as_str().and_then(|s| validate_url(s).ok()) else {
+        return String::new();
+    };
+    // Path alone makes section links look like a reload. Keep query and
+    // fragment values out of the caption and the full URL in the proposal.
+    if choice["tag"] == "A"
+        && effect["download"] != true
+        && matches!(effect["linkTarget"].as_str(), None | Some("" | "_self"))
+        && url.fragment().is_some_and(|f| !f.is_empty())
+        && document.is_some_and(|page| {
+            page != &url && page.as_str().split('#').next() == url.as_str().split('#').next()
+        })
+    {
+        return " on this page (fragment link)".to_owned();
+    }
+    format!("; path {:?}", url.path())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActionMenu {
+    All,
+    WithoutOpaque,
+}
+
+#[cfg(test)]
 fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserResult<Vec<Action>> {
+    menu_actions(snapshot, values, helper_available, ActionMenu::All)
+}
+
+// The menu can omit unavailable actions, but a proposal always checks
+// the original target independently, including actions from preparation.
+fn opaque_effect(choice: &Value, operation: &str) -> bool {
+    (operation == "fill" && choice["editable"] == true)
+        || (operation == "click"
+            && choice["effect"]["href"].is_null()
+            && !(choice["tag"] == "INPUT"
+                && matches!(choice["inputType"].as_str(), Some("checkbox" | "radio"))))
+}
+
+fn menu_actions(
+    snapshot: &Value,
+    values: &Value,
+    helper_available: bool,
+    menu: ActionMenu,
+) -> BrowserResult<Vec<Action>> {
     let mut actions = Vec::new();
+    let document = snapshot["url"].as_str().and_then(|s| validate_url(s).ok());
     let mut first_required_fill = HashMap::new();
     let mut validating_submits = Vec::new();
     let choices = snapshot["choices"].as_array().ok_or("observation_failed")?;
@@ -1001,6 +1053,9 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                 description: format!("Scroll to the link {label:?} to bring it into view"),
             }),
             "fill" => {
+                if menu == ActionMenu::WithoutOpaque && opaque_effect(choice, operation) {
+                    continue;
+                }
                 let provided = supplied_field_value(choice, values);
                 if let Some(value) = provided.and_then(Value::as_str).filter(|v| *v != current) {
                     if !value.is_empty()
@@ -1074,6 +1129,10 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
             "click" => {
                 let submits = choice["effect"]["destination"].is_array()
                     && matches!(choice["inputType"].as_str(), Some("submit" | "image"));
+                let operation = if submits { "submit" } else { operation };
+                if menu == ActionMenu::WithoutOpaque && opaque_effect(choice, operation) {
+                    continue;
+                }
                 if submits
                     && choice["validatingSubmit"] == true
                     && let Some(owner) = choice["formOwner"].as_u64()
@@ -1094,10 +1153,6 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                     };
                     format!("{verb} navigation — click {label:?}")
                 } else {
-                    let path = choice["effect"]["href"]
-                        .as_str()
-                        .and_then(|url| validate_url(url).ok())
-                        .map(|url| url.path().to_owned());
                     let state = if choice["tag"] == "INPUT" && choice["inputType"] == "radio" {
                         match current {
                             "true" | "false" => format!("; checked {current}"),
@@ -1116,14 +1171,11 @@ fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserR
                             .map(|value| format!("; {field} {value}"))
                             .unwrap_or_default()
                     };
-                    format!(
-                        "Click {label:?}{state}{}",
-                        path.map(|path| format!("; path {path:?}"))
-                            .unwrap_or_default()
-                    )
+                    let destination = link_caption(choice, document.as_ref());
+                    format!("Click {label:?}{state}{destination}")
                 };
                 actions.push(Action {
-                    operation: if submits { "submit" } else { operation }.to_owned(),
+                    operation: operation.to_owned(),
                     target: target.to_owned(),
                     value: None,
                     preparation_label: None,
@@ -1257,13 +1309,7 @@ fn proposal(snapshot: &Value, action: &Action) -> BrowserResult<Value> {
         ]);
     }
     let destination = validate_url(destination)?;
-    let opaque = choice.is_some_and(|choice| {
-        (action.operation == "fill" && choice["editable"] == true)
-            || (action.operation == "click"
-                && choice["effect"]["href"].is_null()
-                && !(choice["tag"] == "INPUT"
-                    && matches!(choice["inputType"].as_str(), Some("checkbox" | "radio"))))
-    });
+    let opaque = choice.is_some_and(|choice| opaque_effect(choice, &action.operation));
     let classification = classify(destination.as_str(), &signals, opaque);
     match classification {
         Classification::Consequential => return reject("consequential_action_blocked"),
@@ -1367,6 +1413,7 @@ pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) ->
         TaskExecution::Model(provider),
         control,
         ExistingTabPresentation::Foreground,
+        ActionMenu::All,
     )
 }
 
@@ -1375,6 +1422,7 @@ pub(crate) fn execute_with_existing_tab(
     execution: TaskExecution,
     control: &dyn RunControl,
     presentation: ExistingTabPresentation,
+    menu: ActionMenu,
 ) -> TaskOutcome {
     let mut normalized = request.clone();
     if let Some(fields) = normalized.as_object_mut() {
@@ -1615,9 +1663,6 @@ pub(crate) fn execute_with_existing_tab(
                 let mut ordered_unable_pending = None;
                 let mut previous_url = parsed.clone();
                 let mut approved_destination = (parsed.clone(), false);
-                if simple {
-                    page.track_navigation_announcements();
-                }
                 let mut after_action = false;
                 let mut awaiting_route = false;
                 let mut activated_link: Option<(i64, String, String)> = None;
@@ -1633,6 +1678,12 @@ pub(crate) fn execute_with_existing_tab(
                     let checking_route = std::mem::take(&mut awaiting_route);
                     if checking_route && !after_action {
                         page.wait_for_route_change(&|| alive(budget.deadline))?;
+                    }
+                    // A speculative decision on a changing document costs a call
+                    // even when discarded. Leave room for two more actions and
+                    // the final DONE decision on settled observations.
+                    if budget.max_calls.saturating_sub(budget.calls) <= 3 || !reobserve_available {
+                        page.finish_document_wait(&|| alive(budget.deadline))?;
                     }
                     let mut snapshot = if std::mem::take(&mut after_action) {
                         page.snapshot_after_action_guarded(&|| alive(budget.deadline))?
@@ -1765,12 +1816,13 @@ pub(crate) fn execute_with_existing_tab(
                         exhausted.set(limit);
                         return reject("budget_limit");
                     }
-                    let mut available = actions(
+                    let mut available = menu_actions(
                         &snapshot,
                         &request["values"],
                         session
                             .as_ref()
                             .is_some_and(|session| session.text_helper_available()),
+                        if simple { menu } else { ActionMenu::All },
                     )?;
                     progress.omit_repeated_invalid_submits(&snapshot, &mut available)?;
                     // A confirmed SPA transition may leave other checks pending.
@@ -1942,6 +1994,15 @@ pub(crate) fn execute_with_existing_tab(
                             .clone()
                     };
                     alive(budget.deadline)?;
+                    if !page.confirm_document_snapshot(&snapshot, &|| alive(budget.deadline))? {
+                        // The call is already accounted for. No new input has
+                        // been sent, so spend the existing stale-choice retry.
+                        reobserve_available = false;
+                        outcome
+                            .evidence
+                            .push("recovery:observe_and_repropose".to_owned());
+                        continue;
+                    }
                     if selected.operation == "done"
                         && session.is_some()
                         && !requested.is_empty()
@@ -3935,6 +3996,80 @@ mod tests {
         assert_eq!(
             proposal(&page, toggle).unwrap()["classification"],
             "unresolved"
+        );
+    }
+
+    #[test]
+    fn section_links_are_distinct_from_sibling_pages_without_exposing_fragments() {
+        let snapshot = json!({"url":"https://example.org/guide?q=one#intro","choices":[
+            {"id":"section","operation":"click","label":"Usage","tag":"A","effect":{"href":"https://example.org/guide?q=one#secret"}},
+            {"id":"other","operation":"click","label":"Usage","tag":"A","effect":{"href":"https://example.org/other#secret"}},
+            {"id":"query","operation":"click","label":"Usage","tag":"A","effect":{"href":"https://example.org/guide?q=two#secret"}},
+            {"id":"origin","operation":"click","label":"Usage","tag":"A","effect":{"href":"https://other.org/guide?q=one#secret"}},
+            {"id":"self","operation":"click","label":"Usage","tag":"A","effect":{"href":"https://example.org/guide?q=one#intro"}}
+        ]});
+        let menu = actions(&snapshot, &json!({}), false).unwrap();
+        assert_eq!(
+            menu[0].description,
+            r#"Click "Usage" on this page (fragment link)"#
+        );
+        assert_eq!(menu[0].target, "section");
+        assert_eq!(
+            proposal(&snapshot, &menu[0]).unwrap()["destination_url"],
+            "https://example.org/guide?q=one#secret"
+        );
+        assert_eq!(menu[1].description, r#"Click "Usage"; path "/other""#);
+        assert!(
+            menu[1..5]
+                .iter()
+                .all(|a| !a.description.contains("on this page"))
+        );
+        assert!(
+            menu.iter()
+                .all(|a| !a.description.contains("secret") && !a.description.contains("?q="))
+        );
+    }
+
+    #[test]
+    fn no_form_menu_omits_opaque_choices_without_changing_their_admission() {
+        let page = json!({"url":"https://example.org/guide","scroll":{"down":true},"choices":[
+            {"id":"theme","operation":"click","tag":"BUTTON","label":"Theme","effect":{"href":null}},
+            {"id":"editor","operation":"fill","editable":true,"label":"Editor"},
+            {"id":"section","operation":"click","tag":"A","label":"Usage","effect":{"href":"https://example.org/guide#usage"}},
+            {"id":"box","operation":"click","tag":"INPUT","inputType":"checkbox","label":"Filter"},
+            {"id":"radio","operation":"click","tag":"INPUT","inputType":"radio","label":"Order"},
+            {"id":"reveal","operation":"scroll","label":"Details"},
+            {"id":"submit","operation":"click","tag":"BUTTON","inputType":"submit",
+             "effect":{"destination":["https://example.org/search","get",""]}}
+        ]});
+        let full = actions(&page, &json!({}), true).unwrap();
+        for item in &full[..2] {
+            assert_eq!(
+                proposal(&page, item).unwrap()["classification"],
+                "unresolved"
+            );
+        }
+        let restricted = menu_actions(&page, &json!({}), true, ActionMenu::WithoutOpaque).unwrap();
+        assert_eq!(
+            restricted
+                .iter()
+                .map(|a| (a.operation.as_str(), a.target.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("click", "section"),
+                ("click", "box"),
+                ("click", "radio"),
+                ("scroll", "reveal"),
+                ("submit", "submit"),
+                ("scroll", ""),
+                ("wait", ""),
+                ("done", ""),
+                ("unable", "")
+            ]
+        );
+        assert_eq!(
+            proposal(&page, &restricted[0]).unwrap(),
+            proposal(&page, &full[2]).unwrap()
         );
     }
 

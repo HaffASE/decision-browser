@@ -160,7 +160,7 @@ impl std::fmt::Display for CdpProbeTimeout {
 impl Error for CdpProbeTimeout {}
 
 #[derive(Debug)]
-struct NetworkSettlementTimeout;
+pub(crate) struct NetworkSettlementTimeout(pub(crate) &'static str);
 
 impl std::fmt::Display for NetworkSettlementTimeout {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -205,7 +205,13 @@ impl NetworkWait<'_> {
     ) -> bool {
         let quiet = now.duration_since(since);
         if quiet < NETWORK_QUIET_WINDOW {
-            return false;
+            // A witnessed read-only navigation can spend this interval in
+            // flight. Only the drained socket path may use parser completion.
+            return queue_drained
+                && matches!(self, Self::Navigation(start) if now.duration_since(*start) >= NETWORK_QUIET_WINDOW)
+                && route.is_some_and(|route| {
+                    route.left_source_document() && route.direct_get == DirectGet::Parsed
+                });
         }
         if let Self::Navigation(start) = self
             && let Some(route) = route
@@ -220,7 +226,7 @@ impl NetworkWait<'_> {
             // A queued history event may follow an unrelated CDP message.
             // A request can return 204, and a hover or an early script can
             // visit the destination and return before the click takes effect.
-            let reached = route.scripted_route == ScriptedRoute::Current;
+            let reached = route.scripted_route.is_current();
             let visited = route.scripted_route != ScriptedRoute::Unseen;
             return queue_drained
                 && (reached || elapsed >= SCRIPTED_ROUTE_WINDOW)
@@ -487,6 +493,8 @@ struct Cdp {
     track_announcements: bool,
     navigation_activity: u64,
     settled_activity: u64,
+    // An early read may overlap the next decision, never its execution.
+    confirm_snapshot_after: Option<Instant>,
     initial_navigation: Option<InitialNavigation>,
     extraction: Option<ExtractionDocument>,
     route_navigation: Option<RouteNavigation>,
@@ -504,25 +512,47 @@ pub(crate) enum LinkWait<'a> {
 enum ScriptedRoute {
     Unseen,
     Current,
+    RenderWindowElapsed,
     Left,
 }
 
 impl ScriptedRoute {
+    fn is_current(self) -> bool {
+        matches!(self, Self::Current | Self::RenderWindowElapsed)
+    }
+
+    fn record_quiet_window(&mut self, quiet: Duration) {
+        if *self == Self::Current && quiet >= SCRIPTED_RENDER_WINDOW {
+            *self = Self::RenderWindowElapsed;
+        }
+    }
+
     fn observe(&mut self, matches: bool) {
         if matches {
             *self = Self::Current;
-        } else if *self == Self::Current {
+        } else if self.is_current() {
             *self = Self::Left;
         }
     }
+}
+
+#[derive(PartialEq, Eq)]
+enum DirectGet {
+    Waiting,
+    Response,
+    Finished,
+    Parsed,
+    Disabled,
 }
 
 struct RouteNavigation {
     unchecked: bool,
     frame: String,
     initial_loader: String,
+    initial_url: String,
     expected: String,
     scripted_route: ScriptedRoute,
+    direct_get: DirectGet,
     anchor_requested: bool,
     native_default_click: bool,
     context: i64,
@@ -571,6 +601,20 @@ impl RouteNavigation {
         }
     }
 
+    fn has_source_referrer(&self, headers: &Value) -> bool {
+        let Some(headers) = headers.as_object() else {
+            return false;
+        };
+        let mut refs = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("referer"));
+        let source = self.initial_url.split('#').next().unwrap_or_default();
+        !source.is_empty()
+            && Some(source) != self.expected.split('#').next()
+            && refs.next().and_then(|(_, value)| value.as_str()) == Some(source)
+            && refs.next().is_none()
+    }
+
     fn native_navigation(&self) -> bool {
         self.unchecked
             && !self.invalidated
@@ -588,7 +632,39 @@ impl RouteNavigation {
 
     fn observe(&mut self, event: &Value) {
         let params = &event["params"];
+        // Any potentially effectful request, including an announcement
+        // before its Fetch pause, disables overlap for the entire click.
+        if matches!(
+            event["method"].as_str(),
+            Some("Network.requestWillBeSent" | "Fetch.requestPaused")
+        ) && PendingNetwork::needs_settlement(None, params["request"]["method"].as_str())
+        {
+            self.direct_get = DirectGet::Disabled;
+        }
         match event["method"].as_str() {
+            Some("Network.loadingFailed")
+                if params["requestId"].as_str().is_some()
+                    && params["requestId"].as_str() == self.network_id.as_deref() =>
+            {
+                self.direct_get = DirectGet::Disabled;
+            }
+            Some("Network.requestWillBeSent")
+                if params["type"] == "Document"
+                    && self.network_id.is_some()
+                    && params["requestId"].as_str() != self.network_id.as_deref() =>
+            {
+                self.direct_get = DirectGet::Disabled;
+            }
+            Some("Network.loadingFinished")
+                if self.direct_get == DirectGet::Response
+                    && self.left_source_document()
+                    && params["requestId"].as_str() == self.network_id.as_deref() =>
+            {
+                self.direct_get = DirectGet::Finished;
+            }
+            Some("Page.domContentEventFired") if self.direct_get == DirectGet::Finished => {
+                self.direct_get = DirectGet::Parsed;
+            }
             Some("Runtime.bindingCalled") if params["name"] == self.binding => {
                 if params["executionContextId"].as_i64() != Some(self.context)
                     || self.click_reports != 0
@@ -729,6 +805,18 @@ impl RouteNavigation {
         if network != self.network_id.as_deref() {
             self.invalidated = true;
         } else if let Some(document) = self.document.as_mut() {
+            self.direct_get = if self.direct_get == DirectGet::Waiting
+                && matches!(document.phase, RouteDocumentPhase::Acknowledged)
+                && direct_get
+                && interception == Some(document.interception_id.as_str())
+                && status.and_then(Value::as_u64) == Some(200)
+                && headers.is_some()
+                && error.is_none()
+            {
+                DirectGet::Response
+            } else {
+                DirectGet::Disabled
+            };
             match &mut document.phase {
                 RouteDocumentPhase::Acknowledged
                     if direct_get
@@ -921,7 +1009,7 @@ enum PendingNetwork {
     ReadOnlyDocument(String),
     FetchHeaders(String),
     BodyBytes(u64),
-    Ping(String),
+    Ping { url: String, departing: bool },
     SourcePing,
     AnsweredPing,
 }
@@ -933,8 +1021,10 @@ impl PendingNetwork {
 
     fn correlate_ping(&mut self, params: &Value, route: &RouteNavigation) {
         *self = match self {
-            Self::Ping(url) if route.source_ping(params) == Some(url.as_str()) => Self::SourcePing,
-            Self::Ping(_) | Self::SourcePing | Self::AnsweredPing => Self::Loading,
+            Self::Ping { url, .. } if route.source_ping(params) == Some(url.as_str()) => {
+                Self::SourcePing
+            }
+            Self::Ping { .. } | Self::SourcePing | Self::AnsweredPing => Self::Loading,
             _ => return,
         };
     }
@@ -959,7 +1049,10 @@ impl PendingNetwork {
                 *self = Self::Loading;
             }
             "Network.responseReceivedExtraInfo"
-                if matches!(self, Self::Ping(_) | Self::SourcePing | Self::AnsweredPing) =>
+                if matches!(
+                    self,
+                    Self::Ping { .. } | Self::SourcePing | Self::AnsweredPing
+                ) =>
             {
                 *self = if matches!(self, Self::SourcePing)
                     && matches!(params["statusCode"].as_u64(), Some(200..=299))
@@ -1097,6 +1190,7 @@ impl Cdp {
             track_announcements: false,
             navigation_activity: 0,
             settled_activity: 0,
+            confirm_snapshot_after: None,
             initial_navigation: None,
             extraction: None,
             route_navigation: None,
@@ -1352,7 +1446,7 @@ impl Cdp {
             // original request stage may qualify for supplemental settlement.
             if let Some(
                 pending @ (PendingNetwork::ReadOnlyDocument(_)
-                | PendingNetwork::Ping(_)
+                | PendingNetwork::Ping { .. }
                 | PendingNetwork::SourcePing
                 | PendingNetwork::AnsweredPing),
             ) = self.pending_network.get_mut(id)
@@ -1387,7 +1481,19 @@ impl Cdp {
                                     PendingNetwork::SourcePing
                                 }
                                 Some(_) => PendingNetwork::Loading,
-                                None => PendingNetwork::Ping(url.to_owned()),
+                                None => PendingNetwork::Ping {
+                                    url: url.to_owned(),
+                                    departing: self.route_navigation.as_ref().is_some_and(
+                                        |route| {
+                                            route.native_navigation()
+                                                && route.committed_loader.is_none()
+                                                && route.network_id.as_deref() != Some(id)
+                                                && route.has_source_referrer(
+                                                    &event["params"]["request"]["headers"],
+                                                )
+                                        },
+                                    ),
+                                },
                             }
                         } else if !document_response
                             && matches!(
@@ -1647,6 +1753,19 @@ impl Cdp {
                 {
                     pending.correlate_ping(&event["params"], route);
                 }
+                // During unload Chrome can omit both the loader announcement
+                // and loadingFinished. Require the same source on the paused
+                // request before commit and the wire headers after commit.
+                if method == "Network.requestWillBeSentExtraInfo"
+                    && let PendingNetwork::Ping { departing, .. } = pending
+                    && std::mem::take(departing)
+                    && self.route_navigation.as_ref().is_some_and(|route| {
+                        route.left_source_document()
+                            && route.has_source_referrer(&event["params"]["headers"])
+                    })
+                {
+                    *pending = PendingNetwork::SourcePing;
+                }
                 if pending.observes_completion(method, &event["params"]) {
                     self.pending_network.remove(id);
                 }
@@ -1886,6 +2005,32 @@ impl Cdp {
         self.pending_network.is_empty()
     }
 
+    // Record only the blocking state, never request IDs, headers or URLs.
+    fn settlement_timeout(&self) -> NetworkSettlementTimeout {
+        let reason = if !self.filter_commands.is_empty() {
+            "guard_command"
+        } else if !self.document_responses.is_empty() {
+            "document_response"
+        } else if self.awaiting_interception() {
+            "interception"
+        } else if self.pending_network.len() > 1 {
+            "multiple_requests"
+        } else {
+            match self.pending_network.values().next() {
+                None => "quiet_window",
+                Some(PendingNetwork::Announced(_)) => "announced",
+                Some(PendingNetwork::ReadOnlyDocument(_)) => "document",
+                Some(PendingNetwork::FetchHeaders(_)) => "fetch_headers",
+                Some(PendingNetwork::BodyBytes(_)) => "body_bytes",
+                Some(PendingNetwork::Ping { .. }) => "ping",
+                Some(PendingNetwork::SourcePing) => "source_ping",
+                Some(PendingNetwork::AnsweredPing) => "answered_ping",
+                Some(PendingNetwork::Loading) => "loading",
+            }
+        };
+        NetworkSettlementTimeout(reason)
+    }
+
     fn settle_network_with_limits(
         &mut self,
         limits: ProbeLimits<'_>,
@@ -1908,7 +2053,7 @@ impl Cdp {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err(NetworkSettlementTimeout.into());
+                return Err(self.settlement_timeout().into());
             }
             let message = match self.socket.read() {
                 Ok(message) => message,
@@ -1927,6 +2072,16 @@ impl Cdp {
                         )
                     }) && self.drained_after_quiet_window()
                     {
+                        if matches!(wait, NetworkWait::Navigation(_))
+                            && let Some(route) = self.route_navigation.as_mut()
+                            && let Some(since) = quiet_since
+                        {
+                            route.scripted_route.record_quiet_window(since.elapsed());
+                            let until = since + NETWORK_QUIET_WINDOW;
+                            if Instant::now() < until {
+                                self.confirm_snapshot_after = Some(until);
+                            }
+                        }
                         self.settled_activity = self.navigation_activity;
                         if !matches!(wait, NetworkWait::DuringDecision(_)) {
                             return Ok(());
@@ -2197,8 +2352,11 @@ impl Cdp {
 struct OwnedChrome {
     child: Option<Child>,
     profile: PathBuf,
+    cleanup_complete: bool,
 }
 
+const OWNED_EXIT_FAST_WINDOW: Duration = Duration::from_millis(250);
+const OWNED_EXIT_FAST_POLL: Duration = Duration::from_millis(4);
 const OWNED_CHILD_EXIT_GRACE: Duration = Duration::from_secs(2);
 const OWNED_CHILD_TERMINATION_GRACE: Duration = Duration::from_secs(2);
 #[cfg(unix)]
@@ -2295,15 +2453,19 @@ pub(crate) fn combine_owned_cleanup<T>(
 
 impl OwnedChrome {
     fn launch() -> BrowserResult<Self> {
-        Self::launch_with_window(true, (900, 700))
+        Self::launch_with_window(true, (900, 700), false)
     }
 
     #[cfg(all(test, target_os = "linux"))]
     fn launch_headed() -> BrowserResult<Self> {
-        Self::launch_with_window(false, (900, 700))
+        Self::launch_with_window(false, (900, 700), false)
     }
 
-    fn launch_with_window(headless: bool, (width, height): (u16, u16)) -> BrowserResult<Self> {
+    fn launch_with_window(
+        headless: bool,
+        (width, height): (u16, u16),
+        no_startup_window: bool,
+    ) -> BrowserResult<Self> {
         let executable = chrome_executable()?;
         let profile = unique_profile()?;
         let mut command = Command::new(executable);
@@ -2327,8 +2489,14 @@ impl OwnedChrome {
                 "--disable-component-update",
                 "--disable-sync",
                 "--metrics-recording-only",
-                "about:blank",
             ])
+            // Isolated navigation creates its own target in a fresh context.
+            // No separate default-profile renderer is needed for that task.
+            .arg(if no_startup_window {
+                "--no-startup-window"
+            } else {
+                "about:blank"
+            })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -2337,6 +2505,7 @@ impl OwnedChrome {
             Ok(child) => Ok(Self {
                 child: Some(child),
                 profile,
+                cleanup_complete: false,
             }),
             Err(error) => {
                 fs::remove_dir_all(&profile)?;
@@ -2381,6 +2550,10 @@ impl OwnedChrome {
     }
 
     fn finish(&mut self) -> Result<(), OwnedChromeCleanupError> {
+        // Drop retries failed cleanup. After success the path may belong to someone else.
+        if self.cleanup_complete {
+            return Ok(());
+        }
         if let Some(child) = self.child.as_mut() {
             #[cfg(unix)]
             let group = i32::try_from(child.id())
@@ -2403,16 +2576,15 @@ impl OwnedChrome {
             self.child = None;
         }
         match fs::remove_dir_all(&self.profile) {
-            Ok(()) => Ok(()),
+            Ok(()) => {}
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
                     && fs::symlink_metadata(&self.profile)
-                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) =>
-            {
-                Ok(())
-            }
-            Err(_) => Err(OwnedChromeCleanupError::ProfileRemoveFailed),
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) => {}
+            Err(_) => return Err(OwnedChromeCleanupError::ProfileRemoveFailed),
         }
+        self.cleanup_complete = true;
+        Ok(())
     }
 }
 
@@ -2420,7 +2592,8 @@ fn wait_for_owned_child(
     child: &mut Child,
     grace: Duration,
 ) -> Result<bool, OwnedChromeCleanupError> {
-    let deadline = Instant::now() + grace;
+    let start = Instant::now();
+    let deadline = start + grace;
     loop {
         if child
             .try_wait()
@@ -2433,7 +2606,14 @@ fn wait_for_owned_child(
         if remaining.is_zero() {
             return Ok(false);
         }
-        thread::sleep(remaining.min(OWNED_PROCESS_POLL));
+        // Notice a normal Browser.close promptly. Back off for slow exits
+        // without shortening the grace period or changing who can be signalled.
+        let poll = if start.elapsed() < OWNED_EXIT_FAST_WINDOW {
+            OWNED_EXIT_FAST_POLL
+        } else {
+            OWNED_PROCESS_POLL
+        };
+        thread::sleep(remaining.min(poll));
     }
 }
 
@@ -3748,8 +3928,10 @@ mod cdp_probe_tests {
             unchecked,
             frame: "main".to_owned(),
             initial_loader: "original".to_owned(),
+            initial_url: "https://example.test/source".into(),
             expected: "https://example.test/details".to_owned(),
             scripted_route: ScriptedRoute::Unseen,
+            direct_get: DirectGet::Waiting,
             anchor_requested: false,
             native_default_click: false,
             context: 7,
@@ -3781,6 +3963,87 @@ mod cdp_probe_tests {
                 assert!(route.invalidated);
             }
         }
+    }
+
+    #[test]
+    fn direct_get_overlap_requires_a_parsed_destination_and_no_other_effects() {
+        let mut route = link_witness(true);
+        route.anchor_requested = true;
+        route.native_default_click = true;
+        route.network_id = Some("new".into());
+        route.document = Some(RouteDocument {
+            interception_id: "fetch".into(),
+            phase: RouteDocumentPhase::Acknowledged,
+        });
+        let response = json!({"method":"Fetch.requestPaused","params":{
+            "requestId":"fetch","networkId":"new","frameId":"main","resourceType":"Document",
+            "request":{"url":route.expected,"method":"GET"},"responseStatusCode":200,"responseHeaders":[]
+        }});
+        let commit = json!({"method":"Page.frameNavigated","params":{"frame":{
+            "id":"main","loaderId":"new","url":route.expected
+        }}});
+        let finish = json!({"method":"Network.loadingFinished","params":{"requestId":"new"}});
+        let parsed = json!({"method":"Page.domContentEventFired"});
+        let start = Instant::now();
+        let wait = NetworkWait::Navigation(start);
+        let now = start + NETWORK_QUIET_WINDOW;
+        let recent = now - Duration::from_millis(20);
+        for event in [
+            json!({"method":"Fetch.requestPaused","params":{"resourceType":"Ping","request":{"method":"POST"}}}),
+            json!({"method":"Network.loadingFailed","params":{"requestId":"new"}}),
+            json!({"method":"Network.requestWillBeSent","params":{"requestId":"other","type":"Document","request":{"method":"GET"}}}),
+        ] {
+            route.observe(&event);
+            assert!(route.direct_get == DirectGet::Disabled);
+            route.direct_get = DirectGet::Waiting;
+        }
+        for event in [&response, &commit, &finish] {
+            route.observe(event);
+            assert!(!wait.quiet_window_complete(now, recent, Some(&route), true));
+        }
+        route.observe(&parsed);
+        assert!(wait.quiet_window_complete(now, recent, Some(&route), true));
+        assert!(!wait.quiet_window_complete(
+            now - Duration::from_millis(1),
+            recent,
+            Some(&route),
+            true
+        ));
+        assert!(!wait.quiet_window_complete(now, recent, Some(&route), false));
+        assert!(!NetworkWait::Resume.quiet_window_complete(now, recent, Some(&route), true));
+        route.observe(&json!({"method":"Network.requestWillBeSent","params":{
+            "requestId":"late","type":"Fetch","request":{"method":"POST"}
+        }}));
+        route.observe(&json!({"method":"Network.loadingFinished","params":{"requestId":"late"}}));
+        route.observe(&parsed);
+        assert!(!wait.quiet_window_complete(now, recent, Some(&route), true));
+        assert!(wait.quiet_window_complete(
+            recent + NETWORK_QUIET_WINDOW,
+            recent,
+            Some(&route),
+            true
+        ));
+    }
+
+    #[test]
+    fn scripted_render_wait_requires_the_full_interval_on_the_current_route() {
+        let mut route = ScriptedRoute::Unseen;
+        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
+        assert!(route == ScriptedRoute::Unseen);
+        route.observe(true);
+        // The route cap can expire with only a short quiet interval.
+        route.record_quiet_window(SCRIPTED_RENDER_WINDOW - Duration::from_millis(1));
+        assert!(route == ScriptedRoute::Current);
+        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
+        assert!(route == ScriptedRoute::RenderWindowElapsed);
+        assert!(route.is_current());
+        route.observe(true);
+        assert!(route == ScriptedRoute::Current);
+        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
+        route.observe(false);
+        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
+        assert!(route == ScriptedRoute::Left);
+        assert!(!route.is_current());
     }
 
     #[test]
@@ -3977,8 +4240,10 @@ mod cdp_probe_tests {
                 unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "original".to_owned(),
+                initial_url: "https://example.test/source".into(),
                 expected: expected.to_owned(),
                 scripted_route: ScriptedRoute::Unseen,
+                direct_get: DirectGet::Waiting,
                 anchor_requested: false,
                 native_default_click: false,
                 context: 1,
@@ -4041,8 +4306,10 @@ mod cdp_probe_tests {
                 unchecked: false,
                 frame: "main".to_owned(),
                 initial_loader: "before".to_owned(),
+                initial_url: "https://example.test/source".into(),
                 expected: URL.to_owned(),
                 scripted_route: ScriptedRoute::Unseen,
+                direct_get: DirectGet::Waiting,
                 anchor_requested: true,
                 native_default_click: true,
                 context: 1,
@@ -4087,6 +4354,113 @@ mod cdp_probe_tests {
             );
             assert!(!route.replacement_committed());
         }
+    }
+
+    #[test]
+    fn unannounced_ping_needs_precommit_pause_source_headers_and_receipt() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let cases = [
+            "wrong_source",
+            "duplicate_header",
+            "no_headers",
+            "different_headers",
+            "different_id",
+            "other_session",
+            "after_commit",
+            "wrong_commit",
+            "no_click",
+            "no_receipt",
+            "failed",
+            "redirect",
+            "xhr",
+            "wrong_frame",
+            "late_mismatch",
+            "matched",
+        ];
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for _ in cases {
+                socket.read()?;
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(5))?;
+        cdp.track_announcements = true;
+        cdp.origin_filter = Some(("owned".into(), "https://example.test".into()));
+        for case in cases {
+            let mut route = link_witness(true);
+            route.native_default_click = case != "no_click";
+            route.anchor_requested = true;
+            route.network_id = Some("dest".into());
+            let source = "https://example.test/source";
+            let commit = json!({"sessionId":"owned","method":"Page.frameNavigated","params":{
+                "frame":{"id":route.frame,"url":route.expected,"loaderId":if case=="wrong_commit" {"other"} else {"dest"}}
+            }});
+            let mut pause = json!({"sessionId":"owned","method":"Fetch.requestPaused","params":{
+                "requestId":"pause","networkId":"ping","frameId":route.frame,"resourceType":"Ping",
+                "request":{"method":"POST","url":"https://example.test/event","headers":{"Referer":source}}
+            }});
+            match case {
+                "duplicate_header" => {
+                    pause["params"]["request"]["headers"]["referer"] = json!(source)
+                }
+                "wrong_source" => {
+                    pause["params"]["request"]["headers"]["Referer"] =
+                        json!("https://example.test/other")
+                }
+                "redirect" => pause["params"]["redirectedRequestId"] = json!("earlier"),
+                "xhr" => pause["params"]["resourceType"] = json!("XHR"),
+                "wrong_frame" => pause["params"]["frameId"] = json!("child"),
+                _ => {}
+            }
+            cdp.route_navigation = Some(route);
+            if case == "after_commit" {
+                cdp.process_network_event(&commit, None)?;
+            }
+            cdp.process_network_event(&pause, None)?;
+            if case != "after_commit" {
+                cdp.process_network_event(&commit, None)?;
+            }
+            if case != "no_headers" {
+                cdp.process_network_event(&json!({
+                    "sessionId":if case=="other_session" {"other"} else {"owned"},
+                    "method":"Network.requestWillBeSentExtraInfo","params":{
+                        "requestId":if case=="different_id" {"other"} else {"ping"},
+                        "headers":{"referer":if case=="different_headers" {"https://example.test/other"} else {source}}
+                    }
+                }), None)?;
+            }
+            if case == "late_mismatch" {
+                cdp.process_network_event(
+                    &json!({"sessionId":"owned","method":"Network.requestWillBeSent",
+                    "params":{"requestId":"ping","type":"Ping","loaderId":"dest"}}),
+                    None,
+                )?;
+            }
+            if case != "no_receipt" {
+                cdp.process_network_event(&json!({"sessionId":"owned","method":"Network.responseReceivedExtraInfo",
+                    "params":{"requestId":"ping","statusCode":if case=="failed" {403} else {201},"headers":{}}}),None)?;
+            }
+            assert!(!cdp.drained_after_quiet_window(), "guard outstanding");
+            cdp.process_network_event(
+                &json!({"id":cdp.next_id,"sessionId":"owned","result":{}}),
+                None,
+            )?;
+            cdp.pending_network
+                .insert("write".into(), PendingNetwork::Loading);
+            assert!(!cdp.drained_after_quiet_window());
+            cdp.pending_network.remove("write");
+            assert_eq!(
+                cdp.drained_after_quiet_window(),
+                case == "matched",
+                "{case}"
+            );
+            cdp.pending_network.clear();
+        }
+        peer.join().unwrap()
     }
 
     #[test]
@@ -4139,9 +4513,11 @@ mod cdp_probe_tests {
                 unchecked: case != "checked",
                 frame: "main".into(),
                 initial_loader: "old".into(),
+                initial_url: "https://example.test/source".into(),
                 expected: expected.into(),
                 native_default_click: case != "no_click",
                 scripted_route: ScriptedRoute::Unseen,
+                direct_get: DirectGet::Waiting,
                 anchor_requested: true,
                 context: 7,
                 binding: "test".into(),
@@ -4554,6 +4930,16 @@ mod cdp_probe_tests {
             cdp.settle_network_guarded(guard)
         });
         release.send(())?;
+        let timeout = cdp
+            .wait_for_network(Instant::now(), &|| Ok(()), NetworkWait::Resume)
+            .unwrap_err();
+        assert_eq!(
+            timeout
+                .downcast_ref::<NetworkSettlementTimeout>()
+                .unwrap()
+                .0,
+            "body_bytes"
+        );
         assert!(cdp.pending_network.contains_key("incomplete-post"));
         peer.join().expect("test WebSocket peer panicked")
     }
@@ -5000,6 +5386,7 @@ mod cancellation_tests {
         use std::os::unix::process::CommandExt;
         let mut chrome = OwnedChrome {
             child: None,
+            cleanup_complete: false,
             profile: unique_profile()?,
         };
         let mut leader = Command::new("/bin/sh")
@@ -5026,6 +5413,68 @@ mod cancellation_tests {
         output.read_to_string(&mut message)?;
         assert_eq!(message, "exited");
         assert!(!chrome.profile.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn finished_owner_leaves_a_replacement_at_the_profile_path_alone() -> BrowserResult<()> {
+        let profile = unique_profile()?;
+        let mut chrome = OwnedChrome {
+            child: None,
+            cleanup_complete: false,
+            profile: profile.clone(),
+        };
+        chrome.finish()?;
+        assert!(!profile.exists());
+        fs::create_dir(&profile)?;
+        let marker = profile.join("other-owner");
+        fs::write(&marker, "keep")?;
+        chrome.finish()?;
+        drop(chrome);
+        assert_eq!(fs::read_to_string(&marker)?, "keep");
+        fs::remove_dir_all(profile)?;
+        Ok(())
+    }
+
+    #[test]
+    fn failed_profile_cleanup_still_retries_on_drop() -> BrowserResult<()> {
+        let parent = unique_profile()?;
+        let profile = parent.join("profile");
+        fs::write(&profile, "not a directory")?;
+        let mut chrome = OwnedChrome {
+            child: None,
+            profile: profile.clone(),
+            cleanup_complete: false,
+        };
+        assert!(matches!(
+            chrome.finish(),
+            Err(OwnedChromeCleanupError::ProfileRemoveFailed)
+        ));
+        fs::remove_file(&profile)?;
+        fs::create_dir(&profile)?;
+        drop(chrome);
+        assert!(!profile.exists());
+        fs::remove_dir(parent)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owned_child_timeout_keeps_a_live_child_available_for_cleanup() -> BrowserResult<()> {
+        use std::os::unix::process::CommandExt;
+        let mut child = Command::new("/bin/sleep")
+            .arg("20")
+            .process_group(0)
+            .spawn()?;
+        let result = wait_for_owned_child(&mut child, Duration::from_millis(10));
+        let live = child.try_wait()?.is_none();
+        if live {
+            child.kill()?;
+        }
+        let reaped = wait_for_owned_child(&mut child, OWNED_CHILD_TERMINATION_GRACE)?;
+        assert!(!result?);
+        assert!(live && reaped);
+        assert!(wait_for_owned_child(&mut child, Duration::ZERO)?);
         Ok(())
     }
 
@@ -5056,6 +5505,7 @@ mod cancellation_tests {
     fn waiting_for_devtools_checks_cancellation_before_the_endpoint_exists() -> BrowserResult<()> {
         let chrome = OwnedChrome {
             child: None,
+            cleanup_complete: false,
             profile: unique_profile()?,
         };
         let polls = Cell::new(0);

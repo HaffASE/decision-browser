@@ -2400,6 +2400,162 @@ fn simple_scroll_reobserves_a_changed_document_without_charging_input() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn simple_link_reserves_two_section_visits_and_done_at_the_call_limit() {
+    let server = Loopback::serve(|path, _| {
+        let html = match path {
+            "/" => r#"<a href="/index">Index</a>"#,
+            "/index" => r#"<a href="/list">List</a>"#,
+            "/list" => r#"<a href="/guide">Guide</a>"#,
+            "/guide" => {
+                thread::sleep(Duration::from_millis(250));
+                r#"<p>Loading</p><a href="/first">First</a><script>
+                    setTimeout(() => document.querySelector('p').textContent = 'Ready', 80);
+                </script>"#
+            }
+            "/first" => r#"<a href="/second">Second</a>"#,
+            _ => "Both sections read",
+        };
+        (
+            "text/html; charset=utf-8".to_owned(),
+            format!("<!doctype html>{html}"),
+        )
+    });
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Click "))
+            .unwrap_or_else(|| {
+                options
+                    .iter()
+                    .position(|(_, label)| label.starts_with("DONE"))
+                    .unwrap()
+            })
+    });
+    let mut client = adapter.client();
+    let request = json!({
+        "goal":"Open the guide and read both sections", "start_url":format!("{}/",server.url),
+        "mode":"isolated", "checks":[], "values":{}, "privacy":{},
+        "limits":{"max_seconds":30, "max_steps":6, "max_provider_calls":6}
+    });
+    let result = run(&mut client, request, &[]).result;
+    let decisions = adapter.decisions.lock().unwrap();
+    assert_eq!(result["terminal"], "completed_unverified", "{result}");
+    assert_eq!(result["last_url"], format!("{}/second", server.url));
+    assert_eq!(result["usage"]["steps"], 5);
+    assert_eq!(result["usage"]["calls"], 6);
+    assert_eq!(decisions.len(), 6);
+    assert!(
+        decisions[3]["request"]["state"]["page"]["page"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Ready")
+    );
+    assert_eq!(
+        decisions[5]["request"]["state"]["page"]["page"]["text"],
+        "Both sections read"
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_link_does_not_finish_on_a_transient_destination_snapshot() {
+    for max_calls in [2, 3, 6] {
+        let server = Loopback::serve(|path, _| {
+            let html = if path == "/details" {
+                // The direct GET outlasts the quiet window. A timer changes
+                // only visible text, without a second URL or network event.
+                thread::sleep(Duration::from_millis(250));
+                r#"<!doctype html><p>Loading</p><script>
+                   setTimeout(() => document.querySelector('p').textContent = 'Ready', 80);
+                   </script>"#
+            } else {
+                r#"<!doctype html><a href="/details">Details</a>"#
+            };
+            ("text/html; charset=utf-8".to_owned(), html.to_owned())
+        });
+        let adapter = Adapter::priorities(vec!["Click \"Details\""]);
+        let mut client = adapter.client();
+        let request = json!({
+            "goal":"Open Details and read the status", "start_url":format!("{}/",server.url),
+            "mode":"isolated", "checks":[], "values":{}, "privacy":{},
+            "limits":{"max_seconds":20, "max_steps":3, "max_provider_calls":max_calls}
+        });
+        let result = run(&mut client, request, &[]).result;
+        let decisions = adapter.decisions.lock().unwrap();
+        assert_eq!(result["terminal"], "completed_unverified", "{result}");
+        assert_eq!(result["usage"]["steps"], 1);
+        assert_eq!(result["usage"]["calls"], decisions.len());
+        assert!(decisions.len() <= max_calls);
+        assert_eq!(
+            decisions.last().unwrap()["request"]["state"]["page"]["page"]["text"],
+            "Ready"
+        );
+        if decisions.len() == 3 {
+            assert_eq!(
+                decisions[1]["request"]["state"]["page"]["page"]["text"],
+                "Loading"
+            );
+            assert!(
+                evidence_records(&result)
+                    .iter()
+                    .any(|line| line == "recovery:observe_and_repropose")
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn simple_link_rechecks_the_destination_before_executing_a_second_click() {
+    let wrong = Arc::new(AtomicBool::new(false));
+    let visited = Arc::clone(&wrong);
+    let server = Loopback::serve(move |path, _| {
+        let html = match path {
+            "/" => r#"<!doctype html><a href="/details">Details</a>"#,
+            "/details" => {
+                thread::sleep(Duration::from_millis(250));
+                r#"<!doctype html><a href="/wrong">Next</a><script>
+                   setTimeout(() => document.querySelector('a').href = '/final', 80);
+                   </script>"#
+            }
+            "/wrong" => {
+                visited.store(true, Ordering::Release);
+                "Wrong"
+            }
+            _ => "Final",
+        };
+        ("text/html; charset=utf-8".to_owned(), html.to_owned())
+    });
+    let adapter = Adapter::new(|options| {
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Click "))
+            .unwrap_or_else(|| {
+                options
+                    .iter()
+                    .position(|(_, label)| label.starts_with("DONE"))
+                    .unwrap()
+            })
+    });
+    let mut client = adapter.client();
+    let request = json!({
+        "goal":"Open Details and then Next", "start_url":format!("{}/",server.url),
+        "mode":"isolated", "checks":[], "values":{}, "privacy":{},
+        "limits":{"max_seconds":20, "max_steps":3, "max_provider_calls":4}
+    });
+    let result = run(&mut client, request, &[]).result;
+    assert!(!wrong.load(Ordering::Acquire), "{result}");
+    assert_eq!(result["terminal"], "completed_unverified", "{result}");
+    assert_eq!(result["last_url"], format!("{}/final", server.url));
+    assert_eq!(result["usage"]["steps"], 2);
+    assert_eq!(
+        result["usage"]["calls"],
+        adapter.decisions.lock().unwrap().len()
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn simple_link_returning_to_its_source_cannot_be_reoffered() {
     let page = Page::new(
         r#"<!doctype html><a href="/products/">Products</a>

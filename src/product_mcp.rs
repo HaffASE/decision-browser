@@ -3,7 +3,7 @@ use crate::{
     browser::{ExistingTabPresentation, explicit_existing_chrome_available},
     provider::Provider,
     sha256_hex as sha,
-    task_runner::{self, RunControl, TaskExecution, TaskOutcome},
+    task_runner::{self, ActionMenu, RunControl, TaskExecution, TaskOutcome},
     tool_contracts,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -537,6 +537,11 @@ impl Server {
                 ),
         });
         let presentation = existing_tab_presentation(&self.mode, request);
+        let menu = if self.mode == "task_scope" && !self.form {
+            ActionMenu::WithoutOpaque
+        } else {
+            ActionMenu::All
+        };
         let request = request.clone();
         let isolated = request["mode"] != "existing_chrome";
         let result = json!({"run_id":id,"terminal":"queued","functional":"not_run","visual_diagnostic":if request["visual"]==true{"not_run"}else{"not_requested"},"usage":{"calls":0,"input_bytes":0,"output_bytes":0,"steps":0,"stored_bytes":0},"timings":{},"artifact_ids":[],"reason":"preparing_admission","recovery":null,"admission_class":"unresolved","effect_guarantee":"none","development_only":false,"last_url":null,"evidence":[],"verification":{"page_checks":"not_run","external_effect":"unknown"}});
@@ -558,6 +563,7 @@ impl Server {
                     execution,
                     worker_gate.as_ref(),
                     presentation,
+                    menu,
                 )
             })).unwrap_or_else(|_| TaskOutcome {
                 terminal:"outcome_unknown".to_owned(), functional:"failed".to_owned(), visual_diagnostic:if request["visual"]==true {"not_run".to_owned()} else {"not_requested".to_owned()},
