@@ -365,8 +365,9 @@ Dispatch consumes each requested choice in its phase even if the control
 resets, another control disappears or the acknowledgement is lost. A later
 explicit phase may request the same choice again. An acknowledged choice
 can be confirmed after waiting while the original binding remains intact.
-For a changing schedule, a different earliest time
-can be selected once. Changing only the option ID does not permit a retry.
+Time choices are tracked by document, native form and displayed time. A
+new earliest time can be selected once. Changing only the option ID does
+not permit a retry.
 
 | Rule and source | Activation | Consumption, stopping and fallback |
 | --- | --- | --- |
