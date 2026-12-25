@@ -2359,6 +2359,33 @@ mod tests {
     }
 
     #[test]
+    fn db2_delayed_confirmation_does_not_reopen_the_choice() {
+        let values = json!({});
+        let mut prep = new("Enable Alerts.", &values);
+        let pending = page(json!([checkbox("setting", "Alerts", false)]));
+        let confirmed = page(json!([checkbox("setting", "Alerts", true)]));
+        let first = choose(&mut prep, &pending, &values).0.unwrap();
+        prep.dispatched(&pending, &first, true);
+        for snapshot in [&pending, &confirmed, &pending] {
+            let (next, menu) = choose(&mut prep, snapshot, &values);
+            assert!(next.is_none());
+            assert!(!menu.iter().any(|action| action.target == "setting"));
+        }
+    }
+
+    #[test]
+    fn db2_same_time_with_a_new_option_value_is_not_a_new_request() {
+        let values = json!({});
+        let mut prep = new(TIME_GOAL, &values);
+        let mut snapshot = time_page(&["12:30", "13:00"]);
+        snapshot["choices"][1]["current"] = json!("true");
+        let first = choose(&mut prep, &snapshot, &values).0.unwrap();
+        prep.dispatched(&snapshot, &first, true);
+        snapshot["choices"][0]["options"][0]["value"] = json!("new-id");
+        assert!(choose(&mut prep, &snapshot, &values).0.is_none());
+    }
+
+    #[test]
     fn db2_choice_consumption_survives_replaced_controls() {
         let values = json!({});
         let mut prep = new("Enable Alerts.", &values);
