@@ -1,15 +1,18 @@
 # MCP tool discovery
 
-The development server advertises seven `tools/list` definitions. The six
-existing tools retain their public contracts, with the optional confirmation
-request added to `start_task`. Discovery derives `browser_run` from that task
-schema and its output schema. The runtime validates the advertised inputs
-before work starts.
+The 1.0.0 release candidate advertises seven `tools/list` definitions. It
+accepts the original unkeyed requests and adds optional confirmation and keyed
+startup to `start_task`. Discovery derives `browser_run` from the task schema
+and its output schema. The runtime validates the advertised inputs before
+work starts. Review the response and retention changes before upgrading a
+client that uses the 0.4.0 schemas.
+[MCP compatibility](mcp-compatibility.md#upgrading-from-040)
 
 - `browser_run` starts a task from flat arguments and returns its snapshot on
   completion, a pending proposal or 60 seconds of waiting.
-- `start_task` starts one asynchronous run. Recover a lost response with
-  `get_task` without an ID and retain the current run.
+- `start_task` starts one asynchronous run. Retry keyed starts with the
+  original key pair and request. For unkeyed starts, coordinate callers and
+  try `get_task` without an ID after a lost response.
 - `get_task` polls an exact run ID. Without an ID it recovers the current run,
   or the most recent completed run. A missing or expired run provides
   insufficient evidence about prior browser effects.
@@ -147,9 +150,8 @@ before starting again. Existing results
 stay available for their full retention period. A server restart loses all
 results and artifacts.
 
-The six checked-in definitions originate from the migration's captured discovery
-and include subsequent compatible changes. `tools/list` adds the derived
-`browser_run` definition.
+The six checked-in definitions include the current request and result schemas.
+`tools/list` adds the derived `browser_run` definition.
 [Discovery](../contracts/generated-tools.json) · [Native validator](../src/tool_contracts.rs)
 
 ## Verification

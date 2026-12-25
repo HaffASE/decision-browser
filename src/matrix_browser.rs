@@ -2524,10 +2524,19 @@ impl MatrixPage {
             "(globalThis.__matrixHasFocus({element}) ? {geometry_expression} : null)"
         ))?;
         // Native fields may move or resize on focus. The geometry helper
-        // already hit-tested the new center. Keep every other comparison.
+        // already hit-tested the new center.
         if approved["editable"] == false && current.is_object() {
             for coordinate in ["x", "y"] {
                 current[coordinate] = approved[coordinate].clone();
+            }
+            // Focusing a combobox can open its list without changing the
+            // field. Keep all other comparisons and generated-text checks.
+            if !generated
+                && approved["role"] == "combobox"
+                && current["effect"]["ariaState"]["expanded"] == "true"
+            {
+                current["effect"]["ariaState"]["expanded"] =
+                    approved["effect"]["ariaState"]["expanded"].clone();
             }
         }
         // The last focus probe can itself receive a pending write.
@@ -3141,14 +3150,12 @@ impl MatrixPage {
                                     precondition,
                                     Some(ActionPrecondition::GeneratedFill(_))
                                 );
-                                if editable || generated {
-                                    page.check_editable_focus(
-                                        &element,
-                                        &geometry_expression,
-                                        &geometry,
-                                        generated,
-                                    )?;
-                                }
+                                page.check_editable_focus(
+                                    &element,
+                                    &geometry_expression,
+                                    &geometry,
+                                    generated,
+                                )?;
                                 Ok(())
                             };
                             self.focus(target, guard)?;
@@ -5356,6 +5363,109 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    fn supplied_fill_focus_fixture(phase: &str) -> BrowserResult<()> {
+        for tag in ["input", "textarea"] {
+            let server = HttpProbe::start(None)?;
+            run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+                page.snapshot()?;
+                let markup = format!(
+                    "<{tag} id=note aria-label=Note></{tag}><input id=other aria-label=Other value=preserved>"
+                );
+                page.eval(&format!(
+                    r#"(() => {{
+                        document.body.innerHTML = {};
+                        document.documentElement.dataset.inputs = '0';
+                        const note = document.querySelector('#note');
+                        const other = document.querySelector('#other');
+                        const phase = {};
+                        if (phase === 'expand') {{
+                            note.setAttribute('role', 'combobox');
+                            note.setAttribute('aria-expanded', 'false');
+                            note.addEventListener('focus', () => note.setAttribute('aria-expanded', 'true'));
+                        }}
+                        document.addEventListener('input', () => {{
+                            document.documentElement.dataset.inputs = String(
+                                Number(document.documentElement.dataset.inputs) + 1);
+                        }});
+                        if (phase === 'focus') note.addEventListener('focus', () => other.focus(), {{once:true}});
+                        if (phase === 'keyup') note.addEventListener('keyup', () => other.focus(), {{once:true}});
+                        if (phase === 'resize') note.addEventListener('focus', () => {{
+                            note.style.width = '340px'; note.style.marginLeft = '30px';
+                        }}, {{once:true}});
+                        return true;
+                    }})()"#,
+                    serde_json::to_string(&markup)?, serde_json::to_string(phase)?
+                ))?;
+                let snapshot = page.snapshot()?;
+                let target = offered_control(&snapshot, "Note")?
+                    .ok_or_else(|| failure("native field was not offered"))?;
+                let result = page.act_guarded_with_precondition(
+                    "fill",
+                    &target,
+                    Some("supplied value"),
+                    None,
+                    None,
+                    &|| Ok(()),
+                );
+                if matches!(phase, "resize" | "expand") {
+                    result?;
+                    if phase == "expand" {
+                        assert_eq!(
+                            page.eval("document.activeElement.getAttribute('aria-expanded')")?,
+                            "true"
+                        );
+                    }
+                    assert_eq!(
+                        page.eval("document.querySelector('#note').value")?,
+                        "supplied value"
+                    );
+                    assert_eq!(page.eval("document.documentElement.dataset.inputs")?, "1");
+                } else {
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .to_string()
+                            .contains("editable focus or target changed"),
+                        "{tag} did not detect redirection on {phase}"
+                    );
+                    assert_eq!(page.eval("document.activeElement.id")?, "other");
+                    assert_eq!(page.eval("document.querySelector('#note').value")?, "");
+                    assert_eq!(page.eval("document.documentElement.dataset.inputs")?, "0");
+                }
+                assert_eq!(
+                    page.eval("document.querySelector('#other').value")?,
+                    "preserved"
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn supplied_fill_rejects_focus_redirected_before_key_input() -> BrowserResult<()> {
+        supplied_fill_focus_fixture("focus")
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn supplied_fill_rejects_focus_redirected_after_keyup() -> BrowserResult<()> {
+        supplied_fill_focus_fixture("keyup")
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn supplied_fill_allows_native_resize_on_focus() -> BrowserResult<()> {
+        supplied_fill_focus_fixture("resize")
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn supplied_fill_allows_combobox_expansion_on_focus() -> BrowserResult<()> {
+        supplied_fill_focus_fixture("expand")
     }
 
     #[test]

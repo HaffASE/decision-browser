@@ -1873,6 +1873,132 @@ impl Page {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn db1_open_before_edit_only_changes_the_destination() {
+    let name = r#"<label>Name <input value="Alice"></label>"#;
+    let email = r#"<label><input type="checkbox">Email</label>"#;
+    for (goal, values, field, decisions, expected) in [
+        (
+            "Open Bob and replace Name with Grace.",
+            json!({"Name":"Grace"}),
+            name,
+            vec![r#"Fill "Name""#, r#"Click "Bob""#],
+            json!("Grace"),
+        ),
+        (
+            "Open Bob, choose Email.",
+            json!({}),
+            email,
+            vec![r#"Check "Email""#, r#"Click "Bob""#],
+            json!(true),
+        ),
+        (
+            "Open Bob, choose Email.",
+            json!({}),
+            r#"<label><input type="radio" name="channel">Email</label>"#,
+            vec![r#"Click "Email""#, r#"Click "Bob""#],
+            json!(true),
+        ),
+        // For supported phases the model only navigates. Preparation must
+        // rebind the requested control on the destination before editing.
+        (
+            "Open Bob then replace Name with Grace.",
+            json!({"Name":"Grace"}),
+            name,
+            vec![r#"Click "Bob""#],
+            json!("Grace"),
+        ),
+        (
+            "Open Bob then choose Email.",
+            json!({}),
+            email,
+            vec![r#"Click "Bob""#],
+            json!(true),
+        ),
+    ] {
+        // Both cards offer the same field. Even a model preferring the edit
+        // must never get that action before navigation.
+        let page = Page::new(&format!(
+            r#"<!doctype html>{field}<a href="/bob">Bob</a>
+            <script>document.addEventListener('input', ({{target}}) =>
+                fetch('/event', {{method:'POST', body:JSON.stringify([location.pathname,
+                    target.type === 'checkbox' || target.type === 'radio' ? target.checked : target.value])}}))</script>"#
+        ));
+        let adapter = Adapter::priorities(decisions);
+        let mut request = page.request(goal, values);
+        request["checks"] = json!([]);
+        let result = run(&mut adapter.client(), request, &[]).result;
+        assert_eq!(
+            *page.events.lock().unwrap(),
+            [json!(["/bob", expected])],
+            "{goal}: {result}"
+        );
+        assert_eq!(result["terminal"], "completed_unverified", "{result}");
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn db3_focus_redirect_reports_partial_dispatch_without_inserting_text() {
+    for event in ["focus", "keyup"] {
+        let page = Page::new(&format!(
+            r#"<!doctype html><input aria-label="Search" on{event}="document.querySelector('textarea').focus()">
+            <textarea aria-label="Notes"></textarea>
+            <script>document.addEventListener('input', () => fetch('/event', {{method:'POST',body:'true'}}))</script>"#
+        ));
+        let adapter = Adapter::priorities(vec![]);
+        let mut request = page.request("Search for rings.", json!({"Search":"rings"}));
+        request["checks"] = json!([]);
+        let result = run(&mut adapter.client(), request, &[]).result;
+        assert_eq!(result["terminal"], "outcome_unknown", "{event}: {result}");
+        assert_eq!(
+            result["reason"], "action_outcome_unknown",
+            "{event}: {result}"
+        );
+        assert_eq!(result["usage"]["steps"], 1);
+        assert!(page.events.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn db2_reset_checkbox_and_select_send_one_change_each() {
+    for (goal, field, reset, expected) in [
+        (
+            "Enable Alerts.",
+            r#"<label><input type="checkbox">Alerts</label>"#,
+            "target.checked=false",
+            "on",
+        ),
+        (
+            "Select Weekly.",
+            "<label>Delivery<select><option>Daily</option><option>Weekly</option></select></label>",
+            "target.selectedIndex=0",
+            "Weekly",
+        ),
+    ] {
+        let page = Page::new(&format!(
+            r#"<!doctype html>{field}<script>
+            document.addEventListener('change', ({{target}}) => {{
+                fetch('/event', {{method:'POST', body:JSON.stringify(target.value)}});
+                {reset};
+            }})</script>"#
+        ));
+        let adapter = Adapter::priorities(vec![]);
+        let mut request = page.request(goal, json!({}));
+        request["checks"] = json!([]);
+        request["limits"]["max_steps"] = json!(3);
+        let result = run(&mut adapter.client(), request, &[]).result;
+        assert_eq!(
+            *page.events.lock().unwrap(),
+            [json!(expected)],
+            "{goal}: {result}"
+        );
+        assert_eq!(result["usage"]["steps"], 1, "{result}");
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn t15_stale_undispatched_route_link_is_reoffered_for_mixed_checks() {
     let page = Page::new(
         r#"<!doctype html><a id="link" href="/products/" onclick="event.preventDefault();fetch('/event',{method:'POST',body:'{&quot;name&quot;:&quot;activate&quot;}'}).then(()=>{history.pushState({},'','/products/');document.querySelector('#status').textContent='Complete';})">Products</a><p id="status">Waiting</p>"#,

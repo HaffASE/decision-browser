@@ -2,8 +2,10 @@
 
 Use a reviewed archive matching your operating system and CPU. The native
 archive contains a Rust executable, license notices, a manifest and SHA-256
-checksums. The 0.4.0 archives target macOS arm64 and Linux x64. Chrome
-is a separate prerequisite. The build script creates local candidates.
+checksums. The 1.0.0 archives target macOS arm64 and Linux x64. Chrome is a
+separate prerequisite. The build script creates local candidates. See the
+[preparation notes](https://github.com/HaffASE/decision-browser/blob/main/docs/release-1.0.0.md) and
+[available releases](https://github.com/HaffASE/decision-browser/releases).
 
 ## Build a candidate
 
@@ -25,7 +27,7 @@ the builder also checks that `--version` matches the executable version.
 ```sh
 sh scripts/build-native-release.sh \
   --binary /absolute/path/reviewed/decision-browser \
-  --target aarch64-apple-darwin --version 0.4.0 \
+  --target aarch64-apple-darwin --version 1.0.0 \
   --output /absolute/path/new-native-candidate
 ```
 
@@ -54,16 +56,16 @@ provider choices. The global installation stores its runtime under
 `~/.decision-browser-install` and registers the selected clients at user scope.
 
 Choose `claude` or `both` when the corresponding clients are installed. Use
-`serve` for direct stdio MCP registration. Version 0.4.0 defaults to
+`serve` for direct stdio MCP registration. Version 1.0.0 defaults to
 `task_scope`, which starts ordinary tasks without a Decision Browser form.
 To request a scope form, add `--admission standard_form` to `serve`, `setup`, `install` or
 `upgrade`. Managed installations retain an explicitly selected mode across
-later installations and upgrades. [Admission configuration](installation.md#choose-an-admission-mode)
+later installations and upgrades. [Admission configuration](https://github.com/HaffASE/decision-browser/blob/main/docs/installation.md#choose-an-admission-mode)
 
 The native installer copies its executable to a persistent runtime before writing
 managed client configuration. `doctor` reports local installation state.
 For unattended registration, use `install codex` with `--project PATH` or
-`--global`. See [guided setup](installation.md#guided-setup) for provider
+`--global`. See [guided setup](https://github.com/HaffASE/decision-browser/blob/main/docs/installation.md#guided-setup) for provider
 credentials, review and cancellation. Consult the CLI's help for configuration
 and recovery commands.
 
@@ -105,7 +107,7 @@ arm64. Set `DECISION_BROWSER_CHROME` to the browser executable when
 it is outside the discovery paths. For example, Chrome for Testing uses an
 executable beneath its `.app/Contents/MacOS` directory. Browser discovery
 requires an executable file. Isolated runs start a fresh profile with Chrome's
-sandbox. Existing Chrome tasks use the [selected debugging session](installation.md#existing-chrome).
+sandbox. Existing Chrome tasks use the [selected debugging session](https://github.com/HaffASE/decision-browser/blob/main/docs/installation.md#existing-chrome).
 
 Linux needs a compatible Chrome/Chromium build, its system libraries and a
 working Chrome sandbox. The builder also recognizes macOS x64, Linux arm64
@@ -146,6 +148,6 @@ when preparing a release. That mode also requires exactly one matching dated
 CHANGELOG heading with a valid calendar date.
 
 ```sh
-cargo run --locked --bin check-native-release -- --tag v0.4.0
-sh scripts/build-native-release.sh --tag v0.4.0 --output /absolute/path/new-release
+cargo run --locked --bin check-native-release -- --tag v1.0.0
+sh scripts/build-native-release.sh --tag v1.0.0 --output /absolute/path/new-release
 ```

@@ -354,6 +354,21 @@ and live precondition checks. Preparation grants no implicit approval. A
 fallback to model choice keeps the task's origin, budget and binding limits,
 including submission restrictions already established for a requested form.
 
+For `Open Bob then replace Name with Grace`, `Open Bob and replace Name with
+Grace` and `Open Bob, choose Email`, the requested edit stays out of both
+preparation and the model's menu until the named link leads to the expected
+URL in a new document. For supplied and generated text, the browser checks
+the focused field before selecting text and again after key release, before
+insertion.
+
+Dispatch consumes each requested choice in its phase even if the control
+resets, another control disappears or the acknowledgement is lost. A later
+explicit phase may request the same choice again. An acknowledged choice
+can be confirmed after waiting while the original binding remains intact.
+Time choices are tracked by document, native form and displayed time. A
+new earliest time can be selected once. Changing only the option ID does
+not permit a retry.
+
 | Rule and source | Activation | Consumption, stopping and fallback |
 | --- | --- | --- |
 | [Supplied fields and initial rail pair](../src/task_runner/preparation.rs) | An explicit supported goal binds supplied bytes to unique visible label/alias matches. The rail rule additionally requires its supported route wording and two native inputs in one form. | Matching values need no input. General fills replace a nonempty field only when the goal explicitly requests replacement. The initial rail pair stops preparing on a conflicting value or changed document/control binding. Dispatch consumes the field even after a lost acknowledgement. Ambiguous or unsupported bindings return to ordinary choice. |

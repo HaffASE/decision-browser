@@ -1,23 +1,24 @@
 # Installation
 
-Version 0.4.0 provides guided installation for one project or all your projects.
-Use the npm package with Node.js 20 or newer, or choose a macOS arm64 or Linux
-x64 archive from the
-[v0.4.0 release](https://github.com/HaffASE/decision-browser/releases/tag/v0.4.0).
+Version 1.0.0 provides guided installation for one project or all your projects.
+Use a local npm tarball with Node.js 20 or newer, or a macOS arm64 or Linux
+x64 archive. See the [preparation notes](release-1.0.0.md) and the
+[available releases](https://github.com/HaffASE/decision-browser/releases).
 Chrome or Chromium and the coding client are separate prerequisites.
 
 New installations and direct server startup default to `task_scope`, which
 starts ordinary browser tasks without a Decision Browser form. Select
 `standard_form` to request scope confirmation. Version 0.3.0 defaulted to
 `standard_form`; an older managed registration with no recorded choice adopts
-`task_scope` on upgrade to 0.4.0. Explicitly selected modes are retained.
+`task_scope` on upgrade to 1.0.0. Explicitly selected modes are retained.
 
 ## Guided setup
 
-With Node.js 20 or newer and Chrome or Chromium installed, run:
+With Node.js 20 or newer and Chrome or Chromium installed, substitute the
+local 1.0.0 tarball path and run the command below.
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup
+npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-1.0.0.tgz -- decision-browser setup
 ```
 
 Or [verify and extract a native archive](native-installation.md#verify-and-install),
@@ -28,11 +29,14 @@ then run its executable:
 ```
 
 The wizard asks for the installation scope, coding client and provider. To
-install for all your projects and skip the scope question, add `--global`.
-For example:
+install for all your projects and skip the scope question, append `--global`
+to the setup command.
+
+For the published 0.4.0 line, use the registry command below. Verify the
+connected server version and available tools before using a workflow.
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup --global
+npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup
 ```
 
 With `--global`, the wizard starts with Codex or Claude Code (or both) and
@@ -88,8 +92,8 @@ Select `codex`, `claude` or `both` where a client is required.
 | Preview recovery | `recover-install --global` |
 | Remove registered clients | `uninstall both --global` |
 
-In the development build, `doctor` and `install-status` identify the version and path of the CLI you
-invoked, the selected installation scope and its root directory. For each
+In 1.0.0, `doctor` and `install-status` identify the version and path of the
+CLI you invoked, the selected installation scope and its root directory. For each
 client they also report whether the registration matches the managed
 installation. A matching registration reports its executable path, presence
 and verifiable runtime version. If the registration is missing or changed,
@@ -141,15 +145,15 @@ user-level registration and skill.
 
 ## Install through npm
 
-The public package contains the macOS arm64 and Linux x64 executables and
+The combined npm package contains the macOS arm64 and Linux x64 executables and
 checks the selected executable's SHA-256 before launch. Guided setup copies
 the Rust executable into a persistent runtime and registers the chosen clients.
 It installs the agent skill at the selected project or user location.
 
-To update a registered project, close its coding client and run:
+To update a registered project, close its coding client and run
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser upgrade codex --project /absolute/path/project
+npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-1.0.0.tgz -- decision-browser upgrade codex --project /absolute/path/project
 ```
 
 Use `--global` instead of `--project PATH` to update a user installation.
@@ -193,7 +197,7 @@ cargo build --locked --release --bin decision-browser
 
 ## Choose an admission mode
 
-Version 0.4.0 uses `task_scope` for a new installation. To request a
+Version 1.0.0 uses `task_scope` for a new installation. To request a
 scope form, supply `--admission standard_form` to `setup`, `install` or `upgrade`.
 
 ```sh
@@ -208,7 +212,7 @@ managed registration with no recorded choice adopts `task_scope` on upgrade.
 Change the mode through these commands so the managed registration and its
 ownership record stay consistent.
 
-For a direct stdio registration, use `args = ["serve"]` for the 0.4.0
+For a direct stdio registration, use `args = ["serve"]` for the 1.0.0
 default or `args = ["serve", "--admission", "standard_form"]` for scope forms.
 An explicit startup argument or matching saved project policy selects its
 configured mode. [Admission modes](task-scoped-admission.md)
@@ -247,8 +251,8 @@ managed skill have changed unexpectedly. Other settings are preserved. Runtime
 versions may remain retained for active clients and recovery. Close clients
 before changing their registrations.
 
-Managed Codex upgrades preserve custom tool allowlists, disabled tools and
-approval settings. The added `browser_run` entry inherits an existing
+When the Codex registration still matches its installation record, an upgrade
+preserves custom tool allowlists, disabled tools and approval settings. The added `browser_run` entry inherits an existing
 `start_task` approval setting or disabled status. A custom allowlist stays
 unchanged, so it can leave `browser_run` unavailable after an upgrade. Check
 the client's current tool discovery before use. If `start_task` remains

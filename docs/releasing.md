@@ -9,6 +9,14 @@ increment MINOR. Patches within that line increment PATCH. Version 0.2.0 assigns
 the Rust migration its compatibility boundary. Historical 0.1.x tags remain
 available and published releases retain their original artifacts.
 
+## Version 1.0.0
+
+See the [upgrade notes](release-1.0.0.md) for changes since 0.4.0. The date
+in the candidate changelog records preparation. Confirm it before tagging.
+Passing `--tag v1.0.0` to the checker or builder validates metadata without
+creating a Git tag. Keep manual client and live provider evidence tied to
+the exact executable tested.
+
 ## Verify a candidate
 
 Run the complete [verification procedure](verification.md) on the exact reviewed

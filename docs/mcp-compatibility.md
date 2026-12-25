@@ -1,16 +1,24 @@
 # MCP compatibility
 
-The workflow additions, retention changes and the `server_version` and
-`published_form_evidence` fields below are in the development build. Published
-0.4.0 retains one run and its artifacts until expiry.
+This guide describes the 1.0.0 release candidate. Decision Browser uses
+JSON-RPC over stdio and continues to advertise MCP protocol version
+`2025-11-25`.
 
-Decision Browser implements JSON-RPC stdio MCP in Rust. The server advertises
-protocol version `2025-11-25` and seven tools. The six existing tools preserve
-their public fields with an optional positive confirmation request on
-`start_task`. Discovery derives the added `browser_run` tool from that task
-contract. Read [the two workflows](mcp-tool-metadata.md#two-workflows) for the
-flat call, 60-second handback and per-task scope confirmation. Older servers
-may omit both `browser_run` and `capabilities.workflows`.
+## Upgrading from 0.4.0
+
+- The six existing tool names and their unkeyed request shapes still work.
+  The candidate adds `browser_run`, optional scope confirmation on
+  `start_task` and retry-safe startup using a key pair. Detect support from
+  live discovery before sending new arguments to an older server.
+- Update strict result decoders to accept an object in `result.recovery`
+  alongside the legacy string and null. Allow `unknown` in
+  `result.effect_guarantee` and accept the optional `result.verification`
+  object.
+- Published 0.4.0 holds one run and its artifacts until expiry. The
+  candidate can serve completed results while a newer run is active.
+  Persist the returned `run_id` for polling, cancellation and artifact reads.
+
+[Discovery schemas](../contracts/generated-tools.json) · [Workflow details](mcp-tool-metadata.md#two-workflows)
 
 `capabilities.server_version` identifies the responding process build and
 matches `initialize.serverInfo.version`. It can differ from the newly installed
@@ -27,9 +35,8 @@ CLI 0.172.0 completed a task after a manual `true` and stopped it with
 For the current connection, `capabilities` performs prerequisite checks.
 Its legacy `native_human: NOT_RUN` marker and `form_candidate_unverified`
 flag report the absence of a native-form test by this diagnostic.
-Use the identity fields in each published record to determine which setup
-it covers. A development executable can share the published version string
-while having different bytes.
+Match the identity fields in each published record to the setup it covers.
+Verify the executable's SHA-256 when comparing builds with the same version.
 
 Arguments use strict JSON types and reject unknown fields. A JSON-encoded object
 inside a string fails validation. An omitted or JSON-null `get_task.run_id`
@@ -40,7 +47,7 @@ Callers should coordinate lost-response recovery. Another caller can start a
 newer task before recovery, so the ID-less snapshot alone cannot identify the
 original goal.
 
-Development builds accept an optional top-level pair `idempotency_key` and
+`start_task` accepts an optional top-level pair `idempotency_key` and
 `server_instance_id` on `start_task`, alongside `request`. Copy the current
 instance ID from `capabilities` and choose a key of 1–128 ASCII letters,
 digits, underscores or hyphens. The pair is required together. Invalid types,
@@ -77,8 +84,8 @@ Preserve needed evidence and wait for completed runs to expire before starting
 again. Cancelling a completed run returns its final snapshot without affecting
 another run. Restarting the server loses the retained state.
 
-Version 0.4.0 defaults to `task_scope`, which starts ordinary tasks
-without an admission form. The development build can pause an eligible
+The default `task_scope` policy starts ordinary tasks without an admission
+form. The 1.0.0 candidate can pause an eligible
 unresolved action in isolated Chrome for one confirmation in the same `run_id`.
 `capabilities.action_confirmation` reports single-action support and the
 negotiated client form capability. The worker revalidates the original document
@@ -108,7 +115,7 @@ replacement basis. Other missing observations remain `unknown`. Fixed failure
 stage and code fields retain the reason for reconciliation. The existing final
 worker continuation rules also apply to responses containing proof.
 
-Development results can include output-only `verification` evidence.
+Task results can include output-only `verification` evidence.
 `page_checks` is `not_run` before execution, `verified` when functional checks
 passed and their result artifact survived publication limits, privacy and
 cleanup, or `not_established` for other outcomes. `external_effect` remains
@@ -123,7 +130,7 @@ expiry, with strict `reviewed: true` content. Decline, cancel and expiry retain
 their terminal reason after worker cleanup. URL-only clients receive an explicit
 unsupported-grant result.
 
-## Completion and budget evidence in development builds
+## Completion and budget evidence
 
 For a model-driven task with explicit completion checks, the runner verifies
 the checks after each browser step. If the model chooses `DONE` while a check
@@ -197,9 +204,9 @@ uses the existing input-byte and privacy checks.
 
 ## Optional model-free extraction
 
-Page extraction uses the existing `start_task` request and `read_artifact`
-response. It adds no MCP tool: it extends the `start_task` input and
-`capabilities` output schemas; the other four tool schemas stay unchanged.
+Page extraction uses the optional `extract` request field in `start_task`
+or `browser_run`. Read the captured artifact with `read_artifact` and discover
+supported extraction modes and limits with `capabilities`.
 `request.extract` is optional; when present, it must be an object containing a
 required `mode` (`main`, `text`, `links` or `tables`) and optional integer
 `max_bytes`. The object is closed to unknown fields. The default limit is
@@ -212,8 +219,8 @@ Set `values` to `{}` and leave `visual` false (or omit it). Keep the required
 Under `standard_form`, the extraction proposal lists only `navigate` and `read`.
 A rejected or expired
 admission does not start page capture. Extraction does not call a configured
-provider, and works when no provider is ready. If `extract` is omitted, the
-existing model-provider requirement remains.
+provider and works when no provider is ready. Model-driven tasks still
+require a ready provider.
 
 The initial requested HTTP(S) URL identifies the document to read. A redirect,
 history URL change or document replacement invalidates capture, including a
