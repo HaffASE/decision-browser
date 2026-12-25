@@ -118,6 +118,15 @@ struct ExactChoice {
     current_matches: bool,
 }
 
+// Track the requested choice, not a DOM id that a render can replace.
+// A later explicit phase may legitimately ask for the same value again.
+#[derive(Eq, Hash, PartialEq)]
+enum ChoiceSlot {
+    Requested { phase: usize, index: usize },
+    EarliestTime(u16),
+    TimeCheckbox,
+}
+
 #[derive(Clone)]
 struct ReservedChoice {
     expected: ExactChoice,
@@ -132,8 +141,8 @@ struct ChoiceReservation {
 }
 
 impl ChoiceReservation {
-    fn matches_action(&self, action: &Action) -> bool {
-        self.choices.iter().any(|choice| {
+    fn action_index(&self, action: &Action) -> Option<usize> {
+        self.choices.iter().position(|choice| {
             let expected = &choice.expected;
             !expected.current_matches
                 && expected.target == action.target
@@ -182,6 +191,7 @@ pub(super) struct Preparation {
     phases: Vec<Phase>,
     phase: usize,
     consumed: HashSet<(usize, String)>,
+    attempted_choices: HashSet<ChoiceSlot>,
     pending: Option<PendingAction>,
     choice_reservation: Option<ChoiceReservation>,
     initial_choices: Option<ChoiceReservation>,
@@ -196,7 +206,7 @@ pub(super) struct Preparation {
     time_consumed: bool,
     previous_time_present: bool,
     time_document: Option<DocumentIdentity>,
-    time_condition: Option<FormActionPrecondition>,
+    time_condition: Option<(u16, FormActionPrecondition)>,
     governed: bool,
     rule: &'static str,
     fallback: Option<&'static str>,
@@ -387,7 +397,7 @@ impl Preparation {
                     .time_condition
                     .as_ref()
                     .zip(candidate.as_ref())
-                    .is_none_or(|(previous, current)| {
+                    .is_none_or(|((_, previous), (_, current))| {
                         previous.native_form_id != current.native_form_id
                             || previous.select_target != current.select_target
                             || previous.checkbox_target != current.checkbox_target
@@ -520,7 +530,16 @@ impl Preparation {
                         reserve_choices(self.phase, self.document.as_ref(), choices, &bound);
                 }
                 self.governed = true;
-                available.retain(|action| !contradicts(action, &bound));
+                available.retain(|action| {
+                    !contradicts(action, &bound)
+                        && !bound.iter().enumerate().any(|(index, item)| {
+                            item.target == action.target
+                                && self.attempted_choices.contains(&ChoiceSlot::Requested {
+                                    phase: self.phase,
+                                    index,
+                                })
+                        })
+                });
                 if let Some(open) = &phase.open
                     && !bound.iter().all(|item| item.current_matches)
                 {
@@ -533,7 +552,9 @@ impl Preparation {
                         })
                     });
                 }
-                if !searched && let Some(action) = correction(snapshot, available, &bound) {
+                if self.choice_reservation.is_some()
+                    && let Some(action) = correction(snapshot, available, &bound)
+                {
                     self.rule = "exact_choice";
                     return Some(action);
                 }
@@ -543,7 +564,7 @@ impl Preparation {
         if searched || sequence_selection.is_some() {
             return sequence_selection;
         }
-        if let Some(condition) = &self.time_condition {
+        if let Some((minutes, condition)) = &self.time_condition {
             self.governed = true;
             let bound = vec![
                 ExactChoice {
@@ -563,7 +584,16 @@ impl Preparation {
                     }),
                 },
             ];
-            available.retain(|action| !contradicts(action, &bound));
+            // An updated schedule can have a different earliest available slot.
+            let time_attempted = self
+                .attempted_choices
+                .contains(&ChoiceSlot::EarliestTime(*minutes));
+            let checkbox_attempted = self.attempted_choices.contains(&ChoiceSlot::TimeCheckbox);
+            available.retain(|action| {
+                !(contradicts(action, &bound)
+                    || time_attempted && action.target == condition.select_target
+                    || checkbox_attempted && action.target == condition.checkbox_target)
+            });
             if !bound.iter().all(|item| item.current_matches) {
                 available.retain(|action| !self.is_same_form_submit(snapshot, action, condition));
             }
@@ -669,7 +699,7 @@ impl Preparation {
         if let Some(reservation) = &self.choice_reservation
             && reservation.phase == self.phase
             && Some(&reservation.document) == self.document.as_ref()
-            && reservation.matches_action(action)
+            && reservation.action_index(action).is_some()
         {
             return Some(ActionPrecondition::Controls(
                 reservation
@@ -679,7 +709,7 @@ impl Preparation {
                     .collect(),
             ));
         }
-        let condition = self.time_condition.as_ref()?;
+        let (_, condition) = self.time_condition.as_ref()?;
         if action.operation == "click" && action.target == condition.checkbox_target {
             let choices = public_choices(snapshot);
             let select = choices
@@ -760,13 +790,27 @@ impl Preparation {
                 sequence.open_dispatched = Some(action.target.clone());
             }
         }
-        if self
-            .time_condition
-            .as_ref()
-            .is_some_and(|condition| self.is_same_form_submit(snapshot, action, condition))
-        {
-            self.time_consumed = true;
-            self.time_active = false;
+        // A lost acknowledgement or a reset control cannot prove that the
+        // handler did nothing. Only consume an attempt once input has started.
+        let choice_progress = self.choice_reservation.take().and_then(|reservation| {
+            let index = reservation.action_index(action)?;
+            self.attempted_choices.insert(ChoiceSlot::Requested {
+                phase: reservation.phase,
+                index,
+            });
+            (completed && reservation.phase == self.phase && ordinary(snapshot, action))
+                .then_some(reservation)
+        });
+        if let Some((minutes, condition)) = &self.time_condition {
+            if action.operation == "select" && action.target == condition.select_target {
+                self.attempted_choices
+                    .insert(ChoiceSlot::EarliestTime(*minutes));
+            } else if action.operation == "click" && action.target == condition.checkbox_target {
+                self.attempted_choices.insert(ChoiceSlot::TimeCheckbox);
+            } else if self.is_same_form_submit(snapshot, action, condition) {
+                self.time_consumed = true;
+                self.time_active = false;
+            }
         }
         if action.operation == "fill"
             && let Some(phase) = self.phases.get(self.phase)
@@ -786,11 +830,6 @@ impl Preparation {
             .unwrap_or_default();
         self.pending = if completed {
             let link = link_transition(snapshot, action, self.document.as_ref());
-            let choice_progress = self.choice_reservation.take().filter(|reservation| {
-                reservation.phase == self.phase
-                    && reservation.matches_action(action)
-                    && ordinary(snapshot, action)
-            });
             Some(PendingAction {
                 action: action.clone(),
                 label: label.to_owned(),
@@ -1396,16 +1435,11 @@ fn parse_ordered_choice(body: &str) -> Option<Phase> {
 fn parse_phase(text: &str, values: &Map<String, Value>) -> Option<Phase> {
     let text = text.trim().trim_end_matches(['.', ',']);
     let mut phase = Phase::default();
-    for (separator, verb) in [(" and search ", "search "), (" and replace ", "replace ")] {
-        if let Some((first, second)) = text.split_once(separator) {
-            phase = parse_phase(first, values)?;
-            let second = parse_phase(&format!("{verb}{second}"), values)?;
-            phase.fills.extend(second.fills);
-            return Some(phase);
-        }
-    }
+    // Only combine field clauses on the same page. An open clause must
+    // stand alone in its own phase, with the link transition observed
+    // before any later phase. Unsupported combinations stay with the model.
     if let Some((search, choose)) = text.split_once(", choose ") {
-        phase = parse_phase(search, values)?;
+        phase = parse_fields(search, values)?;
         phase.choices = parse_exact(&format!("choose {choose}"))?;
         return Some(phase);
     }
@@ -1417,6 +1451,29 @@ fn parse_phase(text: &str, values: &Map<String, Value>) -> Option<Phase> {
         phase.choices = choices;
         return Some(phase);
     }
+    if let Some((start, continuation)) = text.split_once(" and ")
+        && (strip_verb(continuation, "open ").is_some()
+            || strip_verb(continuation, "verify ").is_some())
+    {
+        // Only a search can have a trailing instruction in this grammar.
+        if strip_verb(start, "replace ").is_some() {
+            return None;
+        }
+        return parse_fields(start, values);
+    }
+    parse_fields(text, values)
+}
+
+fn parse_fields(text: &str, values: &Map<String, Value>) -> Option<Phase> {
+    for (separator, verb) in [(" and search ", "search "), (" and replace ", "replace ")] {
+        if let Some((first, second)) = text.split_once(separator) {
+            let mut phase = parse_fields(first, values)?;
+            let second = parse_fields(&format!("{verb}{second}"), values)?;
+            phase.fills.extend(second.fills);
+            return Some(phase);
+        }
+    }
+    let mut phase = Phase::default();
     if let Some(replace) = strip_verb(text, "replace ")
         && let Some((field, value)) = replace.split_once(" with ")
         && positive(text)
@@ -1431,22 +1488,12 @@ fn parse_phase(text: &str, values: &Map<String, Value>) -> Option<Phase> {
         });
         return Some(phase);
     }
-    let search = if let Some((start, continuation)) = text.split_once(" and ") {
-        if strip_verb(continuation, "open ").is_none()
-            && strip_verb(continuation, "verify ").is_none()
-        {
-            return None;
-        }
-        start
-    } else {
-        text
-    };
-    if !positive(search) {
+    if !positive(text) {
         return None;
     }
-    let value = strip_verb(search, "search for ")
-        .or_else(|| strip_verb(search, "search from "))
-        .or_else(|| strip_verb(search, "find ").and_then(|rest| rest.strip_suffix(" stays")))?;
+    let value = strip_verb(text, "search for ")
+        .or_else(|| strip_verb(text, "search from "))
+        .or_else(|| strip_verb(text, "find ").and_then(|rest| rest.strip_suffix(" stays")))?;
     if value.is_empty() || !values.values().any(|v| v.as_str() == Some(value)) {
         return None;
     }
@@ -1454,12 +1501,12 @@ fn parse_phase(text: &str, values: &Map<String, Value>) -> Option<Phase> {
         value: value.to_owned(),
         replace_label: None,
     });
-    if strip_verb(search, "find ").is_some() {
+    if strip_verb(text, "find ").is_some() {
         // Derive the visible action label from the supplied-value clause itself.
         phase.search = Some(format!(
             "{}{}",
-            search[..5].trim_end(),
-            &search[5 + value.len()..]
+            text[..5].trim_end(),
+            &text[5 + value.len()..]
         ));
     }
     Some(phase)
@@ -1860,7 +1907,7 @@ fn bind_choices(phase: &Phase, choices: &[Value]) -> Option<Vec<ExactChoice>> {
     Some(bound)
 }
 
-fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<FormActionPrecondition> {
+fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<(u16, FormActionPrecondition)> {
     let checkboxes: Vec<_> = choices
         .iter()
         .filter(|choice| {
@@ -1919,12 +1966,12 @@ fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<FormActionPrecond
         if times.len() > 1 && times[0].0 == times[1].0 {
             return None;
         }
-        candidates.push((select, times[0].1));
+        candidates.push((select, times[0]));
     }
     if candidates.len() != 1 {
         return None;
     }
-    let (select, value) = candidates[0];
+    let (select, (minutes, value)) = candidates[0];
     if select["options"]
         .as_array()?
         .iter()
@@ -1934,13 +1981,16 @@ fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<FormActionPrecond
     {
         return None;
     }
-    Some(FormActionPrecondition {
-        native_form_id: select["nativeFormId"].as_u64()?,
-        select_target: select["id"].as_str()?.to_owned(),
-        options: select["options"].clone(),
-        expected_value: value.to_owned(),
-        checkbox_target: checkbox["id"].as_str()?.to_owned(),
-    })
+    Some((
+        minutes,
+        FormActionPrecondition {
+            native_form_id: select["nativeFormId"].as_u64()?,
+            select_target: select["id"].as_str()?.to_owned(),
+            options: select["options"].clone(),
+            expected_value: value.to_owned(),
+            checkbox_target: checkbox["id"].as_str()?.to_owned(),
+        },
+    ))
 }
 
 fn ordinary(snapshot: &Value, action: &Action) -> bool {

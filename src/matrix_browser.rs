@@ -3141,14 +3141,12 @@ impl MatrixPage {
                                     precondition,
                                     Some(ActionPrecondition::GeneratedFill(_))
                                 );
-                                if editable || generated {
-                                    page.check_editable_focus(
-                                        &element,
-                                        &geometry_expression,
-                                        &geometry,
-                                        generated,
-                                    )?;
-                                }
+                                page.check_editable_focus(
+                                    &element,
+                                    &geometry_expression,
+                                    &geometry,
+                                    generated,
+                                )?;
                                 Ok(())
                             };
                             self.focus(target, guard)?;
@@ -5373,11 +5371,7 @@ mod tests {
                         const note = document.querySelector('#note');
                         const other = document.querySelector('#other');
                         const phase = {};
-                        note.addEventListener('input', () => {{
-                            document.documentElement.dataset.inputs = String(
-                                Number(document.documentElement.dataset.inputs) + 1);
-                        }});
-                        other.addEventListener('input', () => {{
+                        document.addEventListener('input', () => {{
                             document.documentElement.dataset.inputs = String(
                                 Number(document.documentElement.dataset.inputs) + 1);
                         }});
@@ -5410,9 +5404,13 @@ mod tests {
                     assert_eq!(page.eval("document.documentElement.dataset.inputs")?, "1");
                 } else {
                     assert!(
-                        result.is_err(),
-                        "{tag} accepted a supplied fill after {phase} redirected focus"
+                        result
+                            .unwrap_err()
+                            .to_string()
+                            .contains("editable focus or target changed"),
+                        "{tag} did not detect redirection on {phase}"
                     );
+                    assert_eq!(page.eval("document.activeElement.id")?, "other");
                     assert_eq!(page.eval("document.querySelector('#note').value")?, "");
                     assert_eq!(page.eval("document.documentElement.dataset.inputs")?, "0");
                 }
