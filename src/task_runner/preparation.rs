@@ -539,7 +539,7 @@ impl Preparation {
                     available.retain(|action| {
                         !choices.iter().any(|control| {
                             control["id"] == action.target
-                                && requests_choice(control, action, wanted)
+                                && is_choice_attempt(control, action, wanted)
                         })
                     });
                 }
@@ -827,7 +827,7 @@ impl Preparation {
             && let Some(target) = target
         {
             for (index, wanted) in phase.choices.iter().enumerate() {
-                if requests_choice(target, action, wanted) {
+                if is_choice_attempt(target, action, wanted) {
                     self.attempted_choices.insert((self.phase, index));
                 }
             }
@@ -1916,6 +1916,19 @@ fn requests_choice(control: &Value, action: &Action, wanted: &str) -> bool {
         }),
         _ => false,
     }
+}
+
+// A same-named button may only disclose the actual setting. Only a control
+// representing a selection can consume the requested change.
+fn is_choice_attempt(control: &Value, action: &Action, wanted: &str) -> bool {
+    let selectable = control["tag"] == "SELECT"
+        || control["tag"] == "INPUT"
+            && matches!(control["inputType"].as_str(), Some("checkbox" | "radio"))
+        || matches!(
+            control["role"].as_str(),
+            Some("checkbox" | "radio" | "switch" | "option" | "tab")
+        );
+    selectable && requests_choice(control, action, wanted)
 }
 
 fn restrict_before_navigation(phases: &[Phase], controls: &[Value], available: &mut Vec<Action>) {
