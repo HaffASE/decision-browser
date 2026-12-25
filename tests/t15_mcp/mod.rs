@@ -1891,6 +1891,13 @@ fn db1_open_before_edit_only_changes_the_destination() {
             vec![r#"Check "Email""#, r#"Click "Bob""#],
             json!(true),
         ),
+        (
+            "Open Bob, choose Email.",
+            json!({}),
+            r#"<label><input type="radio" name="channel">Email</label>"#,
+            vec![r#"Click "Email""#, r#"Click "Bob""#],
+            json!(true),
+        ),
         // For supported phases the model only navigates. Preparation must
         // rebind the requested control on the destination before editing.
         (
@@ -1914,7 +1921,7 @@ fn db1_open_before_edit_only_changes_the_destination() {
             r#"<!doctype html>{field}<a href="/bob">Bob</a>
             <script>document.addEventListener('input', ({{target}}) =>
                 fetch('/event', {{method:'POST', body:JSON.stringify([location.pathname,
-                    target.type === 'checkbox' ? target.checked : target.value])}}))</script>"#
+                    target.type === 'checkbox' || target.type === 'radio' ? target.checked : target.value])}}))</script>"#
         ));
         let adapter = Adapter::priorities(decisions);
         let mut request = page.request(goal, values);

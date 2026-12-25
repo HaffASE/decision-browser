@@ -2538,6 +2538,43 @@ mod tests {
     }
 
     #[test]
+    fn db1_navigation_guards_later_phases_and_model_only_controls() {
+        let mut radio = checkbox("email", "Email", false);
+        radio["inputType"] = json!("radio");
+        let snapshot = page(json!([
+            radio, input("name", "Name", ""), checkbox("alerts", "Alerts", true),
+            {"id":"bob","tag":"A","label":"Bob","operation":"click",
+             "effect":{"href":"https://example.test/bob","destination":null}}
+        ]));
+        for (goal, values, blocked) in [
+            ("Open Bob, choose Email.", json!({}), "email"),
+            (
+                "Open Bob then select Weekly then replace Name with Grace.",
+                json!({"Name":"Grace"}),
+                "name",
+            ),
+            (
+                "Enable Alerts then open Bob then replace Name with Grace.",
+                json!({"Name":"Grace"}),
+                "name",
+            ),
+            (
+                "Open Bob and replace Name with Grace.",
+                json!({"Alias":"Grace"}),
+                "name",
+            ),
+        ] {
+            let (selected, menu) = choose(&mut new(goal, &values), &snapshot, &values);
+            assert!(selected.is_none(), "{goal}");
+            assert!(menu.iter().any(|action| action.target == "bob"));
+            assert!(
+                !menu.iter().any(|action| action.target == blocked),
+                "{goal}"
+            );
+        }
+    }
+
+    #[test]
     fn db2_attempted_choice_stays_hidden_if_another_control_disappears() {
         let values = json!({});
         let mut prep = new("Select Weekly and Email.", &values);
@@ -2722,6 +2759,42 @@ mod tests {
     }
 
     #[test]
+    fn db2_time_attempts_are_local_to_their_native_form() {
+        let values = json!({});
+        let mut prep = new(TIME_GOAL, &values);
+        let mut other = select("other", "Other time", "", &["12:30"]);
+        other["nativeFormId"] = json!(2);
+        let partial = page(json!([other]));
+        let (_, menu) = choose(&mut prep, &partial, &values);
+        let first = menu.iter().find(|action| action.target == "other").unwrap();
+        prep.dispatched(&partial, first, true);
+        let full = time_page(&["12:30"]);
+        let selected = choose(&mut prep, &full, &values).0.unwrap();
+        assert_eq!(selected.target, "time");
+    }
+
+    #[test]
+    fn db2_time_attempt_stays_hidden_when_companion_disappears() {
+        let values = json!({});
+        let mut prep = new(TIME_GOAL, &values);
+        let full = time_page(&["12:30", "13:00"]);
+        let selected = choose(&mut prep, &full, &values).0.unwrap();
+        prep.dispatched(&full, &selected, true);
+        let partial = page(json!([full["choices"][0]]));
+        let (next, menu) = choose(&mut prep, &partial, &values);
+        assert!(next.is_none());
+        assert!(
+            !menu
+                .iter()
+                .any(|action| action.value.as_deref() == Some("12:30"))
+        );
+        assert!(
+            menu.iter()
+                .any(|action| action.value.as_deref() == Some("13:00"))
+        );
+    }
+
+    #[test]
     fn db2_time_choice_before_the_pair_is_visible_is_not_repeated() {
         let values = json!({});
         for (index, target) in [(0, "time"), (1, "access")] {
@@ -2732,6 +2805,8 @@ mod tests {
             assert!(selected.is_none());
             let first = menu.iter().find(|action| action.target == target).unwrap();
             prep.dispatched(&partial, first, true);
+            let (_, menu) = choose(&mut prep, &partial, &values);
+            assert!(!menu.iter().any(|action| action.target == target));
             if index == 0 {
                 full["choices"][1]["current"] = json!("true");
             } else {
