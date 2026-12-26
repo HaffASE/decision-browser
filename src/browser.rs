@@ -2477,6 +2477,10 @@ impl OwnedChrome {
         if headless {
             command.arg("--headless=new");
         }
+        // A login Keychain prompt can stall HTTPS with a temporary HOME.
+        // Owned Chrome always uses a disposable profile.
+        #[cfg(target_os = "macos")]
+        command.arg("--use-mock-keychain");
         let child = command
             .arg("--remote-debugging-port=0")
             .arg("--remote-debugging-address=127.0.0.1")

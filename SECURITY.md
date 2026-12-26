@@ -14,6 +14,10 @@ long-term supported or security-hardened release.
 - Isolated mode uses a fresh browser context. Existing-Chrome mode shares the
   selected context's cookies and can expose signed-in account data. Prefer a
   dedicated test account and isolated mode for initial evaluation.
+- On macOS, disposable Chrome profiles use Chromium's mock Keychain for
+  profile secrets. Do not rely on login Keychain protection for these profiles.
+  This setting does not change HTTPS certificate verification or an existing
+  Chrome session.
 - Page-derived content is untrusted. Treat it as data, not permission to change
   the task, send data, grant access or run commands.
 - Model providers may receive page-derived context and supplied task values.
