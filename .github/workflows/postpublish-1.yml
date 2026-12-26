@@ -1,0 +1,167 @@
+name: Verify published Decision Browser 1.0.0
+
+"on":
+  push:
+    branches: [codex/postpublish-87cda10]
+
+permissions:
+  contents: read
+
+jobs:
+  published:
+    if: >-
+      github.repository == 'HaffASE/decision-browser' &&
+      github.ref == 'refs/heads/codex/postpublish-87cda10' &&
+      github.event.created == true && github.event.deleted == false &&
+      github.event.forced == false && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            native: aarch64-apple-darwin
+            platform: darwin-arm64
+            archive: 649cc74c9fa927a0df7ccb8a1acfe1ffe3f68e01b65a9a86d2810e1661cf7647
+            executable: e05eb67385cf4c69d79c1fb6a6d833c8970a23c6ec9bdeb9d2ce9bd3e4842ce1
+          - os: ubuntu-22.04
+            native: x86_64-unknown-linux-gnu
+            platform: linux-x64
+            archive: 2ea710f833bd494535b4875e9f89c6053dae2d3a9df0eefc5d346d09409dc0e1
+            executable: 1a58bed5f5382f1f790abd86c1951d44575d38e8fc44526f302d2b35cc9f9b22
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      REV: '87cda10272c5e697e82cf16b40417d11e7df5a4d'
+      TARGET: ${{ matrix.native }}
+      PLATFORM: ${{ matrix.platform }}
+      ARCHIVE: ${{ matrix.archive }}
+      EXE: ${{ matrix.executable }}
+      SUMS: d8cedf96277b00d1793b74e4aedee9432e54ec930d52231fbdcd609042af9e89
+      NPM_SHA256: a2d6733a0897b2ed524fa051a5f64cc6a403ee140b0aa2ec7a829751772ce7f6
+      SRI: 'sha512-4I3KOLFLqMkVBJ148IWdgMvkqedDy2sjKbmK6QoXxNxl2HUxqAw0T2c6dFcaDhhi7jX65fYi8EkyN7rjfZuFHA=='
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ env.REV }}
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check platform and isolate installation directories
+        id: setup
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REV"
+          test "$(node -p 'process.platform+"-"+process.arch')" = "$PLATFORM"
+          chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+          if [[ "$RUNNER_OS" == Linux ]]; then chrome="$(command -v google-chrome)"; fi
+          "$chrome" --version
+          work="$(mktemp -d "$RUNNER_TEMP/decision-verify.XXXXXXXX")"
+          mkdir "$work/native" "$work/npm"
+          printf 'WORK=%s\nDECISION_BROWSER_CHROME=%s\n' "$work" "$chrome" >> "$GITHUB_ENV"
+      - name: Download matching GitHub release archive and run the native lifecycle
+        id: native
+        run: |
+          set -euo pipefail
+          url='https://github.com/HaffASE/decision-browser/releases/download/v1.0.0'
+          bundle="decision-browser-1.0.0-$TARGET"
+          file="$bundle.tar.gz"
+          curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 "$url/SHA256SUMS" -o "$WORK/published-sums"
+          printf '%s  %s\n' "$SUMS" "$WORK/published-sums" | shasum -a 256 -c - >/dev/null
+          grep -Fx "$ARCHIVE  $file" "$WORK/published-sums" > "$WORK/native/SHA256SUMS"
+          curl --proto '=https' --proto-redir '=https' -fsSL --max-time 120 "$url/$file" -o "$WORK/native/$file"
+          (cd "$WORK/native" && shasum -a 256 -c SHA256SUMS)
+          tar -xzf "$WORK/native/$file" -C "$WORK" "$bundle/bin/decision-browser"
+          bin="$WORK/$bundle/bin/decision-browser"
+          printf '%s  %s\n' "$EXE" "$bin" | shasum -a 256 -c - >/dev/null
+          test "$("$bin" --version)" = 'decision-browser 1.0.0'
+          env -i PATH="$PATH" HOME="$HOME" DECISION_BROWSER_CHROME="$DECISION_BROWSER_CHROME" \
+            sh scripts/smoke-native-package.sh "$WORK/native" > "$WORK/native.log" 2>&1
+          grep -q 'seven-tool discovery passed' "$WORK/native.log"
+          grep -q '"status":"verified"' "$WORK/native.log"
+          printf 'INSTALL_RECEIPT {"via":"github","platform":"%s","version":"1.0.0","archive":"%s","binary":"%s","lifecycle":"passed","probe":"verified"}\n' "$PLATFORM" "$ARCHIVE" "$EXE"
+      - name: Verify npm latest and install from the public registry in a fresh prefix
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        id: registry
+        run: |
+          set -euo pipefail
+          export npm_config_registry='https://registry.npmjs.org/'
+          export npm_config_cache="$WORK/npm-cache"
+          export npm_config_userconfig=/dev/null
+          package='@haffa/decision-browser'
+          test "$(npm view "$package" dist-tags.latest)" = '1.0.0'
+          test "$(npm view "$package@1.0.0" dist.integrity)" = "$SRI"
+          url="$(npm view "$package@1.0.0" dist.tarball)"
+          test "$url" = 'https://registry.npmjs.org/@haffa/decision-browser/-/decision-browser-1.0.0.tgz'
+          curl --proto '=https' --proto-redir '=https' -fsSL --max-time 120 "$url" -o "$WORK/registry.tgz"
+          printf '%s  %s\n' "$NPM_SHA256" "$WORK/registry.tgz" | shasum -a 256 -c - >/dev/null
+          printf '{"name":"acceptance","private":true}\n' > "$WORK/npm/package.json"
+          npm install --prefix "$WORK/npm" --ignore-scripts --save-exact --package-lock --no-audit --no-fund "$package@latest" > "$WORK/npm.log" 2>&1
+          node - "$url" <<'JS'
+          const fs = require('node:fs'), assert = require('node:assert/strict'), crypto = require('node:crypto');
+          const dir = process.env.WORK;
+          const item = require(dir + '/npm/package-lock.json').packages['node_modules/@haffa/decision-browser'];
+          assert.equal(item.resolved, process.argv[2]);
+          assert.equal(item.version, '1.0.0');
+          assert.equal(item.integrity, process.env.SRI);
+          assert.equal('sha512-' + crypto.createHash('sha512').update(fs.readFileSync(dir + '/registry.tgz')).digest('base64'), process.env.SRI);
+          JS
+          root="$WORK/npm/node_modules/@haffa/decision-browser"
+          cmp npm/bin/decision-browser.cjs "$root/bin/decision-browser.cjs"
+          native="$root/native/$PLATFORM/decision-browser"
+          printf '%s  %s\n' "$EXE" "$native" | shasum -a 256 -c - >/dev/null
+          bin="$WORK/npm/node_modules/.bin/decision-browser"
+          test "$("$bin" --version)" = 'decision-browser 1.0.0'
+          env -i PATH="$PATH" HOME="$HOME" DECISION_BROWSER_CHROME="$DECISION_BROWSER_CHROME" \
+            "$bin" probe-browser > "$WORK/probe.json"
+          node -e 'require("node:assert/strict").equal(require(process.argv[1]).status, "verified")' "$WORK/probe.json"
+          printf 'INSTALL_RECEIPT {"via":"npm","platform":"%s","version":"1.0.0","latest":"1.0.0","archive":"%s","integrity":"%s","binary":"%s","probe":"verified"}\n' "$PLATFORM" "$NPM_SHA256" "$SRI" "$EXE"
+      - name: Check MCP discovery and page contents through each installed entry point
+        if: ${{ !cancelled() && (steps.native.outcome == 'success' || steps.registry.outcome == 'success') }}
+        env:
+          NATIVE_OK: ${{ steps.native.outcome }}
+          REGISTRY_OK: ${{ steps.registry.outcome }}
+        run: |
+          set -euo pipefail
+          failed=0
+          check_page() {
+            local via="$1" bin="$2" page="$3" rc=0
+            shift 3
+            local out="$WORK/$via-$page"
+            env -i HOME="$HOME" PATH="$PATH" DECISION_BROWSER_CHROME="$DECISION_BROWSER_CHROME" \
+              node deploy/glama/smoke.cjs "$bin" "$out" "$REV" "$@" > "$out.log" 2>&1 || rc=$?
+            node - "$via" "$page" "$out" "$rc" <<'JS' || failed=1
+          const fs = require('node:fs'), a = require('node:assert/strict'), crypto = require('node:crypto');
+          const [via, page, dir, rc] = process.argv.slice(2);
+          const result = require(dir + '/report.json');
+          const task = fs.readFileSync(dir + '/mcp.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line).message.result?.structuredContent?.result).filter(x => x?.terminal).at(-1);
+          const expected = via === 'github' ? process.env.EXE : crypto.createHash('sha256').update(fs.readFileSync('npm/bin/decision-browser.cjs')).digest('hex');
+          a.equal(result.binary_sha256, expected);
+          a.equal(result.source_revision_supplied, process.env.REV);
+          const row = {via, page, source:process.env.REV, platform:process.env.PLATFORM, binary:process.env.EXE, entrypoint:expected, status:result.status, terminal:task?.terminal, calls:task?.usage?.calls, seconds:task?.timings?.total, artifact:result.artifact?.sha256, content:result.artifact?.content_verified, diagnostic:task?.evidence?.find(s => /^browser:stage=[a-z_]+ code=[a-z_]+$/.test(s))};
+          console.log('PAGE_RECEIPT ' + JSON.stringify(row));
+          a.equal(rc, '0');
+          a.equal(result.server.version, '1.0.0');
+          a.equal(result.tools.length, 7);
+          a.equal(row.calls, 0);
+          a.equal(row.terminal, 'verified');
+          a.equal(row.status, 'passed');
+          a.equal(row.content, true);
+          a.match(row.artifact, /^[a-f0-9]{64}$/);
+          JS
+          }
+          if [[ "$NATIVE_OK" == success ]]; then
+            native="$WORK/decision-browser-1.0.0-$TARGET/bin/decision-browser"
+            check_page github "$native" loopback
+            check_page github "$native" example https://example.com/ 'Example Domain' 'documentation examples'
+          fi
+          if [[ "$REGISTRY_OK" == success ]]; then
+            launcher="$WORK/npm/node_modules/.bin/decision-browser"
+            check_page npm "$launcher" loopback
+            check_page npm "$launcher" example https://example.com/ 'Example Domain' 'documentation examples'
+          fi
+          exit "$failed"
