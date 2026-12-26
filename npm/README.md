@@ -4,11 +4,10 @@ The `@haffa/decision-browser` package contains the Rust executables for macOS
 arm64 and Linux x64. The launcher selects the matching executable and checks
 its SHA-256 before running it. Node.js 20 or newer is required.
 
-Install Chrome or Chromium separately. To install from a local 1.0.0 tarball,
-substitute its path and run the command below.
+Install Chrome or Chromium separately. Start the setup wizard from npm
 
 ```sh
-npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-1.0.0.tgz -- decision-browser setup
+npm exec --yes --package=@haffa/decision-browser@1.0.0 -- decision-browser setup
 ```
 
 The wizard asks where to install, which coding client to use (Codex, Claude
@@ -17,11 +16,10 @@ choose an existing directory, or select installation for all your projects.
 To install for all your projects and skip the scope question, append
 `--global` to the setup command.
 
-For the published 0.4.0 line, use the registry command below. Verify the
-connected server version and available tools before using a workflow.
+If you have already downloaded the npm tarball, you can run the wizard offline
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup
+npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-1.0.0.tgz -- decision-browser setup
 ```
 
 Supply `--project /absolute/path/project` to skip the scope and directory
@@ -65,7 +63,7 @@ MCP settings and personal skills or `--project PATH` for one project. See
 Close the coding client before upgrading. For a user installation, run
 
 ```sh
-npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-1.0.0.tgz -- decision-browser upgrade codex --global
+npm exec --yes --package=@haffa/decision-browser@1.0.0 -- decision-browser upgrade codex --global
 ```
 
 For one project, replace `--global` with `--project PATH`. Run `doctor` with
@@ -75,7 +73,7 @@ The package has no lifecycle hooks or npm dependencies. Installation and launch
 use the bundled executable and local files. Set `DECISION_BROWSER_CHROME` to the
 browser executable when automatic discovery is insufficient.
 
-For direct native installation, use the matching 1.0.0 archive. The
+For direct native installation, use the matching [1.0.0 archive](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.0). The
 previous [published 0.4.0 archives](https://github.com/HaffASE/decision-browser/releases/tag/v0.4.0)
 remain available.
 Source builds and release packaging use the

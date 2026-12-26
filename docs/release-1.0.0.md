@@ -1,11 +1,10 @@
-# Decision Browser 1.0.0 candidate
+# Decision Browser 1.0.0
 
 ## Upgrade from 0.4.0
 
-1. Close the coding client. Use a [local npm package](installation.md#install-through-npm),
+1. Close the coding client. Use the [1.0.0 npm package](installation.md#install-through-npm),
    a [verified native archive](native-installation.md#verify-and-install) or a
-   [source build](../README.md#quick-start). The published 0.4.0 package
-   installs the previous version.
+   [source build](../README.md#quick-start).
 2. Run the new executable with `upgrade both --project /absolute/path/project`.
    Select `codex` or `claude` for a single client. For a user installation
    replace `--project PATH` with `--global`. Keep the original installation scope.

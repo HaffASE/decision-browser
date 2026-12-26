@@ -2,7 +2,7 @@
 
 The server operator selects an admission mode at startup. MCP task arguments
 can request additional confirmation for a task while retaining that policy.
-The 1.0.0 candidate keeps the `task_scope` default introduced in 0.4.0 for
+Version 1.0.0 keeps the `task_scope` default introduced in 0.4.0 for
 server startup and new managed installations. Version 0.3.0 defaulted to
 `standard_form`.
 
@@ -31,8 +31,8 @@ with `--project PATH` or `--global` when managing its admission mode.
 Use `browser_run` for a goal call with a bounded wait, or `start_task` with
 `request.require_confirmation: true` for explicit scope confirmation before
 navigation. Both follow the configured admission mode. Check live
-`capabilities.workflows` before using these features from the 1.0.0
-candidate. Published 0.4.0 uses `start_task` and polling.
+`capabilities.workflows` before using these features in 1.0.0.
+Version 0.4.0 uses `start_task` and polling.
 [Workflow contract](mcp-tool-metadata.md#two-workflows)
 
 Under `task_scope`, explicit confirmation adds an initial form for that run.
@@ -57,7 +57,7 @@ operator-selected policy. Ordinary startup proceeds without a form.
 Consequential, foreign-origin or unsupported actions stop according to their
 classification.
 
-In the 1.0.0 candidate, an eligible scripted control with an unresolved
+In 1.0.0, an eligible scripted control with an unresolved
 effect in isolated Chrome pauses the same run for one action confirmation.
 Read `pending_proposal` and call `present_admission` with its exact `run_id`,
 `proposal_id` and `digest`. The client presents a form for that action. The

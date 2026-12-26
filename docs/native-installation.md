@@ -3,9 +3,9 @@
 Use a reviewed archive matching your operating system and CPU. The native
 archive contains a Rust executable, license notices, a manifest and SHA-256
 checksums. The 1.0.0 archives target macOS arm64 and Linux x64. Chrome is a
-separate prerequisite. The build script creates local candidates. See the
-[preparation notes](https://github.com/HaffASE/decision-browser/blob/main/docs/release-1.0.0.md) and
-[available releases](https://github.com/HaffASE/decision-browser/releases).
+separate prerequisite. [Download version 1.0.0](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.0) and
+[verify the archive](#verify-and-install). See the
+[upgrade notes](https://github.com/HaffASE/decision-browser/blob/main/docs/release-1.0.0.md) for existing installations.
 
 ## Build a candidate
 

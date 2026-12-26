@@ -9,42 +9,40 @@ without calling a model.
 [Quick start](#quick-start) · [Examples](#examples) · [Results](#read-the-result) ·
 [Benchmarks](#benchmarks) · [MCP tools](#mcp-tools) · [Guides](#guides)
 
-> **1.0.0 candidate** · Build this checkout or [install a local package](docs/installation.md#guided-setup)
-> for `browser_run` and per-task confirmation. The [published 0.4.0 release](https://github.com/HaffASE/decision-browser/releases/tag/v0.4.0)
-> uses `start_task` and `get_task`. Both can read pages and check results.
-> See the [1.0.0 upgrade notes](docs/release-1.0.0.md) for changes to MCP replies.
+> [**Decision Browser 1.0.0**](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.0) adds `browser_run` and per-task confirmation.
+> [Upgrading from 0.4.0](docs/release-1.0.0.md) covers setup and changes to MCP replies.
 
 ## Quick start
 
 Install Chrome or Chromium. Choose **one** setup path for your Mac with Apple
 silicon or your Linux x64 machine.
 
-**From source (1.0.0 candidate)** · For the two workflows below, use Rust 1.100.0 or newer
-and Cargo. From the repository root, run
+**From npm** · With Node.js 20 or newer, run
+
+```sh
+npm exec --yes --package=@haffa/decision-browser@1.0.0 -- decision-browser setup
+```
+
+**Native archives** · [Download the release](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.0) for your platform,
+[verify the checksums](docs/native-installation.md#verify-and-install) and run
+`./bin/decision-browser setup` from the extracted directory. Node.js is optional for this path.
+
+**From source** · With Rust 1.100.0 or newer and Cargo, run these commands from the repository root
 
 ```sh
 cargo build --locked --release --bin decision-browser
 ./target/release/decision-browser setup
 ```
 
-**Published package (0.4.0)** · With Node.js 20 or newer, run
-
-```sh
-npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup
-```
-
-Prefer a [native archive](docs/native-installation.md#verify-and-install)?
-It includes the same setup wizard and runs without Node.js.
-
 1. Choose a project or all projects, then select Codex, Claude Code or both.
 2. Pick a [provider](docs/providers.md) for tasks that need clicks or typing.
    You can keep the current settings for the reading example. A key entered
    in setup is stored unencrypted in a private profile shared across projects.
 3. Restart the client. Ask it to list the available Decision Browser tools
-   and call `capabilities`. For the candidate, check that `server_version` is
+   and call `capabilities`. Check that `server_version` is
    `1.0.0` and look for `browser_run` in the tool list. These checks use no model tokens.
 
-Try this prompt in your coding client on either version.
+Try this prompt in your coding client.
 
 > Use Decision Browser to read https://example.com/ with `start_task`.
 > Extract the main text, verify that the title is “Example Domain” and show
@@ -56,8 +54,7 @@ as the value of its `request` argument.
 
 ## Examples
 
-These are MCP tool arguments for the source build. Check `tools/list` in
-your client before choosing a tool.
+Check `tools/list` in your client before using these MCP arguments.
 
 | What you need | Tool | What to expect |
 | --- | --- | --- |
