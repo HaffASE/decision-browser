@@ -4,7 +4,7 @@
 
 1. Close the coding client. Use the [1.0.0 npm package](installation.md#install-through-npm),
    a [verified native archive](native-installation.md#verify-and-install) or a
-   [source build](../README.md#quick-start).
+   [source build](installation.md#build-from-source).
 2. Run the new executable with `upgrade both --project /absolute/path/project`.
    Select `codex` or `claude` for a single client. For a user installation
    replace `--project PATH` with `--global`. Keep the original installation scope.
@@ -23,7 +23,7 @@ active, poll `get_task` with its `run_id`.
 Use `start_task` for more control. Set `request.require_confirmation` to
 `true` to request a scope form for one task. The default remains `task_scope`.
 Upgrades preserve an explicit `standard_form` selection. Individual actions
-can still require approval. See the [workflow examples](../README.md#examples).
+can still require approval. See the [workflow examples](browser-tasks.md#example-requests).
 
 ## Update MCP clients
 

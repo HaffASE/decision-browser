@@ -1,6 +1,6 @@
 # Decision Browser, jev-ra and standalone Terra on 21 December 2026
 
-[README tables](../../../README.md#benchmarks) · [All 366 attempts](attempts.csv) ·
+[Latest comparison](../../../README.md#benchmarks) · [All 366 attempts](attempts.csv) ·
 [Six navigation goals](../2026-12-20-navigation/tasks.json) ·
 [21 scenario definitions](../../../fixtures/cases.json)
 

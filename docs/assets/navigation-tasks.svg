@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="1240" viewBox="0 0 720 620" role="img" aria-labelledby="title description">
+  <title id="title">What happened on each navigation task</title>
+  <desc id="description">Each mark is one run. Finishes out of 12 for Decision Browser, jev-ultrafast and jev-ra, respectively. Python 12, 12, 8. GitHub 12, 12, 8. W3C 12, 12, 8. Books 12, 12, 8. Rust 12, 11, 12. MDN 12, 0, 0. Across all tools 25 more runs reached the right page without a normal stop and 16 missed it.</desc>
+  <!-- Source: ../benchmarks/2026-12-24-repeat216/attempts.csv. Each group has three model rows and four round columns. -->
+  <defs>
+    <linearGradient id="night" x2=".96" y2=".55">
+      <stop stop-color="#09062b"/>
+      <stop offset="1" stop-color="#081a42"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" stroke="#398acd" stroke-opacity=".105" fill="none"/>
+    </pattern>
+    <rect id="finish" x="-5.5" y="-5.5" width="11" height="11" rx="2.5" fill="#39e6b0"/>
+    <circle id="reach" r="4.5" fill="none" stroke="#ffac42" stroke-width="2.8"/>
+    <path id="miss" d="M-4-4 4 4M4-4-4 4" stroke="#9baed1" stroke-width="2.8" stroke-linecap="round"/>
+    <g id="four"><use x="0" xlink:href="#finish"/><use x="16" xlink:href="#finish"/><use x="32" xlink:href="#finish"/><use x="48" xlink:href="#finish"/></g>
+    <g id="reached"><use x="0" xlink:href="#reach"/><use x="16" xlink:href="#reach"/><use x="32" xlink:href="#reach"/><use x="48" xlink:href="#reach"/></g>
+    <g id="missed"><use x="0" xlink:href="#miss"/><use x="16" xlink:href="#miss"/><use x="32" xlink:href="#miss"/><use x="48" xlink:href="#miss"/></g>
+  </defs>
+  <rect width="720" height="620" rx="18" fill="url(#night)"/>
+  <rect width="720" height="620" rx="18" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="23" fill="#f6f9ff">
+    <use transform="translate(37 37) scale(1.55)" xlink:href="#finish"/>
+    <text x="59" y="45" font-weight="700">175 finished</text>
+    <use transform="translate(247 37) scale(1.55)" xlink:href="#reach"/>
+    <text x="268" y="45" font-weight="700">25 reached, no finish</text>
+    <use transform="translate(552 37) scale(1.55)" xlink:href="#miss"/>
+    <text x="574" y="45" font-weight="700">16 missed</text>
+    <path d="M26 70H694" stroke="#384669"/>
+    <text x="26" y="112" font-size="22" font-weight="700" fill="#b9c9e8">Goal</text>
+    <text x="281" y="112" text-anchor="middle" font-size="21" font-weight="700">Decision Browser</text>
+    <text x="454" y="112" text-anchor="middle" font-size="21" font-weight="700">jev-ultrafast</text>
+    <text x="627" y="112" text-anchor="middle" font-size="21" font-weight="700">jev-ra</text>
+    <!-- Python -->
+    <text x="26" y="157" font-size="24" font-weight="700">Python</text>
+    <text x="26" y="183" font-size="20" fill="#b9c9e8">Tutorial</text>
+    <g transform="translate(228 160)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+    <g transform="translate(401 160)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+    <g transform="translate(574 160)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#missed"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">8</text>
+    </g>
+      <path d="M26 196H694" stroke="#2a395d"/>
+    <!-- GitHub -->
+    <text x="26" y="229" font-size="24" font-weight="700">GitHub</text>
+    <text x="26" y="255" font-size="20" fill="#b9c9e8">Hello World</text>
+    <g transform="translate(228 232)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+    <g transform="translate(401 232)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+    <g transform="translate(574 232)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#reached"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">8</text>
+    </g>
+      <path d="M26 268H694" stroke="#2a395d"/>
+    <!-- W3C -->
+    <text x="26" y="301" font-size="24" font-weight="700">W3C</text>
+    <text x="26" y="327" font-size="20" fill="#b9c9e8">Accessibility intro</text>
+    <g transform="translate(228 304)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+    <g transform="translate(401 304)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+    <g transform="translate(574 304)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#reached"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">8</text>
+    </g>
+      <path d="M26 340H694" stroke="#2a395d"/>
+    <!-- Books -->
+    <text x="26" y="373" font-size="24" font-weight="700">Books</text>
+    <text x="26" y="399" font-size="20" fill="#b9c9e8">Travel → book</text>
+    <g transform="translate(228 376)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+    <g transform="translate(401 376)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+    <g transform="translate(574 376)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#reached"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">8</text>
+    </g>
+      <path d="M26 412H694" stroke="#2a395d"/>
+    <!-- Rust -->
+    <text x="26" y="445" font-size="24" font-weight="700">Rust</text>
+    <text x="26" y="471" font-size="20" fill="#b9c9e8">Ownership</text>
+    <g transform="translate(228 448)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+    <g transform="translate(401 448)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#finish"/><use x="16" y="0" xlink:href="#finish"/><use x="32" y="0" xlink:href="#finish"/><use x="48" y="0" xlink:href="#reach"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">11</text>
+    </g>
+    <g transform="translate(574 448)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+      <path d="M26 484H694" stroke="#2a395d"/>
+    <!-- MDN -->
+    <text x="26" y="517" font-size="24" font-weight="700">MDN</text>
+    <text x="26" y="543" font-size="20" fill="#b9c9e8">Array.map()</text>
+    <g transform="translate(228 520)">
+      <use x="0" y="-16" xlink:href="#four"/>
+      <use x="0" y="0" xlink:href="#four"/>
+      <use x="0" y="16" xlink:href="#four"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700">12</text>
+    </g>
+    <g transform="translate(401 520)">
+      <use x="0" y="-16" xlink:href="#reached"/>
+      <use x="0" y="0" xlink:href="#missed"/>
+      <use x="0" y="16" xlink:href="#reached"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700" fill="#ffac42">0</text>
+    </g>
+    <g transform="translate(574 520)">
+      <use x="0" y="-16" xlink:href="#missed"/>
+      <use x="0" y="0" xlink:href="#reached"/>
+      <use x="0" y="16" xlink:href="#missed"/>
+      <text x="106" y="9" text-anchor="end" font-size="26" font-weight="700" fill="#ffac42">0</text>
+    </g>
+    <path d="M26 558H694" stroke="#384669"/>
+    <text x="360" y="596" text-anchor="middle" font-size="22" fill="#b9c9e8">Jev, Luna and Gemini from top to bottom · 4 rounds each</text>
+  </g>
+</svg>

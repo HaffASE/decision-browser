@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="1364" viewBox="0 0 720 682" role="img" aria-labelledby="title description">
+  <title id="title">Decision Browser c96c563 and GPT-6.1 Terra Medium on Playwright · 22 December 2026</title>
+  <desc id="description">Each setup attempted six sites four times. DB + Jev 1.16 finished 23 of 24 in a median 7.38 s with 61 calls at an estimated $0.00302. DB + GPT-6 Luna finished 23 of 24 in a median 6.26 s with 63 calls at an estimated $0.01051. DB + Gemini finished 24 of 24 in a median 5.63 s with 71 calls at an estimated $0.01424. Terra Medium finished 21 of 24 in a median 8.36 s with 61 calls at an estimated $0.07782. Time and cost include all attempts. Terra reached GitHub each time but timed out in three rounds.</desc>
+  <!-- Source: ../benchmarks/2026-12-22-navigation/attempts.csv. Navigation uses matched DB and corrected Playwright, with rounds 1 to 4 from left to right. -->
+  <defs>
+    <linearGradient id="night" x2=".96" y2=".55">
+      <stop stop-color="#09062b"/>
+      <stop offset="1" stop-color="#081a42"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" stroke="#398acd" stroke-opacity=".105" fill="none"/>
+    </pattern>
+    <rect id="finish" x="-5.5" y="-9" width="11" height="18" rx="2.5" fill="#39e6b0"/>
+    <circle id="reached" r="5" fill="none" stroke="#ffac42" stroke-width="2.8"/>
+    <path id="miss" d="M-4-4 4 4M4-4-4 4" stroke="#a1b3d2" stroke-width="2.8" stroke-linecap="round"/>
+    <g id="four"><use x="-21" xlink:href="#finish"/><use x="-7" xlink:href="#finish"/><use x="7" xlink:href="#finish"/><use x="21" xlink:href="#finish"/></g>
+  </defs>
+  <rect width="720" height="682" rx="18" fill="url(#night)"/>
+  <rect width="720" height="682" rx="18" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="23" fill="#f6f9ff">
+    <circle cx="42" cy="38" r="16" fill="#39e6b0"/><path d="m35 38 5 5 9-10" stroke="#091033" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <text x="70" y="47" font-size="29" font-weight="700">Finished runs</text>
+    <text x="694" y="46" text-anchor="end" font-size="22" fill="#b9c9e8">6 sites × 4 rounds per setup</text>
+    <path d="M26 70H694" stroke="#384669"/>
+    <text x="26" y="105" font-size="21" font-weight="700" fill="#b9c9e8">Setup</text>
+    <text x="222" y="105" text-anchor="middle" font-size="19" fill="#b9c9e8">Python</text>
+    <text x="290" y="105" text-anchor="middle" font-size="19" fill="#b9c9e8">Rust</text>
+    <text x="358" y="105" text-anchor="middle" font-size="19" fill="#b9c9e8">Books</text>
+    <text x="426" y="105" text-anchor="middle" font-size="19" fill="#b9c9e8">MDN</text>
+    <text x="494" y="105" text-anchor="middle" font-size="19" fill="#b9c9e8">GitHub</text>
+    <text x="562" y="105" text-anchor="middle" font-size="19" fill="#b9c9e8">W3C</text>
+    <text x="694" y="105" text-anchor="end" font-size="21" fill="#b9c9e8">Total</text>
+    <text x="26" y="149" font-size="21" font-weight="700">DB + Jev 1.16</text>
+    <use x="222" y="141" xlink:href="#four"/>
+    <use x="290" y="141" xlink:href="#four"/>
+    <use x="358" y="141" xlink:href="#four"/>
+    <g transform="translate(426 141)"><use x="-21" xlink:href="#finish"/><use x="-7" xlink:href="#finish"/><use x="7" xlink:href="#finish"/><use x="21" xlink:href="#miss"/></g>
+    <use x="494" y="141" xlink:href="#four"/>
+    <use x="562" y="141" xlink:href="#four"/>
+    <text x="694" y="149" text-anchor="end" font-weight="700">23/24</text>
+    <text x="26" y="192" font-size="21" font-weight="700">DB + Luna</text>
+    <use x="222" y="184" xlink:href="#four"/>
+    <use x="290" y="184" xlink:href="#four"/>
+    <use x="358" y="184" xlink:href="#four"/>
+    <use x="426" y="184" xlink:href="#four"/>
+    <use x="494" y="184" xlink:href="#four"/>
+    <g transform="translate(562 184)"><use x="-21" xlink:href="#miss"/><use x="-7" xlink:href="#finish"/><use x="7" xlink:href="#finish"/><use x="21" xlink:href="#finish"/></g>
+    <text x="694" y="192" text-anchor="end" font-weight="700">23/24</text>
+    <text x="26" y="235" font-size="21" font-weight="700">DB + Gemini</text>
+    <use x="222" y="227" xlink:href="#four"/>
+    <use x="290" y="227" xlink:href="#four"/>
+    <use x="358" y="227" xlink:href="#four"/>
+    <use x="426" y="227" xlink:href="#four"/>
+    <use x="494" y="227" xlink:href="#four"/>
+    <use x="562" y="227" xlink:href="#four"/>
+    <text x="694" y="235" text-anchor="end" font-weight="700">24/24</text>
+    <text x="26" y="278" font-size="21" font-weight="700" fill="#ffac42">Terra Medium</text>
+    <use x="222" y="270" xlink:href="#four"/>
+    <use x="290" y="270" xlink:href="#four"/>
+    <use x="358" y="270" xlink:href="#four"/>
+    <use x="426" y="270" xlink:href="#four"/>
+    <g transform="translate(494 270)"><use x="-21" xlink:href="#reached"/><use x="-7" xlink:href="#reached"/><use x="7" xlink:href="#finish"/><use x="21" xlink:href="#reached"/></g>
+    <use x="562" y="270" xlink:href="#four"/>
+    <text x="694" y="278" text-anchor="end" font-weight="700">21/24</text>
+    <use x="35" y="317" xlink:href="#finish"/>
+    <text x="51" y="324" font-size="20" fill="#b9c9e8">Finished</text>
+    <use transform="translate(210 317) scale(1.25)" xlink:href="#reached"/>
+    <text x="228" y="324" font-size="20" fill="#b9c9e8">Reached, no finish</text>
+    <use transform="translate(503 317) scale(1.25)" xlink:href="#miss"/>
+    <text x="522" y="324" font-size="20" fill="#b9c9e8">Missed target</text>
+    <path d="M26 348H694" stroke="#384669"/>
+    <text x="26" y="393" font-size="22" font-weight="700" fill="#b9c9e8">All 24 runs</text>
+    <g transform="translate(194 68)"><circle cx="42" cy="317" r="16" fill="#ffac42"/><text x="42" y="325" text-anchor="middle" font-weight="700" fill="#0a0f30">$</text></g>
+    <text x="262" y="393" font-size="24" font-weight="700">Est. API cost</text>
+    <g transform="translate(450 -120)"><g fill="none" stroke="#70d4ff" stroke-width="3.2" stroke-linecap="round"><circle cx="42" cy="506" r="14"/><path d="M42 506l6-6m-6-8v-6m-5 0h10m5 10 4-4"/></g></g>
+    <text x="520" y="393" font-size="24" font-weight="700">Median time</text>
+    <!-- Bars start at zero and span $0.08 and 9 seconds. Both include failed attempts. -->
+    <text x="26" y="436" font-size="21" font-weight="700">DB + Jev 1.16</text>
+    <text x="26" y="461" font-size="20" fill="#b9c9e8">61 calls</text>
+    <text x="220" y="436" font-size="24" font-weight="700">$0.00302</text>
+    <rect x="220" y="447" width="213" height="13" rx="4" fill="#23345b"/><rect x="220" y="447" width="8.05" height="13" rx="4" fill="#39e6b0"/>
+    <text x="476" y="436" font-size="24" font-weight="700">7.38 s</text>
+    <rect x="476" y="447" width="214" height="13" rx="4" fill="#23345b"/><rect x="476" y="447" width="175.52" height="13" rx="4" fill="#39e6b0"/>
+    <text x="26" y="501" font-size="21" font-weight="700">DB + Luna</text>
+    <text x="26" y="526" font-size="20" fill="#b9c9e8">63 calls</text>
+    <text x="220" y="501" font-size="24" font-weight="700">$0.01051</text>
+    <rect x="220" y="512" width="213" height="13" rx="4" fill="#23345b"/><rect x="220" y="512" width="27.99" height="13" rx="4" fill="#39e6b0"/>
+    <text x="476" y="501" font-size="24" font-weight="700">6.26 s</text>
+    <rect x="476" y="512" width="214" height="13" rx="4" fill="#23345b"/><rect x="476" y="512" width="148.87" height="13" rx="4" fill="#39e6b0"/>
+    <text x="26" y="566" font-size="21" font-weight="700">DB + Gemini</text>
+    <text x="26" y="591" font-size="20" fill="#b9c9e8">71 calls</text>
+    <text x="220" y="566" font-size="24" font-weight="700">$0.01424</text>
+    <rect x="220" y="577" width="213" height="13" rx="4" fill="#23345b"/><rect x="220" y="577" width="37.92" height="13" rx="4" fill="#39e6b0"/>
+    <text x="476" y="566" font-size="24" font-weight="700">5.63 s</text>
+    <rect x="476" y="577" width="214" height="13" rx="4" fill="#23345b"/><rect x="476" y="577" width="133.9" height="13" rx="4" fill="#39e6b0"/>
+    <text x="26" y="631" font-size="21" font-weight="700" fill="#ffac42">Terra Medium</text>
+    <text x="26" y="656" font-size="20" fill="#b9c9e8">61 calls</text>
+    <text x="220" y="631" font-size="24" font-weight="700">$0.07782</text>
+    <rect x="220" y="642" width="213" height="13" rx="4" fill="#23345b"/><rect x="220" y="642" width="207.2" height="13" rx="4" fill="#ffac42"/>
+    <text x="476" y="631" font-size="24" font-weight="700">8.36 s</text>
+    <rect x="476" y="642" width="214" height="13" rx="4" fill="#23345b"/><rect x="476" y="642" width="198.69" height="13" rx="4" fill="#ffac42"/>
+  </g>
+</svg>
