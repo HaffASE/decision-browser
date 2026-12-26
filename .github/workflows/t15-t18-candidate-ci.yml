@@ -1,5 +1,4 @@
-name: Decision Browser T15 and T18 macOS first attempts
-
+name: Decision Browser 1.0.0 first attempts
 "on":
   push:
     branches: [codex/paid-818cff5-20261211]
@@ -9,57 +8,81 @@ permissions:
   actions: read
 
 concurrency:
-  group: decision-browser-f936ae0-macos-first-attempts
+  group: first-attempts-aa4af51a1f1aff168f94e7c17e6f0920e9ec256c
   cancel-in-progress: false
 
+env:
+  SOURCE_SHA: 'aa4af51a1f1aff168f94e7c17e6f0920e9ec256c'
+  VERIFY_RUN_ID: '51911215140'
+  RUSTUP_TOOLCHAIN: '1.100.0'
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  macos:
-    if: github.repository == 'HaffASE/decision-browser' && github.event.before == '2787c3cc76d756b47613b92e4e1d07ee13bf3361' && github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
-    runs-on: macos-15
+  linux:
+    outputs:
+      transfer: ${{ steps.single.outputs.sha }}
+    if: >-
+      github.repository == 'HaffASE/decision-browser' &&
+      github.ref == 'refs/heads/codex/paid-818cff5-20261211' &&
+      github.event.before == '8a79c278577db38e1dc155a4024f5806b928c9d4' &&
+      github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
+    runs-on: ubuntu-22.04
     timeout-minutes: 180
     environment: decision-browser-paid-t15-t18
-    defaults:
-      run:
-        shell: bash
+    env:
+      HOST_OS: linux
+      NATIVE_NAME: 'native-ubuntu-22.04-51911215140-1'
+      ARCHIVE_SHA: 'cdb18b683df33bf0d2bc06158f1e0c2d3da4761ead3827e251b5a2dfcff84b20'
+      BINARY_SHA: '1a58bed5f5382f1f790abd86c1951d44575d38e8fc44526f302d2b35cc9f9b22'
     steps:
-      - name: Check out the exact transport commit
+      - name: Load pinned transport script
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          fetch-depth: 0
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Select Node.js
-        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+          path: transport
+          sparse-checkout: ci/t15-only.mjs
+          sparse-checkout-cone-mode: false
+      - name: Check out the source used by Verify
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
         with:
           node-version: '24'
-      - name: Download the independently accepted Linux evidence artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          github-token: ${{ github.token }}
-          run-id: '48880957695'
-          artifact-ids: '16572707828'
-          path: ${{ runner.temp }}/linux-evidence-download
-          merge-multiple: true
-      - name: Select native Chrome and require macOS arm64
+      - name: Check native Verify provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$RUNNER_OS" = macOS
-          test "$RUNNER_ARCH" = ARM64
-          test "$(uname -m)" = arm64
-          chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-          test -x "$chrome"
-          printf 'DECISION_BROWSER_CHROME=%s\n' "$chrome" >> "$GITHUB_ENV"
-          printf 'QUAL_ROOT=%s\n' "$RUNNER_TEMP/qualification-f936ae0-macos" >> "$GITHUB_ENV"
-      - name: Restore exact macOS inputs with one-use transport key
-        env:
-          DB_MAC_ASSET_KEY: ${{ secrets.DB_T15_T18_MAC_ASSETS_48880957695 }}
-        run: node ci/qualification-f936ae0/restore-macos.cjs
-      - name: Validate source, native assets and complete Linux receipts before key use
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFY_RUN_ID" |
+            jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .name == "Verify" and .conclusion == "success" and .head_repository.full_name == "HaffASE/decision-browser"'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.VERIFY_RUN_ID }}
+          name: ${{ env.NATIVE_NAME }}
+          path: ${{ runner.temp }}/native
+      - name: Build locked harness and validate package, fixtures and Chrome
+        working-directory: candidate
         run: |
           set -euo pipefail
           umask 077
-          printf '%s  %s\n' '44dc2d819eedd13d6f9645069678a98c54429614217e2c41f80d695661a7e0ce' 'ci/qualification-f936ae0/stage.json' | shasum -a 256 -c -
-          python3 -B ci/qualification-f936ae0/paid/prepare.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-f936ae0/stage.json --native-evidence ci/qualification-f936ae0/native-acceptance --linux-archive "$RUNNER_TEMP/linux-evidence-download/qualification-f936ae0-linux.tar.gz"
-      - name: Run the 63 original T15 and 13 original T18 first attempts
+          test "$RUNNER_ARCH" = X64
+          export DECISION_BROWSER_CHROME=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)
+          test -x "$DECISION_BROWSER_CHROME"
+          printf 'DECISION_BROWSER_CHROME=%s\n' "$DECISION_BROWSER_CHROME" >> "$GITHUB_ENV"
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo build --locked --release --example product_matrix
+          node ../transport/ci/t15-only.mjs prepare
+      - name: Run only the three 21-case routes once
+        id: single
+        working-directory: candidate
         env:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -67,16 +90,97 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          python3 -B ci/qualification-f936ae0/paid/run_campaign.py --platform macos --root "$QUAL_ROOT" --plan ci/qualification-f936ae0/stage.json --archive "$RUNNER_TEMP/qualification-f936ae0-macos.tar.gz"
-      - name: Check evidence for local workstation paths
-        id: mac_privacy
-        if: always()
-        run: python3 -B ci/qualification-f936ae0/check-mac-evidence.py "$RUNNER_TEMP/qualification-f936ae0-macos.tar.gz"
-      - name: Retain the scanned first-attempt evidence archive
-        if: always() && steps.mac_privacy.outcome == 'success'
+          node ../transport/ci/t15-only.mjs run
+      - name: Preserve scanned evidence including failures
+        if: always() && steps.single.outputs.archive != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: paid-macos-f936ae0-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/qualification-f936ae0-macos.tar.gz
-          if-no-files-found: warn
-          retention-days: 30
+          name: t15-linux-${{ github.run_id }}
+          path: ${{ steps.single.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    needs: linux
+    if: >-
+      github.repository == 'HaffASE/decision-browser' &&
+      github.ref == 'refs/heads/codex/paid-818cff5-20261211' &&
+      github.event.before == '8a79c278577db38e1dc155a4024f5806b928c9d4' &&
+      github.run_attempt == 1 && github.event.forced == false && github.event.deleted == false
+    runs-on: macos-15
+    timeout-minutes: 180
+    environment: decision-browser-paid-t15-t18
+    env:
+      HOST_OS: macos
+      NATIVE_NAME: 'native-macos-15-51911215140-1'
+      ARCHIVE_SHA: 'c144f1855c7e8a808799c65ac027d6575f45a3a7e5e54e4f734aec56bf1321bb'
+      BINARY_SHA: 'e05eb67385cf4c69d79c1fb6a6d833c8970a23c6ec9bdeb9d2ce9bd3e4842ce1'
+    steps:
+      - name: Load pinned transport script
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: transport
+          sparse-checkout: ci/t15-only.mjs
+          sparse-checkout-cone-mode: false
+      - name: Check out the source used by Verify
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: '24'
+      - name: Check native Verify provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFY_RUN_ID" |
+            jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .name == "Verify" and .conclusion == "success" and .head_repository.full_name == "HaffASE/decision-browser"'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.VERIFY_RUN_ID }}
+          name: ${{ env.NATIVE_NAME }}
+          path: ${{ runner.temp }}/native
+      - name: Fetch this campaign's Linux evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: t15-linux-${{ github.run_id }}
+          path: ${{ runner.temp }}/input
+      - name: Build locked harness and validate package, fixtures and Chrome
+        working-directory: candidate
+        env:
+          LINUX_TRANSFER_SHA: ${{ needs.linux.outputs.transfer }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ARCH" = ARM64
+          export DECISION_BROWSER_CHROME='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+          test -x "$DECISION_BROWSER_CHROME"
+          printf 'DECISION_BROWSER_CHROME=%s\n' "$DECISION_BROWSER_CHROME" >> "$GITHUB_ENV"
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo build --locked --release --example product_matrix
+          node ../transport/ci/t15-only.mjs prepare
+      - name: Run only the three 21-case routes once
+        id: single
+        working-directory: candidate
+        env:
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node ../transport/ci/t15-only.mjs run
+      - name: Preserve scanned evidence including failures
+        if: always() && steps.single.outputs.archive != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: t15-macos-${{ github.run_id }}
+          path: ${{ steps.single.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 14
