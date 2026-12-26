@@ -42,7 +42,7 @@ Waiting for a form response counts against the task deadline.
 ## Example requests
 
 After setup, restart your client. Check that `tools/list` includes
-`browser_run` and that `capabilities` reports `server_version` as `1.0.0`.
+`browser_run` and that `capabilities` reports `server_version` as `1.0.1`.
 These checks make no calls to the browser's model provider.
 
 ### Open a page

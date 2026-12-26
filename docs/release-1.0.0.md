@@ -2,7 +2,7 @@
 
 ## Upgrade from 0.4.0
 
-1. Close the coding client. Use the [1.0.0 npm package](installation.md#install-through-npm),
+1. Close the coding client. Use the [current npm package](installation.md#install-through-npm),
    a [verified native archive](native-installation.md#verify-and-install) or a
    [source build](installation.md#build-from-source).
 2. Run the new executable with `upgrade both --project /absolute/path/project`.
@@ -10,7 +10,7 @@
    replace `--project PATH` with `--global`. Keep the original installation scope.
 3. Run `doctor` and `install-status` with that scope. Check the registered
    runtime version, then restart the client and confirm that
-   `capabilities.server_version` reports `1.0.0`. Check `tools/list` for
+   `capabilities.server_version` matches the installed version. Check `tools/list` for
    the tools your client permits. A custom allowlist can exclude new tools.
 
 ## Choose a workflow
