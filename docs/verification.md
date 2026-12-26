@@ -96,6 +96,14 @@ CI serves the quick-start fixture on loopback. The public cases can be run
 separately when qualifying a release and retain each site's outcome at that
 time. [Hosted startup verification](glama.md)
 
+When a read fails, inspect the terminal snapshot in `mcp.jsonl`.
+The `browser:stage=initial_navigation` entry in `result.evidence` can identify
+a refused connection, DNS failure, certificate error or timeout. In isolated
+mode, a failure to launch Chrome or establish its debugging session uses
+`chrome_launch` or `cdp_ready`. These diagnostics use fixed codes and omit Chrome's raw
+error text. A rejected redirect or replacement of the pinned document can
+still return `document_changed`. A failed read publishes no page artifact.
+
 ## UI settlement A/B acceptance
 
 The isolated `ui_settle_ab` example measures the fixed-wait baseline against a
@@ -168,6 +176,10 @@ loopback run makes zero provider calls and remains separate from the 21-case
 live-model matrix.
 
 ## Native archive lifecycle
+
+After fetching the locked Cargo sources for both targets, run
+`node scripts/check-native-notices.mjs` to check the dependency notices.
+If the dependency set changes, regenerate with `--write` and review the diff.
 
 Choose a fresh output directory outside the checkout.
 

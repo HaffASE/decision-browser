@@ -38,6 +38,11 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ### Installation and diagnostics
 
+- Distinguish browser startup and initial navigation failures from changes
+  to the document during extraction. Inspect `result.evidence` for the
+  failure stage and a fixed diagnostic code.
+- Include third-party notices for the native Rust builds in both archives
+  and the combined npm package.
 - Identify the responding build in `capabilities`. Show the selected
   installation scope, CLI version and verifiable registered runtime versions
   in `doctor` and `install-status`.
