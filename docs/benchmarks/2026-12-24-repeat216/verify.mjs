@@ -38,11 +38,18 @@ const good = row => row.success === '1';
 const tools = ['db', 'jev-ultrafast', 'jev-ra'];
 const loads = current.rows.map(row => Number(row.load_1m));
 console.log('Load median and peak', median(loads), Math.max(...loads));
+// The README compares the same successful task, model and round across all tools.
+const incomplete = new Set(current.rows.filter(row => !good(row)).map(key));
 for (const tool of tools) {
   const rows = current.rows.filter(row => row.tool === tool);
   assert.equal(rows.length, 72);
   console.log(tool, 'finished', rows.filter(good).length, 'reached', rows.filter(r => r.reached === '1').length,
     'median ms including failures', median(rows.map(elapsed)), 'calls', rows.reduce((n,r) => n + Number(r.calls), 0));
+  const shared = rows.filter(row => !incomplete.has(key(row)));
+  assert.equal(shared.length, 43);
+  const total = rows.reduce((n, row) => n + Math.round(Number(row.usd) * 1e9), 0);
+  console.log(tool, 'all attempts USD', usd(total), 'median ms after startup on',
+    shared.length, 'three-way finishes', median(shared.map(elapsed)));
 }
 function paired(rows, peer) {
   const byKey = new Map(rows.filter(r => r.tool === peer && good(r)).map(r => [key(r), r]));

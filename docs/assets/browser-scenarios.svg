@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1124" viewBox="0 0 720 562" role="img" aria-labelledby="title description">
+  <title id="title">Decision Browser c96c563 vs GPT-6.1 Terra Medium · 21 scenarios</title>
+  <desc id="description">Median times for Decision Browser across three models versus Terra on Playwright. 5 basic actions took 2.57 vs 5.54 seconds. 1 public page took 4.03 vs 6.19 seconds. 10 workflows took 3.97 vs 8.03 seconds. 5 long tasks took 13.52 vs 26.47 seconds. The 63 selected Decision Browser runs include 21 separate runs with scripted approval.</desc>
+  <!-- Sources: ../../fixtures/cases.json and ../benchmarks/2026-12-22-navigation/attempts.csv. DB uses the combined selection and Terra uses corrected. -->
+  <defs>
+    <linearGradient id="night" x2=".96" y2=".55">
+      <stop stop-color="#09062b"/>
+      <stop offset="1" stop-color="#081a42"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" stroke="#398acd" stroke-opacity=".105" fill="none"/>
+    </pattern>
+  </defs>
+  <rect width="720" height="562" rx="18" fill="url(#night)"/>
+  <rect width="720" height="562" rx="18" fill="url(#grid)"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="23" fill="#f6f9ff">
+    <text x="26" y="47" font-size="29" font-weight="700">Median time by task type</text>
+    <text x="693" y="46" text-anchor="end" font-size="22" fill="#b9c9e8">22 Dec 2026</text>
+    <rect x="26" y="78" width="18" height="18" rx="4" fill="#39e6b0"/>
+    <text x="55" y="95" font-size="22" font-weight="700">Decision Browser · 3 models</text>
+    <rect x="401" y="78" width="18" height="18" rx="4" fill="#ffac42"/>
+    <text x="429" y="95" font-size="22" font-weight="700">Terra · Playwright</text>
+    <path d="M26 120H694" stroke="#384669"/>
+    <!-- DB pools three models, Terra has one run per case. The common bar range is 0 to 28 seconds. -->
+    <text x="26" y="167" font-weight="700">5 basic actions</text>
+    <text x="26" y="194" font-size="19" fill="#b9c9e8">Click or search</text>
+    <rect x="235" y="147" width="333" height="13" rx="4" fill="#23345b"/><rect x="235" y="147" width="30.52" height="13" rx="4" fill="#39e6b0"/>
+    <text x="692" y="162" text-anchor="end" font-weight="700" fill="#39e6b0">2.57 s</text>
+    <rect x="235" y="180" width="333" height="13" rx="4" fill="#23345b"/><rect x="235" y="180" width="65.93" height="13" rx="4" fill="#ffac42"/>
+    <text x="692" y="195" text-anchor="end" font-weight="700" fill="#ffac42">5.54 s</text>
+    <path d="M26 214H694" stroke="#384669"/>
+    <text x="26" y="261" font-weight="700">1 public page</text>
+    <text x="26" y="288" font-size="19" fill="#b9c9e8">Google Products</text>
+    <rect x="235" y="241" width="333" height="13" rx="4" fill="#23345b"/><rect x="235" y="241" width="47.94" height="13" rx="4" fill="#39e6b0"/>
+    <text x="692" y="256" text-anchor="end" font-weight="700" fill="#39e6b0">4.03 s</text>
+    <rect x="235" y="274" width="333" height="13" rx="4" fill="#23345b"/><rect x="235" y="274" width="73.62" height="13" rx="4" fill="#ffac42"/>
+    <text x="692" y="289" text-anchor="end" font-weight="700" fill="#ffac42">6.19 s</text>
+    <path d="M26 308H694" stroke="#384669"/>
+    <text x="26" y="355" font-weight="700">10 workflows</text>
+    <text x="26" y="382" font-size="19" fill="#b9c9e8">Forms and calendars</text>
+    <rect x="235" y="335" width="333" height="13" rx="4" fill="#23345b"/><rect x="235" y="335" width="47.18" height="13" rx="4" fill="#39e6b0"/>
+    <text x="692" y="350" text-anchor="end" font-weight="700" fill="#39e6b0">3.97 s</text>
+    <rect x="235" y="368" width="333" height="13" rx="4" fill="#23345b"/><rect x="235" y="368" width="95.49" height="13" rx="4" fill="#ffac42"/>
+    <text x="692" y="383" text-anchor="end" font-weight="700" fill="#ffac42">8.03 s</text>
+    <path d="M26 402H694" stroke="#384669"/>
+    <text x="26" y="449" font-weight="700">5 long tasks</text>
+    <text x="26" y="476" font-size="19" fill="#b9c9e8">Trips and research</text>
+    <rect x="235" y="429" width="333" height="13" rx="4" fill="#23345b"/><rect x="235" y="429" width="160.77" height="13" rx="4" fill="#39e6b0"/>
+    <text x="692" y="444" text-anchor="end" font-weight="700" fill="#39e6b0">13.52 s</text>
+    <rect x="235" y="462" width="333" height="13" rx="4" fill="#23345b"/><rect x="235" y="462" width="314.79" height="13" rx="4" fill="#ffac42"/>
+    <text x="692" y="477" text-anchor="end" font-weight="700" fill="#ffac42">26.47 s</text>
+    <path d="M26 498H694" stroke="#384669"/>
+    <text x="360" y="537" text-anchor="middle" font-size="20" fill="#b9c9e8">63 Decision Browser runs · 21 Terra runs · Checks and cleanup included</text>
+  </g>
+</svg>

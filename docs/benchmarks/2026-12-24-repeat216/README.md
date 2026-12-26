@@ -17,6 +17,25 @@ Finishing also requires a normal stop. DB returned
 not whether a model understood a page. All attempts count toward cost
 and completion. The medians above include early exits and failures.
 
+## Reading the README charts
+
+The [overview](../../../README.md#benchmarks) uses all 72 attempts per tool
+for finishes, calls and estimated cost. The time chart uses a common subset
+so a fast failure cannot lower a tool's median. Group [attempts.csv](attempts.csv)
+by `task`, `model` and `round`. Keep a group only when all three tools have
+`success=1`. That leaves 43 groups, with 11 for Rust and eight each for
+Python, GitHub, Books and W3C. No MDN run qualifies. The median of
+`seconds - startup_s` in this subset is **4.681 s** for DB, **5.079 s** for
+jev-ultrafast and **5.158 s** for jev-ra. The pairwise comparisons below
+use more runs and a different statistic.
+
+The [task chart](../../../README.md#which-tasks-were-harder) shows the
+[six goals](../2026-12-20-navigation/tasks.json) in groups of 12 attempts
+per tool. Rows are Jev 1.16, GPT-6 Luna and Gemini Decision 2, in that order.
+Columns are rounds 1–4. Across all tools, 175 attempts finished, 25 reached
+the target without finishing and 16 missed it. Call counts describe the work
+observed in this run. The tasks have no predefined difficulty ratings.
+
 ## Paired timing
 
 For each attempt, subtract `startup_s` from `seconds`. Pair DB with each
@@ -86,5 +105,6 @@ node docs/benchmarks/2026-12-24-repeat216/verify.mjs
 ```
 
 It checks hashes, the order of [attempts](attempts.csv), [calls](calls.csv),
-outcomes, prices and cumulative budget, then prints the paired results.
+outcomes, prices and cumulative budget, then prints the three-way medians
+and the paired results.
 It cannot replay browser observations or verify provider invoices.

@@ -1,6 +1,6 @@
 # Running browser tasks
 
-[Examples](../README.md#examples) · [Counter](#run-the-counter-example) ·
+[Prompts](../README.md#examples) · [MCP examples](#example-requests) · [Counter](#run-the-counter-example) ·
 [Tools](#tool-reference) · [Recovery](#recover-a-run) ·
 [Privacy](#browser-access-and-privacy) · [CLI](#command-line)
 
@@ -27,9 +27,9 @@ createServer((req, res) => {
 JS
 ```
 
-Use a configured model provider and a client with form support. Ask your
-agent to run the [confirmed test](../README.md#confirm-a-test). Review the
-origin, actions and limits before accepting. Keep the client open and review
+Use a configured model provider and a client with form support. Run the
+[confirmed test](#confirm-a-test) or use the [prompt](../README.md#examples).
+Review the origin, actions and limits before accepting. Keep the client open and review
 each click if prompted. A successful run reports
 `verified` for `#count` equal to `3`. This checks the final value. To establish
 the exact sequence of clicks, inspect the action evidence as well.
@@ -38,6 +38,84 @@ Stop the server with Ctrl+C when finished.
 The test allows four decisions, enough for three clicks and a finish if the
 model takes the direct path. A different sequence can exhaust the budget.
 Waiting for a form response counts against the task deadline.
+
+## Example requests
+
+After setup, restart your client. Check that `tools/list` includes
+`browser_run` and that `capabilities` reports `server_version` as `1.0.0`.
+These checks make no calls to the browser's model provider.
+
+### Open a page
+
+Call `browser_run` to navigate from the Python documentation home page.
+This is one of the [benchmark tasks](benchmarks/2026-12-20-navigation/tasks.json).
+
+```json
+{
+  "start_url": "https://docs.python.org/3/",
+  "goal": "Open the Python Tutorial and stop on its overview page."
+}
+```
+
+The configured model chooses the actions. Add a check for a specific
+page state if you need a pass or fail result.
+
+### Read and verify
+
+If you already know the URL, `extract` reads the page without asking a model
+to choose actions. This `browser_run` call checks the title and saves the text.
+
+```json
+{
+  "start_url": "https://example.com/",
+  "goal": "Read the main text and verify the page title.",
+  "extract": { "mode": "main" },
+  "checks": [{ "kind": "text", "target": "title", "expected": "Example Domain" }]
+}
+```
+
+For `start_task`, pass [this example](../examples/live-readonly-task.json) as
+the `request` argument. Use `read_artifact` with the returned run and artifact
+IDs. You can also extract
+[links, tables or all visible text](mcp-tool-metadata.md#optional-page-extraction).
+
+### Confirm a test
+
+[Start the local counter](#run-the-counter-example).
+Then call `start_task` from a client that supports forms. The client can ask
+for approval before opening the page and again for each click. The test
+passes when the page shows `3` in `#count`.
+
+```json
+{
+  "request": {
+    "start_url": "http://127.0.0.1:8765/counter.html",
+    "goal": "Click inc three times. Stop when the count is 3.",
+    "require_confirmation": true,
+    "values": {},
+    "checks": [{ "kind": "text", "target": "#count", "expected": "3" }],
+    "limits": { "max_steps": 4, "max_provider_calls": 4, "max_seconds": 120 },
+    "privacy": {}
+  }
+}
+```
+
+Confirmation controls **when work may begin**. A check defines **what counts
+as success**. Either workflow can use checks. Both respect the server's
+[approval policy](task-scoped-admission.md), so some actions can still
+require a separate decision.
+
+## Read the result
+
+Keep `result.run_id`. Start a task once and follow the same run to completion.
+
+| If you see | What to do |
+| --- | --- |
+| `queued` or `running` | Poll `get_task` with the run ID. `browser_run` can return after 60 seconds while work continues. |
+| `pending_proposal` | Pass its exact identifiers to `present_admission`. Let the user answer the form, then poll again. |
+| `verified` | Inspect the page checks. They establish what appeared on the page. An external effect needs separate evidence. |
+| `completed_unverified` | The agent finished without an independent check. |
+| `outcome_unknown` or a lost reply | [Recover the run and inspect the outcome](#recover-a-run) before considering another attempt. |
 
 ## Tool reference
 
@@ -142,6 +220,16 @@ skill or client configuration can stop an update.
 
 ## Earlier measurements
 
+- [24 December navigation](benchmarks/2026-12-24-repeat216/README.md) and the
+  [previous full run](benchmarks/2026-12-24-final216/README.md)
+- MDN studies of the [call limit](benchmarks/2026-12-24-mdn/README.md),
+  [network settlement](benchmarks/2026-12-24-mdn-network/README.md),
+  [section links](benchmarks/2026-12-24-mdn-luna/README.md) and
+  [confirmation support](benchmarks/2026-12-24-mdn-grant/README.md)
+- [Navigation timing](benchmarks/2026-12-24-latency/README.md) and Books studies of
+  [link navigation](benchmarks/2026-12-24-books/README.md) and
+  [Chrome shutdown](benchmarks/2026-12-24-books-cleanup/README.md)
+- [23 December navigation, per-model costs and paired times](benchmarks/2026-12-23-ultrafast/README.md)
 - [22 December navigation, standalone Terra and 21 browser scenarios](benchmarks/2026-12-22-navigation/README.md)
 - [21 December navigation and standalone Terra](benchmarks/2026-12-21-navigation/report.md)
 - [20 December navigation](benchmarks/2026-12-20-navigation/report.md)

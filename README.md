@@ -1,235 +1,140 @@
-# Decision Browser
+# ![Decision Browser](docs/assets/decision-browser.webp)
 
-Decision Browser is an MCP server for Codex and Claude Code. Give your agent
-a URL and a goal. The server opens Chrome,
-finds the controls on the page and checks each target before acting. You can
-also ask it to verify a result, wait for your approval, or read a page
-without calling a model.
+<p align="center">
+  <a href="#quick-start">Start</a> ·
+  <a href="#examples">Examples</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#guides">Guides</a>
+</p>
 
-[Quick start](#quick-start) · [Examples](#examples) · [Results](#read-the-result) ·
-[Benchmarks](#benchmarks) · [MCP tools](#mcp-tools) · [Guides](#guides)
+**Decision Browser connects Codex and Claude Code to Chrome through MCP.**
+Give your agent a starting page, a goal and a way to check the result.
 
-> [**Decision Browser 1.0.0**](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.0) adds `browser_run` and per-task confirmation.
-> [Upgrading from 0.4.0](docs/release-1.0.0.md) covers setup and changes to MCP replies.
+- **Read a page.** Extract text, links or tables from a known URL without an extra model call.
+- **Test a change.** Click a button in a fresh browser session and check what appeared.
+- **Control access.** Ask to approve a task before the first page opens, or cancel it while it runs.
 
 ## Quick start
 
-Install Chrome or Chromium. Choose **one** setup path for your Mac with Apple
-silicon or your Linux x64 machine.
-
-**From npm** · With Node.js 20 or newer, run
+Install Chrome or Chromium on **macOS (Apple silicon)** or **Linux x64**.
+With Node.js 20+, run the setup wizard for [version 1.0.0](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.0).
 
 ```sh
 npm exec --yes --package=@haffa/decision-browser@1.0.0 -- decision-browser setup
 ```
 
-**Native archives** · [Download the release](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.0) for your platform,
-[verify the checksums](docs/native-installation.md#verify-and-install) and run
-`./bin/decision-browser setup` from the extracted directory. Node.js is optional for this path.
+Choose one project or all projects, then select your coding client. Keep your
+current provider settings for the first example and restart the client.
 
-**From source** · With Rust 1.100.0 or newer and Cargo, run these commands from the repository root
+**Try this in Codex or Claude Code**
 
-```sh
-cargo build --locked --release --bin decision-browser
-./target/release/decision-browser setup
-```
+> Use Decision Browser to extract the main text from https://example.com/.
+> Check that the page title is “Example Domain”. Show me the text and
+> report how many model calls Decision Browser made.
 
-1. Choose a project or all projects, then select Codex, Claude Code or both.
-2. Pick a [provider](docs/providers.md) for tasks that need clicks or typing.
-   You can keep the current settings for the reading example. A key entered
-   in setup is stored unencrypted in a private profile shared across projects.
-3. Restart the client. Ask it to list the available Decision Browser tools
-   and call `capabilities`. Check that `server_version` is
-   `1.0.0` and look for `browser_run` in the tool list. These checks use no model tokens.
+Expect `verified`, the page text and **0 Decision Browser model calls**.
+Your coding client still uses its own model.
 
-Try this prompt in your coding client.
-
-> Use Decision Browser to read https://example.com/ with `start_task`.
-> Extract the main text, verify that the title is “Example Domain” and show
-> me the text from the `page_extract` artifact. Report the provider call count.
-
-A successful run reports `verified` and zero Decision Browser model calls.
-To call `start_task` directly, use [this JSON](examples/live-readonly-task.json)
-as the value of its `request` argument.
+[Install without Node.js](docs/native-installation.md#verify-and-install) ·
+[Build from source](docs/installation.md#build-from-source) ·
+[Upgrade from 0.4.0](docs/release-1.0.0.md) ·
+[Troubleshoot setup](docs/installation.md)
 
 ## Examples
 
-Check `tools/list` in your client before using these MCP arguments.
+For clicks and typing, choose a [model provider](docs/providers.md).
+Hosted providers can receive page text. Setup saves any key you enter in
+plain text in a private profile shared across projects.
 
-| What you need | Tool | What to expect |
-| --- | --- | --- |
-| [Open a page](#open-a-page) | `browser_run` | Give the agent a goal and a starting URL. |
-| [Read and verify](#read-and-verify) | `browser_run` with `extract` and `checks` | Get a page artifact and a separate check result. |
-| [Confirm a test](#confirm-a-test) | `start_task` with `require_confirmation` | Review the scope before navigation, then check the page state. |
+**Find a guide**
 
-### Open a page
+> Use Decision Browser to open https://docs.python.org/3/. Follow the link to
+> the Python Tutorial and tell me the title and URL of its overview page.
 
-Ask your agent to open the Python tutorial from the documentation home page.
-This is one of the [benchmark tasks](docs/benchmarks/2026-12-20-navigation/tasks.json).
+**Test a local app** · [Start the sample counter](docs/browser-tasks.md#run-the-counter-example)
 
-```json
-{
-  "start_url": "https://docs.python.org/3/",
-  "goal": "Open the Python Tutorial and stop on its overview page."
-}
-```
+> Use Decision Browser to test http://127.0.0.1:8765/counter.html.
+> Ask for my approval before opening the page. Click **inc** three times
+> and verify that the counter shows **3**.
 
-The configured model chooses the actions. With no check specified, a normal
-finish is `completed_unverified`. Add a check when you need a pass or fail result.
-
-### Read and verify
-
-If you already know the URL, `extract` reads the page without asking a model
-to choose actions. This `browser_run` call checks the title and saves the text.
-
-```json
-{
-  "start_url": "https://example.com/",
-  "goal": "Read the main text and verify the page title.",
-  "extract": { "mode": "main" },
-  "checks": [{ "kind": "text", "target": "title", "expected": "Example Domain" }]
-}
-```
-
-Use `read_artifact` with the returned run and artifact IDs. You can also
-extract [links, tables or all visible text](docs/mcp-tool-metadata.md#optional-page-extraction).
-
-### Confirm a test
-
-[Start the local counter](docs/browser-tasks.md#run-the-counter-example).
-Then call `start_task` from a client that supports forms. In our test the
-client asked for approval four times, once before opening the page and once
-for each click. The test passes when the page shows `3` in `#count`.
-
-```json
-{
-  "request": {
-    "start_url": "http://127.0.0.1:8765/counter.html",
-    "goal": "Click inc three times. Stop when the count is 3.",
-    "require_confirmation": true,
-    "values": {},
-    "checks": [{ "kind": "text", "target": "#count", "expected": "3" }],
-    "limits": { "max_steps": 4, "max_provider_calls": 4, "max_seconds": 120 },
-    "privacy": {}
-  }
-}
-```
-
-Confirmation controls **when work may begin**. A check defines **what counts
-as success**. Either workflow can use checks. Both respect the server's
-[approval policy](docs/task-scoped-admission.md), so some actions can still
-require a separate decision.
-
-## Read the result
-
-Keep `result.run_id`. Start a task once and follow the same run to completion.
-
-| If you see | What to do |
-| --- | --- |
-| `queued` or `running` | Poll `get_task` with the run ID. `browser_run` can return after 60 seconds while work continues. |
-| `pending_proposal` | Pass its exact identifiers to `present_admission`. Let the user answer the form, then poll again. |
-| `verified` | Inspect the page checks. They establish what appeared on the page. An external effect needs separate evidence. |
-| `completed_unverified` | The agent finished without an independent check. |
-| `outcome_unknown` or a lost reply | [Recover the run and inspect the outcome](docs/browser-tasks.md#recover-a-run) before considering another attempt. |
-
-By default each task gets a fresh browser context. Use sites and accounts
-you are authorized to access. A hosted provider can receive page text.
-Ordinary controls can autosave. [Review the safety limits](docs/browser-tasks.md#browser-access-and-privacy)
-before connecting a signed-in browser.
+[See the MCP requests](docs/browser-tasks.md#example-requests) ·
+[Understand approvals](docs/task-scoped-admission.md) ·
+[Review safety limits](docs/browser-tasks.md#browser-access-and-privacy)
 
 ## Benchmarks
 
-In the [latest 216 attempts](docs/benchmarks/2026-12-24-repeat216/README.md)
-on 24 December 2026, development build [`1c9d064`](https://github.com/HaffASE/decision-browser/commit/1c9d06474c6def205349e5e4fd2995cec9604f73) finished **72/72** across six sites,
-three models and four rounds. It finished **12/12 on MDN**. Neither peer
-finished MDN, so those attempts contribute only to the completion and
-all-attempt metrics.
+**Decision Browser finished 72 of 72 runs** at an estimated API cost of
+**$0.0272**. On 24 December 2026 we tested development build
+[`1c9d064`](https://github.com/HaffASE/decision-browser/commit/1c9d06474c6def205349e5e4fd2995cec9604f73)
+against two other tools. Each ran the same [six navigation tasks](docs/benchmarks/2026-12-20-navigation/tasks.json)
+with three models over four rounds.
 
-| Compared with | Peer finished | DB finished sooner | DB time excluding MCP startup | Median paired difference |
-| --- | ---: | ---: | ---: | ---: |
-| jev-ultrafast | 59/72 | 46/59 | **10.2% less** | −527 ms |
-| jev-ra | 44/72 | 37/44 | **12.7% less** | −599 ms |
+![Of 216 attempts, 175 finished. Decision Browser finished 72 with 208 calls, jev-ultrafast 59 with 267 calls and jev-ra 44 with 236 calls. Their estimated totals were $0.0272, $0.0589 and $0.0497. Median times on shared finishes were 4.68, 5.08 and 5.16 seconds.](docs/assets/navigation-comparison.svg)
 
-We subtract each attempt's own MCP startup and take the median time
-ratio across matching site, model and round combinations that both
-tools finished. On Books the result was close against jev-ultrafast.
-Each won six pairs and DB took 1.0% less time. DB took 12.4% less
-time than jev-ra across eight Books pairs.
+Across all attempts, including failures, Decision Browser cost an estimated
+**53.8% less** than jev-ultrafast and **45.3% less** than jev-ra.
+For timing, we excluded MCP startup and compared the
+[43 combinations of task, model and round](docs/benchmarks/2026-12-24-repeat216/README.md#reading-the-readme-charts)
+that all three tools finished.
 
-DB finished [71/72 in the previous full series](docs/benchmarks/2026-12-24-final216/README.md).
-The separate MDN studies cover the [call limit](docs/benchmarks/2026-12-24-mdn/README.md),
-[network settlement](docs/benchmarks/2026-12-24-mdn-network/README.md),
-[section links](docs/benchmarks/2026-12-24-mdn-luna/README.md) and
-[confirmation support](docs/benchmarks/2026-12-24-mdn-grant/README.md).
-The [earlier 216 attempts](docs/benchmarks/2026-12-24-latency/README.md)
-and Books studies of [link navigation](docs/benchmarks/2026-12-24-books/README.md)
-and [Chrome shutdown](docs/benchmarks/2026-12-24-books-cleanup/README.md)
-remain available separately.
+### Which tasks were harder?
 
-### Previous comparison
+Decision Browser needed two model calls per run to open the Python
+tutorial and three to find a book in the Travel category. Finding
+`Array.map()` on MDN took **four to six calls**. Neither competing tool
+finished that task within the limits.
 
-On 23 December 2026, an earlier local 1.0.0 build of Decision Browser finished
-**70 of 72** navigation attempts, [jev-ultrafast](https://github.com/browser-use/jev-ultrafast/tree/86e0096bf086cc327dccfc365e6cf06af38ac7e6)
-finished **58**, and jev-ra finished **48**. Most of the gap with
-jev-ultrafast came from MDN. Decision Browser finished 11 of 12 attempts
-there and jev-ultrafast finished none. On the other five sites the score
-was 59 to 58.
+![Each grid shows 12 attempts. Decision Browser, jev-ultrafast and jev-ra finished 12, 12 and 8 runs respectively on each of Python, GitHub, W3C and Books. Rust had 12, 11 and 12 finishes. MDN had 12, 0 and 0. In total, 25 runs reached the right page without finishing and 16 missed it.](docs/assets/navigation-tasks.svg)
 
-Each row covers six sites and four rounds. **Reached** means the observed
-URL and page title matched the target. **Finished** also requires a normal
-stop. Median time includes startup and failed attempts. Costs are
-API-equivalent estimates for all 24 attempts in the row.
+Each number counts finishes out of 12 attempts. An external observer
+checked the URL, page title and whether the agent stopped normally.
+On MDN, jev-ultrafast reached the right page eight times but hit the
+six-call limit in all 12 runs.
 
-| Tool and model | Reached | Finished | Median time | Cost for 24 runs |
-| --- | ---: | ---: | ---: | ---: |
-| Decision Browser · Jev 1.16 | 23 | 23/24 | 6.18 s | $0.003191 |
-| jev-ra · Jev 1.16 | 21 | 20/24 | 6.75 s | $0.006096 |
-| jev-ultrafast · Jev 1.16 | 23 | 20/24 | 6.17 s | $0.008401 |
-| Decision Browser · GPT-6 Luna | 23 | 23/24 | 6.79 s | $0.010242 |
-| jev-ra · GPT-6 Luna | 24 | 8/24 | 8.25 s | $0.026789 |
-| jev-ultrafast · GPT-6 Luna | 19 | 19/24 | 6.84 s | $0.017023 |
-| Decision Browser · Gemini Decision 2 | 24 | 24/24 | 6.89 s | $0.015011 |
-| jev-ra · Gemini Decision 2 | 20 | 20/24 | 7.33 s | $0.020303 |
-| jev-ultrafast · Gemini Decision 2 | 23 | 19/24 | 7.59 s | $0.028431 |
+[Method and results by site](docs/benchmarks/2026-12-24-repeat216/README.md) ·
+[216 attempts](docs/benchmarks/2026-12-24-repeat216/attempts.csv) ·
+[711 model calls](docs/benchmarks/2026-12-24-repeat216/calls.csv)
 
-Decision Browser and jev-ultrafast were close on speed. Across their **58
-shared finishes**, Decision Browser took 2.1% less time by median paired
-ratio. It took 3.8% more time after subtracting tool startup. Excluding
-one round with heavy host load put Decision Browser 0.9% behind with
-startup included. Across all 72 attempts, Decision Browser cost **47.2%
-less** than jev-ultrafast and **46.5% less** than jev-ra.
+### Decision Browser vs. GPT-6.1 Terra Medium
 
-[Results by site, paired times and method](docs/benchmarks/2026-12-23-ultrafast/README.md) ·
-[216 attempts](docs/benchmarks/2026-12-23-ultrafast/attempts.csv) ·
-[681 model calls](docs/benchmarks/2026-12-23-ultrafast/calls.csv)
+On [22 December 2026](docs/benchmarks/2026-12-22-navigation/README.md#navigation-results)
+we tested Decision Browser (DB) build [`c96c563`](https://github.com/HaffASE/decision-browser/commit/c96c563064b037b96a897b266f9db1ba104b6a4c)
+with Jev 1.16, GPT-6 Luna and Gemini Decision 2. Terra ran the same six
+tasks later that day, controlling Playwright directly.
 
-**Earlier comparisons.** In the [22 December benchmark](docs/benchmarks/2026-12-22-navigation/README.md),
-standalone GPT-6.1 Terra Medium using Playwright reached 24 pages and finished
-21 attempts (8.36 s median, $0.077821 total). In [21 browser scenarios](docs/browser-scenarios.md),
-each Decision Browser model verified 14 tasks unaided and seven more with
-a client answering confirmation forms. Terra passed all 21 directly.
-That run used an earlier Decision Browser build.
+![Navigation over 24 attempts per setup. Decision Browser with Jev finished 23 at $0.00302 and a median of 7.38 seconds, Luna 23 at $0.01051 and 6.26 seconds, Gemini 24 at $0.01424 and 5.63 seconds. Terra Medium finished 21 at $0.07782 and 8.36 seconds.](docs/assets/terra-navigation.svg)
 
-[All 366 earlier attempts](docs/benchmarks/2026-12-22-navigation/attempts.csv) ·
-[Benchmark archive](docs/browser-tasks.md#earlier-measurements)
+Terra reached the target on **all 24 attempts** but timed out three times
+on GitHub. Estimated API cost and median time include failed attempts.
+Both timers include startup. Only DB's timer includes closing Chrome.
 
-## MCP tools
+<details>
+<summary><strong>Decision Browser and Terra on 21 more scenarios</strong></summary>
 
-Use `capabilities` for discovery, `browser_run` or `start_task` to begin,
-`get_task` to follow progress, `present_admission` for forms, `cancel_task`
-to stop and `read_artifact` for evidence.
+Terra passed **21 of 21** [scenarios](fixtures/cases.json). Each DB model
+also passed all 21 with scripted approval on seven tasks. The longest
+workflows included planning a rail trip and researching a book.
 
-[Tool arguments and recovery](docs/browser-tasks.md) ·
-[Wire contract](docs/mcp-tool-metadata.md) · [Agent instructions](skills/decision-browser/SKILL.md)
+![Median seconds for Decision Browser across three models versus Terra. Basic actions took 2.57 vs 5.54, the public page 4.03 vs 6.19, workflows 3.97 vs 8.03 and long tasks 13.52 vs 26.47.](docs/assets/browser-scenarios.svg)
+
+Of 63 initial DB runs, 42 passed and 21 stopped for approval. The chart
+combines those 42 passes with 21 separate runs using scripted approval.
+Terra ran each case once. Both timings include validation and cleanup.
+The [scenario report](docs/benchmarks/2026-12-22-navigation/README.md#scenarios)
+explains the different procedures.
+
+</details>
+
+[Terra comparison method](docs/benchmarks/2026-12-22-navigation/README.md#method) ·
+[All runs from 22 December](docs/benchmarks/2026-12-22-navigation/attempts.csv) ·
+[Earlier comparisons](docs/browser-tasks.md#earlier-measurements)
 
 ## Guides
 
-| I want to… | Start here |
-| --- | --- |
-| Install, upgrade or troubleshoot | [Installation](docs/installation.md) · [Native archives](docs/native-installation.md) · [Glama](docs/glama.md) |
-| Choose a model or manage credentials | [Providers](docs/providers.md) · [Privacy](docs/context-evidence-privacy.md) |
-| Use a signed-in Chrome session | [Existing Chrome](docs/browser-control-stage-one.md#existing-chrome) · [Action policy](docs/action-classification.md) |
-| Integrate an MCP client | [Compatibility](docs/mcp-compatibility.md) · [Confirmation rules](docs/task-scoped-admission.md) |
-| Test or contribute | [Verification](docs/verification.md) · [Contributing](CONTRIBUTING.md) · [Release process](docs/releasing.md) |
+- **Set up** · [Installation](docs/installation.md) · [Providers](docs/providers.md) · [Glama](docs/glama.md)
+- **Use the browser** · [Seven MCP tools](docs/browser-tasks.md#tool-reference) · [Read results](docs/browser-tasks.md#read-the-result) · [Recover a run](docs/browser-tasks.md#recover-a-run)
+- **Manage access** · [Signed-in Chrome](docs/browser-control-stage-one.md#existing-chrome) · [Privacy](docs/context-evidence-privacy.md) · [Action limits](docs/action-classification.md)
+- **Integrate** · [Client compatibility](docs/mcp-compatibility.md) · [Tool schemas](docs/mcp-tool-metadata.md) · [Agent instructions](skills/decision-browser/SKILL.md)
+- **Contribute** · [Development](CONTRIBUTING.md) · [Verification](docs/verification.md) · [Releases](docs/releasing.md)
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security](SECURITY.md)
