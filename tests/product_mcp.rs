@@ -644,6 +644,49 @@ fn extract_request(url: &str, mode: &str) -> Value {
     })
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn isolated_chrome_with_temporary_home_uses_platform_keychain_policy() {
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("db-keychain-{}-{timestamp}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let home = root.join("home");
+    fs::create_dir(&home).unwrap();
+    let wrapper = root.join("chrome");
+    // Observe the real launch without depending on a Keychain prompt or a public HTTPS site.
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexec \"$REAL_CHROME\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_decision-browser"))
+        .arg("probe-browser")
+        .env_clear()
+        .env("HOME", &home)
+        .env("DECISION_BROWSER_CHROME", &wrapper)
+        .env("REAL_CHROME", chrome_executable())
+        .output()
+        .unwrap();
+    let args = fs::read_to_string(wrapper.with_extension("args"));
+    fs::remove_dir_all(root).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let args = args.unwrap();
+    assert!(args.lines().any(|arg| arg.starts_with("--user-data-dir=")));
+    assert_eq!(
+        args.lines().any(|arg| arg == "--use-mock-keychain"),
+        cfg!(target_os = "macos"),
+        "only disposable macOS profiles should avoid the login Keychain"
+    );
+}
+
 #[test]
 fn browser_launch_failure_reports_a_fixed_stage_and_code() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_decision-browser"));

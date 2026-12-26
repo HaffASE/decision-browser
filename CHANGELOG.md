@@ -5,6 +5,9 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+- Prevent HTTPS navigation from timing out on macOS when isolated Chrome
+  waits for Keychain access with a temporary home directory.
+
 ## [1.0.1] - 2026-12-26
 
 - Add a gecko cover, a guided quick start and examples to the npm README.
