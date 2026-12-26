@@ -5,8 +5,12 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-26
+
 - Prevent HTTPS navigation from timing out on macOS when isolated Chrome
-  waits for Keychain access with a temporary home directory.
+  waits for Keychain access with a temporary home directory. Disposable
+  profiles now use [Chromium's mock Keychain](SECURITY.md#boundaries).
+  Certificate verification and existing Chrome sessions are unchanged.
 
 ## [1.0.1] - 2026-12-26
 

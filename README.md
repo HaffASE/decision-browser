@@ -17,10 +17,10 @@ Give your agent a starting page, a goal and a way to check the result.
 ## Quick start
 
 Install Chrome or Chromium on **macOS (Apple silicon)** or **Linux x64**.
-With Node.js 20+, run the setup wizard for [version 1.0.1](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.1).
+With Node.js 20+, run the setup wizard for [version 1.0.2](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.2).
 
 ```sh
-npm exec --yes --package=@haffa/decision-browser@1.0.1 -- decision-browser setup
+npm exec --yes --package=@haffa/decision-browser@1.0.2 -- decision-browser setup
 ```
 
 Choose one project or all projects, then select your coding client. Keep your

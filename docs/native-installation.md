@@ -2,8 +2,8 @@
 
 Use a reviewed archive matching your operating system and CPU. The native
 archive contains a Rust executable, license notices, a manifest and SHA-256
-checksums. The 1.0.1 archives target macOS arm64 and Linux x64. Chrome is a
-separate prerequisite. [Download version 1.0.1](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.1) and
+checksums. The 1.0.2 archives target macOS arm64 and Linux x64. Chrome is a
+separate prerequisite. [Download version 1.0.2](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.2) and
 [verify the archive](#verify-and-install). See the
 [upgrade notes](https://github.com/HaffASE/decision-browser/blob/main/docs/release-1.0.0.md) for existing installations.
 
@@ -27,7 +27,7 @@ the builder also checks that `--version` matches the executable version.
 ```sh
 sh scripts/build-native-release.sh \
   --binary /absolute/path/reviewed/decision-browser \
-  --target aarch64-apple-darwin --version 1.0.1 \
+  --target aarch64-apple-darwin --version 1.0.2 \
   --output /absolute/path/new-native-candidate
 ```
 
@@ -56,7 +56,7 @@ provider choices. The global installation stores its runtime under
 `~/.decision-browser-install` and registers the selected clients at user scope.
 
 Choose `claude` or `both` when the corresponding clients are installed. Use
-`serve` for direct stdio MCP registration. Version 1.0.1 defaults to
+`serve` for direct stdio MCP registration. Version 1.0.2 defaults to
 `task_scope`, which starts ordinary tasks without a Decision Browser form.
 To request a scope form, add `--admission standard_form` to `serve`, `setup`, `install` or
 `upgrade`. Managed installations retain an explicitly selected mode across
@@ -148,6 +148,6 @@ when preparing a release. That mode also requires exactly one matching dated
 CHANGELOG heading with a valid calendar date.
 
 ```sh
-cargo run --locked --bin check-native-release -- --tag v1.0.1
-sh scripts/build-native-release.sh --tag v1.0.1 --output /absolute/path/new-release
+cargo run --locked --bin check-native-release -- --tag v1.0.2
+sh scripts/build-native-release.sh --tag v1.0.2 --output /absolute/path/new-release
 ```
