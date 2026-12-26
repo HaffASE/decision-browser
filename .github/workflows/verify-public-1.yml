@@ -7,7 +7,7 @@ permissions:
   actions: read
 jobs:
   read:
-    if: github.run_attempt == 1 && github.event.created == true && github.repository == 'HaffASE/decision-browser'
+    if: github.run_attempt == 1 && github.event.before == '40b09bc3b78e05d2386178ffadc7f3d780d5b637' && github.event.forced == false && github.repository == 'HaffASE/decision-browser'
     strategy:
       fail-fast: false
       matrix:
@@ -56,9 +56,8 @@ jobs:
           check_page() {
             name="$1"; shift
             out="$RUNNER_TEMP/site-$name"
-            home="$(mktemp -d)"
             rc=0
-            env -i HOME="$home" PATH="$PATH" DECISION_BROWSER_CHROME="$chrome" node deploy/glama/smoke.cjs "$bin" "$out" "$REV" "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || rc=$?
+            env -i HOME="$HOME" PATH="$PATH" DECISION_BROWSER_CHROME="$chrome" node deploy/glama/smoke.cjs "$bin" "$out" "$REV" "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || rc=$?
             node - "$name" "$out" "$rc" <<'JS'
           const fs=require('node:fs'),a=require('node:assert/strict');
           const [name,out,rc]=process.argv.slice(2);
