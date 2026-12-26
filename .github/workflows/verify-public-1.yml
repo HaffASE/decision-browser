@@ -1,0 +1,80 @@
+name: Check public extraction on qualified 1.0.0 binaries
+"on":
+  push:
+    branches: [codex/public-pages-87cda10-20261226]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  read:
+    if: github.run_attempt == 1 && github.event.created == true && github.repository == 'HaffASE/decision-browser'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            archive: 649cc74c9fa927a0df7ccb8a1acfe1ffe3f68e01b65a9a86d2810e1661cf7647
+            executable: e05eb67385cf4c69d79c1fb6a6d833c8970a23c6ec9bdeb9d2ce9bd3e4842ce1
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: 2ea710f833bd494535b4875e9f89c6053dae2d3a9df0eefc5d346d09409dc0e1
+            executable: 1a58bed5f5382f1f790abd86c1951d44575d38e8fc44526f302d2b35cc9f9b22
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      REV: '87cda10272c5e697e82cf16b40417d11e7df5a4d'
+      TARGET: ${{ matrix.target }}
+      ARCHIVE: ${{ matrix.archive }}
+      EXE: ${{ matrix.executable }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ env.REV }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: native-${{ matrix.os }}-51917625622-1
+          path: ${{ runner.temp }}/native
+          run-id: '51917625622'
+          github-token: ${{ github.token }}
+      - name: Verify hashes, page titles, text and artifacts without providers
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REV"
+          bundle="decision-browser-1.0.0-$TARGET"
+          tarball="$RUNNER_TEMP/native/native-candidate/$bundle.tar.gz"
+          bin="$RUNNER_TEMP/$bundle/bin/decision-browser"
+          printf '%s  %s\n' "$ARCHIVE" "$tarball" | shasum -a 256 -c -
+          tar -xzf "$tarball" -C "$RUNNER_TEMP" "$bundle/bin/decision-browser"
+          printf '%s  %s\n' "$EXE" "$bin" | shasum -a 256 -c -
+          chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+          if [[ "$RUNNER_OS" == Linux ]]; then chrome="$(command -v google-chrome)"; fi
+          "$chrome" --version
+          ok=0
+          check_page() {
+            name="$1"; shift
+            out="$RUNNER_TEMP/site-$name"
+            home="$(mktemp -d)"
+            rc=0
+            env -i HOME="$home" PATH="$PATH" DECISION_BROWSER_CHROME="$chrome" node deploy/glama/smoke.cjs "$bin" "$out" "$REV" "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || rc=$?
+            node - "$name" "$out" "$rc" <<'JS'
+          const fs=require('node:fs'),a=require('node:assert/strict');
+          const [name,out,rc]=process.argv.slice(2);
+          const report=require(out+'/report.json');
+          const run=fs.readFileSync(out+'/mcp.jsonl','utf8').trim().split('\n').map(row=>JSON.parse(row).message.result?.structuredContent?.result).filter(x=>x?.terminal).at(-1);
+          a.equal(report.binary_sha256,process.env.EXE);
+          a.equal(report.source_revision_supplied,process.env.REV);
+          const row={name,source:report.source_revision_supplied,binary:report.binary_sha256,status:report.status,terminal:run?.terminal,calls:run?.usage?.calls,seconds:run?.timings?.total,artifact:report.artifact?.sha256,content:report.artifact?.content_verified,diagnostic:run?.evidence?.find(s=>/^browser:stage=[a-z_]+ code=[a-z_]+$/.test(s))};
+          console.log('PAGE_RECEIPT '+JSON.stringify(row));
+          if(rc==='0'){a.equal(run?.usage?.calls,0);a.equal(run?.terminal,'verified');a.equal(report.status,'passed');a.equal(report.artifact.content_verified,true)}
+          JS
+            if [[ "$rc" != 0 ]]; then ok=1; fi
+          }
+          check_page example https://example.com/ 'Example Domain' 'documentation examples'
+          check_page iana https://www.iana.org/help/example-domains 'Example Domains' 'not available for registration or transfer'
+          check_page w3c https://www.w3.org/History/19921103-hypertext/hypertext/WWW/TheProject.html 'The World Wide Web project' 'universal access to a large universe of documents'
+          check_page org https://example.org/ 'Example Domain' 'documentation examples'
+          check_page loopback
+          exit "$ok"
