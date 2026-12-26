@@ -258,7 +258,13 @@ fn initial_navigation_error(error: &Value) -> Box<dyn Error + Send + Sync> {
         Some(SOCKET_NOT_CONNECTED) => "socket_not_connected",
         Some("net::ERR_CONNECTION_REFUSED") => "connection_refused",
         Some("net::ERR_CONNECTION_RESET") => "connection_reset",
-        Some("net::ERR_TIMED_OUT") => "network_timeout",
+        Some("net::ERR_TIMED_OUT" | "net::ERR_CONNECTION_TIMED_OUT") => "network_timeout",
+        Some("net::ERR_INTERNET_DISCONNECTED") => "offline",
+        Some("net::ERR_ADDRESS_UNREACHABLE") => "address_unreachable",
+        Some("net::ERR_PROXY_CONNECTION_FAILED") => "proxy_connection_failed",
+        Some("net::ERR_TUNNEL_CONNECTION_FAILED") => "tunnel_connection_failed",
+        Some("net::ERR_SSL_PROTOCOL_ERROR") => "tls_protocol_error",
+        Some(text) if text.starts_with("net::ERR_CERT_") => "certificate_error",
         Some("net::ERR_NAME_NOT_RESOLVED") => "name_not_resolved",
         Some("net::ERR_ABORTED") => "aborted",
         Some("net::ERR_BLOCKED_BY_CLIENT") => "blocked_by_client",
@@ -1069,11 +1075,22 @@ impl MatrixPage {
         let navigation = navigation
             .map_err(|error| at_browser_stage("initial_navigation", "navigation_failed", error))?;
         if let Some(error) = navigation.get("errorText") {
-            return Err(if extracting {
-                failure("document_changed")
-            } else {
-                initial_navigation_error(error)
-            });
+            // A blocked redirect invalidates the pinned document. A network
+            // error can also commit Chrome's error page before this reply.
+            if extracting
+                && matches!(
+                    error.as_str(),
+                    Some("net::ERR_BLOCKED_BY_CLIENT" | "net::ERR_ABORTED")
+                )
+                && self
+                    .cdp
+                    .extraction
+                    .as_ref()
+                    .is_some_and(|doc| doc.invalidated)
+            {
+                return Err(failure("document_changed"));
+            }
+            return Err(initial_navigation_error(error));
         }
         if extracting {
             self.cdp.bind_extraction_navigation(&navigation)?;
@@ -1093,26 +1110,39 @@ impl MatrixPage {
     fn extraction_error(
         error: Box<dyn std::error::Error + Send + Sync>,
     ) -> Box<dyn std::error::Error + Send + Sync> {
-        match error.to_string().as_str() {
-            "cancelled" => failure("cancelled"),
-            "budget_limit" | "extract_capture_limit" => failure("budget_limit"),
-            "cleanup_unknown" => failure("cleanup_unknown"),
-            "invalid_request" => failure("invalid_request"),
-            "privacy_blocked" => failure("privacy_blocked"),
-            "storage_limit" => failure("storage_limit"),
-            "devtools_port_unreadable" => failure("devtools_port_unreadable"),
-            "devtools_port_malformed" => failure("devtools_port_malformed"),
-            "endpoint_rejected" => failure("endpoint_rejected"),
-            _ if error.downcast_ref::<CdpProbeTimeout>().is_some()
-                || error
-                    .downcast_ref::<DiagnosedBrowserError>()
-                    .is_some_and(|error| {
-                        error.cause.downcast_ref::<CdpProbeTimeout>().is_some()
-                    }) =>
-            {
-                failure("budget_limit")
+        if let Some(cleanup) = error.downcast_ref::<OwnedChromeCleanupFailure>() {
+            let BrowserDiagnostic { stage, code } = cleanup.cleanup.diagnostic();
+            return diagnosed_error(stage, code, failure("cleanup_unknown"));
+        }
+        // Retain only fixed diagnostics. Chrome's original error may contain a
+        // private URL, a filesystem path or protocol data.
+        let diagnostic = error.downcast_ref::<DiagnosedBrowserError>();
+        let reason = match error.to_string().as_str() {
+            "cancelled" => "cancelled",
+            "budget_limit" | "extract_capture_limit" | "CDP run deadline exceeded" => {
+                "budget_limit"
             }
-            _ => failure("document_changed"),
+            "cleanup_unknown" => "cleanup_unknown",
+            "invalid_request" => "invalid_request",
+            "privacy_blocked" => "privacy_blocked",
+            "storage_limit" => "storage_limit",
+            "devtools_port_unreadable" => "devtools_port_unreadable",
+            "devtools_port_malformed" => "devtools_port_malformed",
+            "endpoint_rejected" => "endpoint_rejected",
+            _ if error.is::<CdpProbeTimeout>()
+                || diagnostic.is_some_and(|d| d.cause.is::<CdpProbeTimeout>()) =>
+            {
+                "budget_limit"
+            }
+            _ => match diagnostic.map(|d| d.diagnostic.stage) {
+                Some("initial_navigation") => "initial navigation failed",
+                Some("chrome_launch" | "cdp_ready") => "browser startup failed",
+                _ => "document_changed",
+            },
+        };
+        match diagnostic {
+            Some(d) => diagnosed_error(d.diagnostic.stage, d.diagnostic.code, failure(reason)),
+            None => failure(reason),
         }
     }
 
@@ -3686,6 +3716,84 @@ mod tests {
                 requests
                     .iter()
                     .all(|request| request["method"] != "Runtime.evaluate")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn extraction_retains_the_navigation_deadline_diagnostic() {
+        let error = at_browser_stage(
+            "initial_navigation",
+            "navigation_failed",
+            CdpProbeTimeout.into(),
+        );
+        let mapped = MatrixPage::extraction_error(error);
+        assert_eq!(mapped.to_string(), "budget_limit");
+        assert_eq!(
+            browser_diagnostics(mapped.as_ref()),
+            [BrowserDiagnostic {
+                stage: "initial_navigation",
+                code: "cdp_command_timeout"
+            }]
+        );
+    }
+
+    #[test]
+    fn extraction_retains_cleanup_uncertainty_without_exposing_the_cause() {
+        let result: BrowserResult<()> = combine_owned_cleanup(
+            Err(failure("sensitive detail")),
+            Err(crate::browser::OwnedChromeCleanupError::ProfileRemoveFailed),
+        );
+        let mapped = MatrixPage::extraction_error(result.unwrap_err());
+        assert_eq!(mapped.to_string(), "cleanup_unknown");
+        assert_eq!(
+            browser_diagnostics(mapped.as_ref()),
+            [BrowserDiagnostic {
+                stage: "cleanup_profile",
+                code: "remove_failed"
+            }]
+        );
+    }
+
+    #[test]
+    fn extraction_reports_navigation_failures_without_echoing_chrome_text() -> BrowserResult<()> {
+        const URL: &str = "http://127.0.0.1:8080/read";
+        for (text, code) in [
+            ("net::ERR_NAME_NOT_RESOLVED", "name_not_resolved"),
+            ("net::ERR_CONNECTION_TIMED_OUT", "network_timeout"),
+            ("net::ERR_TIMED_OUT", "network_timeout"),
+            ("net::ERR_CONNECTION_RESET", "connection_reset"),
+            ("net::ERR_SOCKET_NOT_CONNECTED", "socket_not_connected"),
+            ("net::ERR_CERT_AUTHORITY_INVALID", "certificate_error"),
+            ("unknown error with private URL", "navigation_failed"),
+        ] {
+            let (result, requests) = stub_navigation_with_events(
+                ExistingTabPresentation::Foreground,
+                None,
+                json!({}),
+                None,
+                move |request| {
+                    (request["method"] == "Page.navigate" && request["params"]["url"] == URL)
+                        .then(|| vec![json!({"id":request["id"],"result":{"errorText":text}})])
+                },
+                |page| page.navigate_initial(URL, PageAccess::Extraction, &|| Ok(()), true),
+            )?;
+            let error = result.map_err(MatrixPage::extraction_error).unwrap_err();
+            assert_eq!(error.to_string(), "initial navigation failed");
+            assert_eq!(
+                browser_diagnostics(error.as_ref()),
+                [BrowserDiagnostic {
+                    stage: "initial_navigation",
+                    code
+                }]
+            );
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|r| r["params"]["url"] == URL)
+                    .count(),
+                1
             );
         }
         Ok(())

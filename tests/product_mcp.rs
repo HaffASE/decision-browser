@@ -673,6 +673,10 @@ fn browser_launch_failure_reports_a_fixed_stage_and_code() {
         result["evidence"],
         json!(["browser:stage=chrome_launch code=executable_unavailable"])
     );
+    let read = start_extract(&mut client, extract_request("http://127.0.0.1:9/", "main"));
+    assert_eq!(read["reason"], "execution_failed", "{read}");
+    assert_eq!(read["evidence"], result["evidence"]);
+    assert_eq!(read["artifact_ids"], json!([]));
 }
 
 fn wait_without_model_calls(client: &mut Client, started: Value) -> Value {
@@ -788,6 +792,28 @@ fn assert_extract_envelope(value: &Value, mode: &str, url: &str) {
     assert_eq!(value["title"], "Public title");
     assert_eq!(value["truncated"], false);
     assert_eq!(value["truncation_reasons"], json!([]));
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_reports_connection_refused_without_publishing_an_artifact() {
+    let mut client = extract_client("task_scope", None, None);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let request = extract_request(&format!("http://127.0.0.1:{port}/private-path"), "main");
+    let result = start_extract(&mut client, request);
+    assert_eq!(result["terminal"], "failed", "{result}");
+    assert_eq!(result["reason"], "execution_failed", "{result}");
+    assert_eq!(
+        result["evidence"],
+        json!(["browser:stage=initial_navigation code=connection_refused"])
+    );
+    assert_eq!(result["artifact_ids"], json!([]));
+    assert_eq!(result["usage"]["stored_bytes"], 0);
+    assert!(!result.to_string().contains("private-path"));
 }
 
 #[test]
