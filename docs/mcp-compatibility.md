@@ -1,6 +1,6 @@
 # MCP compatibility
 
-This guide describes version 1.0.0. Decision Browser uses
+This guide covers the 1.0.x series. Decision Browser uses
 JSON-RPC over stdio and continues to advertise MCP protocol version
 `2025-11-25`.
 

@@ -5,6 +5,16 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-26
+
+- Add a gecko cover, a guided quick start and examples to the npm README.
+- Compare completion, estimated API cost and timing on six sites. Show the
+  separate GPT-6.1 Terra Medium results and 21 browser scenarios.
+- Move detailed MCP requests and result handling into the
+  [browser task guide](docs/browser-tasks.md#example-requests).
+
+This patch keeps the browser behavior, MCP contract and installer from 1.0.0.
+
 ## [1.0.0] - 2026-12-26
 
 [Upgrade from 0.4.0](docs/release-1.0.0.md) · [MCP compatibility](docs/mcp-compatibility.md)
