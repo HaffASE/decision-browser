@@ -1,6 +1,6 @@
 # Admission and retained runs
 
-The 1.0.0 candidate handles one active run at a time through the end of
+Decision Browser 1.0.0 handles one active run at a time through the end of
 browser cleanup. Its scope, pending proposal, worker, form response and
 cancellation flag belong to that run. A new start returns `busy` while
 the active slot is occupied. After cleanup, completed results and artifacts
@@ -20,7 +20,7 @@ Cancellation prevents later dispatch and asks owned browser resources to close.
 A cleanup failure is returned as `outcome_unknown` with `cleanup_unknown`.
 Read that result and reconcile effects before another logical task.
 
-The candidate keeps the `task_scope` startup default introduced in 0.4.0
+Version 1.0.0 keeps the `task_scope` startup default introduced in 0.4.0
 for exact-origin tasks in isolated Chrome or in a new tab in an explicitly
 selected Chrome session. The operator can select `standard_form` to request
 scope confirmation. Version 0.3.0 defaulted to `standard_form`.

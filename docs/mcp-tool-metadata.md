@@ -1,6 +1,6 @@
 # MCP tool discovery
 
-The 1.0.0 release candidate advertises seven `tools/list` definitions. It
+Decision Browser 1.0.0 advertises seven `tools/list` definitions. It
 accepts the original unkeyed requests and adds optional confirmation and keyed
 startup to `start_task`. Discovery derives `browser_run` from the task schema
 and its output schema. The runtime validates the advertised inputs before

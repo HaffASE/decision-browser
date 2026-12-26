@@ -1,21 +1,21 @@
 # MCP compatibility
 
-This guide describes the 1.0.0 release candidate. Decision Browser uses
+This guide describes version 1.0.0. Decision Browser uses
 JSON-RPC over stdio and continues to advertise MCP protocol version
 `2025-11-25`.
 
 ## Upgrading from 0.4.0
 
 - The six existing tool names and their unkeyed request shapes still work.
-  The candidate adds `browser_run`, optional scope confirmation on
+  Version 1.0.0 adds `browser_run`, optional scope confirmation on
   `start_task` and retry-safe startup using a key pair. Detect support from
   live discovery before sending new arguments to an older server.
 - Update strict result decoders to accept an object in `result.recovery`
   alongside the legacy string and null. Allow `unknown` in
   `result.effect_guarantee` and accept the optional `result.verification`
   object.
-- Published 0.4.0 holds one run and its artifacts until expiry. The
-  candidate can serve completed results while a newer run is active.
+- Version 0.4.0 holds one run and its artifacts until expiry. Version 1.0.0
+  can serve completed results while a newer run is active.
   Persist the returned `run_id` for polling, cancellation and artifact reads.
 
 [Discovery schemas](../contracts/generated-tools.json) · [Workflow details](mcp-tool-metadata.md#two-workflows)
@@ -85,7 +85,7 @@ again. Cancelling a completed run returns its final snapshot without affecting
 another run. Restarting the server loses the retained state.
 
 The default `task_scope` policy starts ordinary tasks without an admission
-form. The 1.0.0 candidate can pause an eligible
+form. Version 1.0.0 can pause an eligible
 unresolved action in isolated Chrome for one confirmation in the same `run_id`.
 `capabilities.action_confirmation` reports single-action support and the
 negotiated client form capability. The worker revalidates the original document

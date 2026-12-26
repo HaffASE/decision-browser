@@ -1,9 +1,9 @@
 # Installation
 
 Version 1.0.0 provides guided installation for one project or all your projects.
-Use a local npm tarball with Node.js 20 or newer, or a macOS arm64 or Linux
-x64 archive. See the [preparation notes](release-1.0.0.md) and the
-[available releases](https://github.com/HaffASE/decision-browser/releases).
+Use [npm](#guided-setup) with Node.js 20 or newer, or download the
+[macOS arm64 or Linux x64 archive](https://github.com/HaffASE/decision-browser/releases/tag/v1.0.0).
+See the [upgrade notes](release-1.0.0.md) if you already use 0.4.0.
 Chrome or Chromium and the coding client are separate prerequisites.
 
 New installations and direct server startup default to `task_scope`, which
@@ -14,15 +14,20 @@ starts ordinary browser tasks without a Decision Browser form. Select
 
 ## Guided setup
 
-With Node.js 20 or newer and Chrome or Chromium installed, substitute the
-local 1.0.0 tarball path and run the command below.
+With Node.js 20 or newer and Chrome or Chromium installed, run
+
+```sh
+npm exec --yes --package=@haffa/decision-browser@1.0.0 -- decision-browser setup
+```
+
+If you have already downloaded the npm tarball, you can use it offline
 
 ```sh
 npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-1.0.0.tgz -- decision-browser setup
 ```
 
 Or [verify and extract a native archive](native-installation.md#verify-and-install),
-then run its executable:
+then run its executable.
 
 ```sh
 /absolute/path/to/bundle/bin/decision-browser setup
@@ -31,13 +36,6 @@ then run its executable:
 The wizard asks for the installation scope, coding client and provider. To
 install for all your projects and skip the scope question, append `--global`
 to the setup command.
-
-For the published 0.4.0 line, use the registry command below. Verify the
-connected server version and available tools before using a workflow.
-
-```sh
-npm exec --yes --package=@haffa/decision-browser@0.4.0 -- decision-browser setup
-```
 
 With `--global`, the wizard starts with Codex or Claude Code (or both) and
 the provider. Run `setup` without `--global` to choose the scope first.
@@ -153,7 +151,7 @@ It installs the agent skill at the selected project or user location.
 To update a registered project, close its coding client and run
 
 ```sh
-npm exec --offline --yes --package=/absolute/path/haffa-decision-browser-1.0.0.tgz -- decision-browser upgrade codex --project /absolute/path/project
+npm exec --yes --package=@haffa/decision-browser@1.0.0 -- decision-browser upgrade codex --project /absolute/path/project
 ```
 
 Use `--global` instead of `--project PATH` to update a user installation.
