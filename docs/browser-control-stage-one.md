@@ -103,6 +103,43 @@ generated-text checks. In all model-driven tasks, cancellation can prevent
 a pending send. The runner waits for a request already handed to the
 transport and accounts for its response.
 
+### Readiness after fill and select
+
+In simple navigation, an ordinary native `fill` or `select` without an
+action approval can reuse one quiet interval for its next snapshot. The
+browser tracks main-frame Fetch and XHR GETs from before focus. It samples
+the control and its linked region again just before changing the value.
+This distinguishes suggestions shown on focus from a response to input.
+The isolated observer checks the original control, expected value, input
+event and visible result linked by `aria-controls` or `aria-owns`.
+
+An expanded combobox needs changed options. A select needs a changed
+panel that has left the busy state. Two matching samples at least 10 ms
+apart are required. A change in geometry or the field value alone is
+insufficient. When the signal holds and no relevant read or mandatory
+activity intervenes, the 150 ms network interval starts at the end of
+dispatch and includes the UI polling time. The next snapshot consumes
+that interval once and drains the event queue again.
+
+Ambiguous activity or a lost signal preserves the ordinary two 150 ms
+intervals, after the UI poll and at the next snapshot. A linked result
+can keep the browser waiting for rendering up to 1,000 ms from dispatch
+completion, even after a successful GET. After both intervals a stable
+result can be read while a GET is still open. The browser tracks at most
+64 read chains per action. Overflow disables acceleration. The soft limit
+never extends the three-second settlement budget or the task deadline.
+Mandatory writes, origin filtering and document checks still apply.
+
+Before exposing the observation, the runner checks the document, network
+activity and public snapshot again. A race can cause one full local reread
+shared by DOM and network changes. Further instability stops observation.
+This check sends no model request, repeats no input and leaves the task's
+stale-choice retry intact. Readiness affects timing only. A timer that
+starts work after the last check can still change the page. The next
+action and finish decision retain their ordinary validation.
+
+### Link navigation
+
 A page can intercept a link click, change the URL and render the destination
 on separate timers. In simple navigation, the server watches ordinary links.
 Until the main frame commits a document, the server allows up to 650 ms
@@ -135,8 +172,9 @@ The server can send an early snapshot to the model while the remainder
 of the 150 ms post-load interval elapses. Before using the decision, it
 finishes the wait, drains new activity and checks the document and full
 snapshot again. If the page changed, the call still counts. The runner
-discards the answer and uses its single stale-choice retry. When only one
-call remains or the retry is spent, it waits before taking the snapshot.
+discards the answer and uses its single stale-choice retry. With three or
+fewer calls left or the retry already spent, it waits before taking the
+snapshot. This reserves room for two actions and a final decision.
 
 For a slow, direct document request, the browser can extend the wait once.
 If the destination committed just before the timeout, the browser can

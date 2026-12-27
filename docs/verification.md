@@ -175,6 +175,132 @@ requires passing results from both operating systems. This deterministic
 loopback run makes zero provider calls and remains separate from the 21-case
 live-model matrix.
 
+## Action readiness acceptance
+
+Run the [17 variants](browser-scenarios.md#action-readiness-ab) separately
+on Linux and macOS with Rust 1.100.0, a sandboxed Chrome and Node.js with
+global `WebSocket` support. Use an idle host and one browser at a time.
+Record OS version and browser settings alongside the run. Keep failures
+and incomplete runs. A repeat needs a fresh directory and the complete
+schedule. No external provider credentials are needed.
+
+First run the historical UI comparison above. Continue in that Bash
+session with its clean candidate checkout and a separate baseline for P1.
+
+```bash
+export DECISION_BROWSER_CHROME="$chrome"
+base=34b1315430dcac6f2e4060bf8ddf06321b2eb8b7
+results=$(mktemp -d)
+echo "$results"
+git -C "$repo" worktree add --detach "$work_dir/current" "$base"
+for variant in current candidate; do
+  (
+    cd "$work_dir/$variant"
+    test -z "$(git status --porcelain)"
+    DECISION_BROWSER_SOURCE_REVISION="$(git rev-parse HEAD)" \
+      DECISION_BROWSER_SOURCE_DIRTY=false \
+      CARGO_TARGET_DIR="$work_dir/$variant-target" \
+      cargo build --release --locked --bin decision-browser --example ui_settle_ab
+  )
+done
+cd "$work_dir/candidate"
+a="$work_dir/current-target/release"
+b="$work_dir/candidate-target/release"
+A_BIN="$a/decision-browser" B_BIN="$b/decision-browser" \
+  node --test --test-concurrency=1 "$repo"/scripts/*action-readiness*.test.mjs
+DECISION_BROWSER_TIMING_GATES=1 cargo test --locked --lib action_timing_ -- \
+  --ignored --nocapture --test-threads=1
+for mode in pilot overhead aa; do
+  node scripts/action-readiness-ab.mjs --mode "$mode" \
+    --baseline "$a/decision-browser" --candidate "$a/decision-browser" \
+    --out "$results/$mode"
+  node scripts/verify-action-readiness.mjs "$results/$mode"
+done
+```
+
+Check that the pilot reaches the expected action in every case. Compare
+the observer on and off in `overhead`. The A/A run uses four pairs each
+for F1, F2-120, G1, N1 and C1. Resolve host noise before proceeding if the
+absolute median paired latency change exceeds 5% for F1, F2-120 or N1.
+The timing tests exercise quiet interval reuse, a second independent
+snapshot, overlap with the UI poll and the two-window floor for G4 and
+N3. The F2 median gap between 0 and 120 ms must stay within 50 ms.
+
+The paired safety tests require both executable paths. They check the
+cross-origin sink and a synthetic privacy marker, text endpoint failure,
+three remaining-call budgets and a task with an explicit page check.
+Run the following optional trace on the same host to inspect the timing
+mechanism independently of the release measurements. Each new directory
+contains a separate archived source tree with test-only timestamps.
+The trace records dispatch, the start of each wait and the first full
+read. A late timer can legitimately fire after that read.
+
+```bash
+for ref in "$base" "$candidate_ref"; do
+  path="$work_dir/trace-$ref"
+  node "$repo/scripts/instrument-action-readiness.mjs" "$ref" "$path"
+  (
+    cd "$path"
+    DECISION_BROWSER_SOURCE_REVISION="$ref" DECISION_BROWSER_SOURCE_DIRTY=true \
+      cargo test --locked --lib trace_action_readiness_pair -- \
+      --ignored --nocapture --test-threads=1
+  )
+done
+```
+
+Freeze the pilot's settings, full case order and hashes together with
+the candidate identity before starting A/B. Keep this manifest separate
+from the generated report. Verify both source revisions and binary hashes
+against the clean builds.
+
+```bash
+manifest="$results/frozen.json"
+node --input-type=module - "$results/pilot/manifest.json" \
+  "$candidate_ref" "$b/decision-browser" > "$manifest" <<'JS'
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+const [pilot, revision, binary] = process.argv.slice(2);
+const m = JSON.parse(readFileSync(pilot, 'utf8'));
+m.mode = 'ab';
+m.pairs = 20;
+m.source.B = revision;
+m.sha256.B = createHash('sha256').update(readFileSync(binary)).digest('hex');
+console.log(JSON.stringify(m, null, 2));
+JS
+node scripts/action-readiness-ab.mjs --manifest "$manifest" \
+  --baseline "$a/decision-browser" --candidate "$b/decision-browser" \
+  --out "$results/ab"
+node scripts/verify-action-readiness.mjs "$results/ab" --manifest "$manifest"
+```
+
+Keep `manifest.json`, `attempts.jsonl`, `calls.jsonl`, `events.jsonl`,
+`summary.json`, `report.md` and `SHA256SUMS`. The verifier checks hashes,
+schedule, outcomes, event sequences and per-pair accounting, including
+failed attempts. Every candidate attempt must pass. In every pair, HTTP
+requests, decisions, text calls and `usage.calls` must each stay at or
+below baseline. A useful first observation must stay useful. All F and
+G candidates must deliver useful data on the first decision after input.
+
+Use time to the first useful request for these thresholds. For each F
+variant require a median paired saving of at least 100 ms and a median
+paired reduction of at least 15%. Other variants allow up to 5% median
+paired regression. Candidate p95 may exceed baseline p95 by at most
+50 ms for F or 100 ms elsewhere. N2 p95 must also stay within 100 ms of
+candidate F1 p95 and N3 p95 must stay at or below 650 ms. Each variant
+allows at most 5% median paired regression in full task time.
+
+Finally, run the five UI controls again against the P1 baseline. The
+example still applies the historical speed target to its exit status.
+For this second comparison, retain the complete report and use the
+paired verifier for the 5% browser and end-to-end regression limits.
+Check source revisions and executable hashes against both UI builds.
+
+```bash
+"$b/examples/ui_settle_ab" compare "$a/examples/ui_settle_ab" \
+  "$b/examples/ui_settle_ab" "$results/ui" 10 150 || test -s "$results/ui/report.json"
+node scripts/verify-action-readiness.mjs --ui "$results/ui/report.json"
+```
+
 ## Native archive lifecycle
 
 After fetching the locked Cargo sources for both targets, run
