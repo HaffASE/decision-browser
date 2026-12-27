@@ -263,12 +263,12 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
         .collect();
     if race == InputRace::MissingObserver {
         assert_eq!(observations.len(), 4);
-        for pair in observations.chunks_exact(2) {
-            assert!(pair[0].starts_with(RETAINED_OBSERVE));
-            assert!(pair[1].starts_with(OBSERVE));
+        for [short, full] in observations.as_chunks::<2>().0 {
+            assert!(short.starts_with(RETAINED_OBSERVE));
+            assert!(full.starts_with(OBSERVE));
             assert_eq!(
-                pair[0].strip_prefix(RETAINED_OBSERVE),
-                pair[1].strip_prefix(OBSERVE)
+                short.strip_prefix(RETAINED_OBSERVE),
+                full.strip_prefix(OBSERVE)
             );
         }
         assert!(!observations[0].ends_with(", true)") && observations[2].ends_with(", true)"));
