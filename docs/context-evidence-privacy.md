@@ -26,7 +26,10 @@ admission policy still applies. Supply an empty `values` object and leave
 `visual` false. Independent checks can verify the page; without checks, the
 artifact is `completed_unverified`, not proof that a broader goal succeeded.
 
-Extraction reads visible content from the main document's light DOM. It does
+Extraction reads visible content from the main document's light DOM, including
+[text descriptions of visible images](mcp-tool-metadata.md#optional-page-extraction).
+These descriptions come from the page and may contain text that is not
+visually displayed. Treat them as untrusted page content. Extraction does
 not traverse frames or Shadow DOM, and excludes form controls and hidden,
 private-marked or non-visible content. Link URLs in the artifact have their
 query strings and fragments removed. These rules reduce exposure, but do not
@@ -40,13 +43,27 @@ the complete artifact is withheld; extraction does not publish a partial
 artifact. This ordering can reject a value in a URL query even though query
 strings are removed from the exported URL.
 
-Extraction is constrained to GET and HEAD requests to the starting origin, and
-the capture stays bound to the first requested document. A redirect, reload
-or document replacement invalidates it. The full starting URL, including a
-fragment when supplied, stays within the scope and privacy checks. The page's initial GET and its
-same-origin requests can still cause server-side effects; "read-only" describes
-the browser interaction, not a guarantee about the site's server. Inspect the
-destination and resulting artifact as you would other page evidence.
+Extraction permits HTTP GET and HEAD requests to the starting origin.
+Existing Chrome extraction rejects all redirects. In isolated mode a
+permanent 301 or 308 on the initial GET may remove a single trailing slash
+from a non-root path with no query or fragment. Capture then uses that exact
+URL. The operator can also authorize one exact same-origin redirect or the
+addition of one named query parameter in isolated mode. Exported URLs omit
+query strings. If the appended value appears verbatim in the captured title,
+content or cleaned URLs, publication is blocked even when the byte limit
+would truncate that value. This automatic check ignores artifact field
+names and fixed metadata. Other redirects, reloads and document replacements
+invalidate capture.
+Scope and privacy checks include the full starting URL and any fragment.
+Even a GET can have server-side effects.
+
+The operator can explicitly [allow a WebSocket endpoint](mcp-tool-metadata.md#extraction-network-rules)
+for one isolated page. Its scripts can send arbitrary messages and query
+parameters to that endpoint, including data they read from the page.
+Blocked literals filter evidence and do not inspect those messages. Only
+enable the rule when both destinations are trusted for the task. The browser
+uses message timing to wait for rendering and extracts the resulting DOM.
+It does not add socket frames to artifacts or logs.
 
 [Security](../SECURITY.md) · [Provider configuration](providers.md)
 · [Runner](../src/task_runner.rs)

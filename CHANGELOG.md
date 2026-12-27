@@ -5,6 +5,15 @@ Versions follow the policy in [Releasing](docs/releasing.md).
 
 ## [Unreleased]
 
+- Include page-provided HTML image and inline SVG descriptions in extracted
+  text, links and tables. Skip decorative images and repeated descriptions.
+- In isolated mode, follow one initial HTTP 301 or 308 that only removes the
+  trailing slash on a path without a query or fragment. Existing Chrome
+  extraction continues to reject redirects.
+- Let operators [allow a specific redirect or WebSocket endpoint](docs/mcp-tool-metadata.md#extraction-network-rules)
+  for an isolated extraction page and wait for the page to render streamed results.
+  Read the artifact content and its page checks in the same JavaScript call.
+
 ## [1.0.2] - 2026-12-26
 
 - Prevent HTTPS navigation from timing out on macOS when isolated Chrome

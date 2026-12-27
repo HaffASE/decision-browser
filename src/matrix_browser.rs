@@ -1,7 +1,8 @@
 use super::{
-    BrowserResult, COMMAND_TIMEOUT, Cdp, CdpProbeTimeout, CdpProtocolError, InitialNavigation,
-    NetworkGuardCommandError, NetworkSettlementTimeout, NetworkWait, OwnedChrome,
-    OwnedChromeCleanupFailure, combine_owned_cleanup, failure, number_field, string_field,
+    BrowserResult, COMMAND_TIMEOUT, Cdp, CdpProbeTimeout, CdpProtocolError, ExtractionPolicy,
+    InitialNavigation, NetworkGuardCommandError, NetworkSettlementTimeout, NetworkWait,
+    OwnedChrome, OwnedChromeCleanupFailure, PageGrant, combine_owned_cleanup, failure,
+    number_field, string_field,
 };
 use serde_json::{Value, json};
 use std::error::Error;
@@ -309,9 +310,9 @@ enum UiSettlement {
 }
 
 #[derive(Clone, Copy)]
-enum PageAccess {
+enum PageAccess<'a> {
     Interactive,
-    Extraction,
+    Extraction(Option<&'a PageGrant>),
 }
 
 struct Navigation<'a> {
@@ -434,11 +435,36 @@ pub(crate) fn run_navigation_scenario<T>(
     )
 }
 
+// A stream can update the DOM between CDP calls, even when the URL, loader
+// and execution context stay the same. Observe data and checks synchronously.
+fn extraction_expression(mode: &str, checks: &[Value]) -> BrowserResult<String> {
+    let verify = if checks.is_empty() {
+        "null".to_owned()
+    } else {
+        format!("{CHECK_PUBLIC}({})", serde_json::to_string(checks)?)
+    };
+    Ok(format!(
+        r#"(() => {{
+            globalThis.__decisionExtractionDocument = document;
+            try {{
+                const data = ({})({});
+                const checks = {verify};
+                return {{data, checks, url: location.href, sameDocument: globalThis.__decisionExtractionDocument === document}};
+            }} catch (error) {{
+                return {{error: error.message === 'extract_capture_limit' ? 'budget_limit' : 'invalid_request'}};
+            }}
+        }})()"#,
+        include_str!("../assets/page_extraction.js"),
+        serde_json::to_string(mode)?
+    ))
+}
+
 pub(crate) fn run_extraction_scenario<T>(
     url: &str,
     timeout: Duration,
     guard: &dyn Fn() -> BrowserResult<()>,
     existing: Option<ExistingTabPresentation>,
+    grant: Option<&PageGrant>,
     run: impl FnOnce(&mut MatrixPage) -> BrowserResult<T>,
 ) -> BrowserResult<T> {
     let result = if let Some(presentation) = existing {
@@ -448,12 +474,20 @@ pub(crate) fn run_extraction_scenario<T>(
             url,
             timeout,
             guard,
-            (presentation, PageAccess::Extraction),
+            (presentation, PageAccess::Extraction(None)),
             enable_background_focus,
             run,
         )
     } else {
-        run_page_with_access(url, timeout, true, guard, PageAccess::Extraction, None, run)
+        run_page_with_access(
+            url,
+            timeout,
+            true,
+            guard,
+            PageAccess::Extraction(grant),
+            None,
+            run,
+        )
     };
     result.map_err(MatrixPage::extraction_error)
 }
@@ -812,7 +846,9 @@ fn run_existing_endpoint_with_access<T>(
             PageAccess::Interactive => {
                 cdp.restrict_origin(&session, &parsed.origin().ascii_serialization(), false)?
             }
-            PageAccess::Extraction => cdp.restrict_extraction(&session, &parsed, guard)?,
+            PageAccess::Extraction(_) => {
+                cdp.restrict_extraction(&session, &parsed, ExtractionPolicy::ExistingChrome, guard)?
+            }
         }
         let mut page = MatrixPage {
             cdp,
@@ -838,7 +874,7 @@ fn run_existing_endpoint_with_access<T>(
         let result = page
             .navigate_initial(url, access, guard, false)
             .and_then(|()| run(&mut page));
-        if matches!(access, PageAccess::Extraction) {
+        if matches!(access, PageAccess::Extraction(_)) {
             // Detaching Fetch can release paused requests. Keep this session
             // attached until the separate cleanup connection closes its tab.
             retained_extraction_page = Some(page);
@@ -954,7 +990,12 @@ fn run_page_with_access<T>(
             }
             cdp.call("Runtime.enable", json!({}), Some(&session))?;
             match access {
-                PageAccess::Extraction => cdp.restrict_extraction(&session, &parsed, guard)?,
+                PageAccess::Extraction(grant) => cdp.restrict_extraction(
+                    &session,
+                    &parsed,
+                    ExtractionPolicy::Isolated(grant.cloned()),
+                    guard,
+                )?,
                 PageAccess::Interactive if task_scope => {
                     // A new, disposable context is the only place a simple
                     // navigation may reuse fresh resources across documents.
@@ -1027,7 +1068,7 @@ impl MatrixPage {
         owned: bool,
     ) -> BrowserResult<()> {
         guard()?;
-        let extracting = matches!(access, PageAccess::Extraction);
+        let extracting = matches!(access, PageAccess::Extraction(_));
         if owned && !extracting && self.task_scope {
             self.cdp.initial_navigation = Some(InitialNavigation::BeforeDocumentHeaders);
         }
@@ -1063,6 +1104,7 @@ impl MatrixPage {
                     && self.cdp.can_repeat_initial_navigation()
                     && Instant::now() < deadline
                 {
+                    self.cdp.initial_route = Default::default();
                     return navigate(&mut self.cdp);
                 }
                 Ok(first)
@@ -1209,22 +1251,19 @@ impl MatrixPage {
     pub(crate) fn capture_extraction(
         &mut self,
         mode: &str,
+        checks: &[Value],
         guard: &dyn Fn() -> BrowserResult<()>,
-    ) -> BrowserResult<Value> {
+    ) -> BrowserResult<(Value, bool)> {
         guard()?;
         self.cdp
-            .settle_network_guarded(guard)
+            .settle_extraction(guard)
             .map_err(Self::extraction_error)?;
         self.ready_for_extraction(guard)?;
         self.enter_world_with_guard(Some(guard))
             .map_err(Self::extraction_error)?;
         let (frame, loader) = self.extraction_frame(guard)?;
         let generation = self.cdp.extraction_generation()?;
-        let expression = format!(
-            "(() => {{globalThis.__decisionExtractionDocument=document; try {{const data=({})({}); return {{data,url:location.href,sameDocument:globalThis.__decisionExtractionDocument===document}};}} catch(error) {{return {{error:error.message==='extract_capture_limit'?'budget_limit':'invalid_request'}};}}}})()",
-            include_str!("../assets/page_extraction.js"),
-            serde_json::to_string(mode)?
-        );
+        let expression = extraction_expression(mode, checks)?;
         let capture = self
             .eval_until(&expression, self.cdp.deadline, guard)
             .map_err(Self::extraction_error)?;
@@ -1251,8 +1290,9 @@ impl MatrixPage {
             generation,
             context: self.world.ok_or_else(|| failure("document_changed"))?,
         });
+        let verified = !checks.is_empty() && self.public_checks_pass(&capture["checks"], checks)?;
         self.check_extraction_document(guard)?;
-        Ok(capture["data"].clone())
+        Ok((capture["data"].clone(), verified))
     }
 
     pub(crate) fn check_extraction_document(
@@ -2007,6 +2047,26 @@ impl MatrixPage {
     pub(crate) fn observation_context(&self) -> Option<(i64, &str)> {
         // Chrome may reuse numeric isolated-world IDs when the renderer changes.
         self.world.zip(self.world_loader.as_deref())
+    }
+
+    pub(crate) fn observed_initial_redirect(
+        &mut self,
+        source: &str,
+        destination: &str,
+        permitted: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
+        let allowed = self.cdp.initial_route.redirect.as_ref().is_some_and(|hop| {
+            hop.from == source
+                && hop.to == destination
+                && self.world_loader.as_ref() == Some(&hop.loader)
+                && (permitted == Some(destination)
+                    || super::permanent_slash_removal(source, destination, hop.status))
+        });
+        // The frame can reload between reading its loader and creating the
+        // snapshot world. Bind the approved hop to the live document too.
+        let deadline = self.cdp.deadline.min(Instant::now() + COMMAND_TIMEOUT);
+        Ok(allowed && self.navigation_frame_matches(deadline, guard)?)
     }
 
     #[cfg(test)]
@@ -3539,6 +3599,10 @@ impl MatrixPage {
         // Keep the execution context from the approved snapshot. A replaced
         // document invalidates it, even when the replacement keeps the URL.
         let raw = self.eval(&format!("{CHECK_PUBLIC}({encoded})"))?;
+        self.public_checks_pass(&raw, checks)
+    }
+
+    fn public_checks_pass(&self, raw: &Value, checks: &[Value]) -> BrowserResult<bool> {
         if raw["url"].as_str() != Some(&self.observed_url) {
             return Err(failure("document changed before final checks"));
         }
@@ -3777,7 +3841,7 @@ mod tests {
                     (request["method"] == "Page.navigate" && request["params"]["url"] == URL)
                         .then(|| vec![json!({"id":request["id"],"result":{"errorText":text}})])
                 },
-                |page| page.navigate_initial(URL, PageAccess::Extraction, &|| Ok(()), true),
+                |page| page.navigate_initial(URL, PageAccess::Extraction(None), &|| Ok(()), true),
             )?;
             let error = result.map_err(MatrixPage::extraction_error).unwrap_err();
             assert_eq!(error.to_string(), "initial navigation failed");
@@ -6603,8 +6667,21 @@ mod tests {
                             } else if request.starts_with("GET /delayed.css ") {
                                 thread::sleep(Duration::from_millis(550));
                                 "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nConnection: close\r\n\r\n.mobile { display: none }".to_owned()
+                            } else if request.starts_with("GET /stamp?q=clean ")
+                                || request.starts_with("GET /stamp?q=echo ")
+                            {
+                                let path = request.split_whitespace().nth(1).unwrap();
+                                format!(
+                                    "HTTP/1.1 302 Found\r\nLocation: {path}&stamp=text\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                )
                             } else if request.starts_with("GET /extract-redirect ") {
                                 "HTTP/1.1 302 Found\r\nLocation: /extract\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                            } else if request.starts_with("GET /route-redirect ") {
+                                "HTTP/1.1 302 Found\r\nLocation: /route-destination\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                            } else if request.starts_with("GET /route-destination/ ") {
+                                "HTTP/1.1 301 Moved Permanently\r\nLocation: /route-destination\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                            } else if request.starts_with("GET /route-chain ") {
+                                "HTTP/1.1 301 Moved Permanently\r\nLocation: /route-redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
                             } else if request.starts_with("GET /redirect ") {
                                 format!(
                                     "HTTP/1.1 302 Found\r\nLocation: {}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -6620,6 +6697,8 @@ mod tests {
                                     || request.starts_with("GET /cache-end ")
                                 {
                                     "<!doctype html><link rel=stylesheet href='/shared.css'><button class=mobile>Menu</button><a href='/cache-end'>Details</a>".to_owned()
+                                } else if request.starts_with("GET /route-history ") {
+                                    "<script>history.replaceState({}, '', '/route-destination')</script>".to_owned()
                                 } else if request.starts_with("GET /route-start ") {
                                     "<!doctype html><a id=details href='/route-destination'>Details</a><script>sessionStorage.press=0;sessionStorage.release=0;document.addEventListener('mousedown',()=>sessionStorage.press=Number(sessionStorage.press)+1);document.addEventListener('mouseup',()=>sessionStorage.release=Number(sessionStorage.release)+1);</script>".to_owned()
                                 } else if request.starts_with("GET /route-destination ") {
@@ -6635,6 +6714,10 @@ mod tests {
                                         "<!doctype html><main>Replacement document</main>"
                                             .to_owned()
                                     }
+                                } else if request.starts_with("GET /stamp?q=clean&stamp=text ") {
+                                    "<!doctype html><main>Clean</main>".to_owned()
+                                } else if request.starts_with("GET /stamp?q=echo&stamp=text ") {
+                                    "<!doctype html><main>Echo text</main>".to_owned()
                                 } else if request.starts_with("GET /extract ") {
                                     "<!doctype html><title>Extraction</title><main><p>Visible Alpha</p></main><p id=network>Pending</p><form action='/form-post' method=post><input name=secret value=private-value><button>Submit</button></form><script>fetch('/forbidden-post',{method:'POST'}).then(()=>document.querySelector('#network').textContent='Sent').catch(()=>document.querySelector('#network').textContent='Blocked')</script>".to_owned()
                                 } else if request.starts_with("GET /streaming ") {
@@ -6687,6 +6770,122 @@ mod tests {
                 let _ = worker.join();
             }
         }
+    }
+
+    #[test]
+    fn initial_redirect_rechecks_loader_after_creating_the_snapshot_world() -> BrowserResult<()> {
+        const START: &str = "http://127.0.0.1:8080/start";
+        const END: &str = "http://127.0.0.1:8080/end";
+        for reload in [true, false] {
+            let mut loader = "original";
+            let (result, _) = stub_navigation_with_events(
+                ExistingTabPresentation::Foreground,
+                None,
+                json!({}),
+                None,
+                move |request| {
+                    let reply = |result: Value| json!({"id":request["id"],"result":result});
+                    let result = match request["method"].as_str()? {
+                        "Page.navigate" if request["params"]["url"] == START => {
+                            let event = |url: &str, redirect: Value| {
+                                json!({
+                                    "method":"Network.requestWillBeSent","sessionId":"owned-session",
+                                    "params":{"type":"Document","requestId":"nav","loaderId":loader,
+                                        "request":{"method":"GET","url":url},"redirectResponse":redirect}
+                                })
+                            };
+                            return Some(vec![
+                                event(START, Value::Null),
+                                event(END, json!({"url":START,"status":302})),
+                                reply(json!({"frameId":"main","loaderId":loader})),
+                            ]);
+                        }
+                        "Page.getFrameTree" => {
+                            json!({"frameTree":{"frame":{"id":"main","loaderId":loader,"url":END}}})
+                        }
+                        "Page.createIsolatedWorld" => {
+                            // A reload can keep both the frame ID and the final URL.
+                            if reload {
+                                loader = "replacement";
+                            }
+                            json!({"executionContextId":17})
+                        }
+                        "Runtime.evaluate"
+                            if request["params"]["expression"]
+                                .as_str()?
+                                .starts_with(OBSERVE) =>
+                        {
+                            json!({"result":{"value":{"url":END,"choices":[]}}})
+                        }
+                        _ => return None,
+                    };
+                    Some(vec![reply(result)])
+                },
+                |page| {
+                    let guard = || Ok(());
+                    page.navigate_initial(START, PageAccess::Interactive, &guard, true)?;
+                    let snapshot = page.snapshot_guarded(&guard)?;
+                    assert_eq!(snapshot["url"], END);
+                    page.observed_initial_redirect(START, END, Some(END), &guard)
+                },
+            )?;
+            assert_eq!(result?, !reload);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn initial_redirect_needs_approval_and_proof_from_the_same_loader() -> BrowserResult<()> {
+        use crate::task_runner::{
+            ActionMenu, RunControl, TaskExecution, execute_with_existing_tab,
+        };
+        struct InitialOnly(Option<String>);
+        impl RunControl for InitialOnly {
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn approve(&self, proposal: Value) -> Result<(), &'static str> {
+                assert_eq!(proposal["kind"], "alpha");
+                assert_eq!(proposal["redirect"], json!(self.0));
+                Ok(())
+            }
+        }
+        let server = HttpProbe::start(None)?;
+        let destination = format!("{}/route-destination", server.url);
+        for (path, grant, accepted) in [
+            ("route-destination/", None, true),
+            ("route-redirect", Some(destination.clone()), true),
+            ("route-redirect", None, false),
+            (
+                "route-redirect",
+                Some(format!("{}/other", server.url)),
+                false,
+            ),
+            ("route-chain", Some(destination.clone()), false),
+            ("route-history", Some(destination.clone()), false),
+        ] {
+            let result = execute_with_existing_tab(
+                &json!({"goal":"Check the starting page","start_url":format!("{}/{path}", server.url),
+                    "checks":[{"kind":"route","expected":destination}]}),
+                TaskExecution::Model(crate::provider::Provider::Fixture, grant.clone()),
+                &InitialOnly(grant),
+                ExistingTabPresentation::Foreground,
+                ActionMenu::All,
+            );
+            assert_eq!(result.usage["steps"], 0);
+            if accepted {
+                assert_eq!(result.terminal, "verified", "{path} {:?}", result.reason);
+                assert_eq!(result.last_url.as_deref(), Some(destination.as_str()));
+            } else {
+                assert_eq!(
+                    result.reason.as_deref(),
+                    Some("action_outcome_unknown"),
+                    "{path}"
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -8087,8 +8286,9 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             None,
+            None,
             |page| {
-                page.capture_extraction("main", &|| Ok(()))?;
+                page.capture_extraction("main", &[], &|| Ok(()))?;
                 captured.set(true);
                 Ok(())
             },
@@ -8110,9 +8310,12 @@ mod tests {
                 &format!("{}/extract-reload", server.url),
                 Duration::from_secs(15),
                 &|| Ok(()),
-                (ExistingTabPresentation::Background, PageAccess::Extraction),
+                (
+                    ExistingTabPresentation::Background,
+                    PageAccess::Extraction(None),
+                ),
                 enable_background_focus,
-                |page| page.capture_extraction("main", &|| Ok(())),
+                |page| page.capture_extraction("main", &[], &|| Ok(())),
             );
             assert_eq!(result.unwrap_err().to_string(), "document_changed");
             assert_eq!(
@@ -8135,7 +8338,8 @@ mod tests {
             Duration::from_secs(15),
             &|| Ok(()),
             None,
-            |page| page.capture_extraction("main", &|| Ok(())),
+            None,
+            |page| page.capture_extraction("main", &[], &|| Ok(())),
         );
         assert_eq!(result.unwrap_err().to_string(), "document_changed");
         Ok(())
@@ -8147,15 +8351,197 @@ mod tests {
     -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         let url = format!("{}/extract#part", server.url);
-        run_extraction_scenario(&url, Duration::from_secs(15), &|| Ok(()), None, |page| {
-            let raw = page.capture_extraction("main", &|| Ok(()))?;
+        let timeout = Duration::from_secs(15);
+        run_extraction_scenario(&url, timeout, &|| Ok(()), None, None, |page| {
+            let (raw, _) = page.capture_extraction("main", &[], &|| Ok(()))?;
             assert_eq!(raw["url"], url);
             assert_eq!(raw["data"]["text"], "Visible Alpha");
             page.check_extraction_document(&|| Ok(()))?;
-            let bytes = crate::page_extraction::encode(&raw, "main", 10000)?;
+            let bytes = crate::page_extraction::encode(&raw, "main", 10000, None)?;
             let artifact: Value = serde_json::from_slice(&bytes)?;
             assert_eq!(artifact["url"], format!("{}/extract", server.url));
             Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn extraction_check_for_appended_value_distinguishes_page_text_from_schema() -> BrowserResult<()>
+    {
+        use crate::task_runner::{
+            ActionMenu, RunControl, TaskExecution, execute_with_existing_tab,
+        };
+        struct Approve;
+        impl RunControl for Approve {
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn approve(&self, proposal: Value) -> Result<(), &'static str> {
+                assert_eq!(proposal["append_query"], "stamp");
+                Ok(())
+            }
+        }
+        let server = HttpProbe::start(None)?;
+        // Supply the grant directly so the HTTP loopback fixture needs no
+        // exception to the public HTTPS page-rule parser.
+        let run = |query: &str| {
+            execute_with_existing_tab(
+                &json!({"goal":"Read the result","start_url":format!("{}/stamp?q={query}",server.url),
+                    "extract":{"mode":"main"}}),
+                TaskExecution::Extract(Some(PageGrant::AppendQuery("stamp".into()))),
+                &Approve,
+                ExistingTabPresentation::Foreground,
+                ActionMenu::All,
+            )
+        };
+        let clean = run("clean");
+        assert_eq!(clean.terminal, "completed_unverified", "{:?}", clean.reason);
+        let artifact: Value = serde_json::from_slice(&clean.artifacts[0].1)?;
+        assert_eq!(artifact["url"], format!("{}/stamp", server.url));
+        assert_eq!(artifact["data"]["text"], "Clean");
+        let echo = run("echo");
+        assert_eq!(echo.reason.as_deref(), Some("privacy_blocked"));
+        assert!(echo.artifacts.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn extraction_checks_observe_the_same_turn_as_the_capture() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        let url = format!("{}/extract", server.url);
+        let checks = [json!({"kind":"text","target":"main","expected":"Late result"})];
+        run_extraction_scenario(
+            &url,
+            Duration::from_secs(15),
+            &|| Ok(()),
+            None,
+            None,
+            |page| {
+                // Run an update at the first microtask boundary. A separate CDP
+                // evaluation for the check would already see the late result.
+                let expression = extraction_expression("main", &checks)?;
+                let raw = page.cdp.evaluate(&format!(
+                "queueMicrotask(() => document.querySelector('main').textContent='Late result'); {expression}"
+            ), &page.session)?;
+                assert_eq!(raw["data"]["data"]["text"], "Visible Alpha");
+                assert_eq!(raw["checks"]["results"], json!([false]));
+                let (late, verified) = page.capture_extraction("main", &checks, &|| Ok(()))?;
+                assert!(verified);
+                assert_eq!(late["data"]["text"], "Late result");
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn extraction_waits_for_the_allowed_socket_and_blocks_other_paths() -> BrowserResult<()> {
+        use std::net::TcpListener;
+        // The public configuration requires HTTPS and WSS. Use loopback
+        // transports here to exercise Chrome's actual CSP without a test CA.
+        let server = HttpProbe::start(None)?;
+        let url = format!("{}/extract", server.url);
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let endpoint = format!("ws://{}/results", listener.local_addr()?);
+        let timeout = Duration::from_secs(25);
+        let attempt = |page: &mut MatrixPage, path: &str| -> BrowserResult<()> {
+            let script = format!(
+                r#"
+                document.addEventListener('securitypolicyviolation', event => {{
+                    if (event.violatedDirective === 'connect-src')
+                        document.querySelector('main').textContent = 'Denied';
+                }});
+                new WebSocket({}).onmessage = event => {{
+                    setTimeout(() => document.querySelector('main').textContent = event.data, 250);
+                }};
+                true
+            "#,
+                json!(path)
+            );
+            page.cdp.evaluate(&script, &page.session)?;
+            Ok(())
+        };
+        run_extraction_scenario(&url, timeout, &|| Ok(()), None, None, |page| {
+            attempt(page, &endpoint)?;
+            let (raw, _) = page
+                .capture_extraction("main", &[], &|| Ok(()))
+                .expect("capture test document");
+            assert_eq!(raw["data"]["text"], "Denied");
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            Ok(())
+        })?;
+        let grant = PageGrant::WebSocket(endpoint.clone());
+        run_extraction_scenario(&url, timeout, &|| Ok(()), None, Some(&grant), |page| {
+            // A CDP-fulfilled document can have unknown address space. Grant
+            // loopback only to this fixture origin in its disposable context.
+            let target = page
+                .cdp
+                .call("Target.getTargetInfo", json!({}), Some(&page.session))?;
+            let context = string_field(&target["targetInfo"], "browserContextId")?;
+            page.cdp
+                .call(
+                    "Browser.setPermission",
+                    json!({
+                        "browserContextId":context,"origin":server.url,
+                        "permission":{"name":"loopback-network"},"setting":"granted"
+                    }),
+                    None,
+                )
+                .expect("allow loopback in the test context");
+            attempt(page, &format!("{endpoint}/other"))?;
+            page.cdp
+                .settle_network_guarded(&|| Ok(()))
+                .expect("settle denied connection");
+            assert_eq!(
+                page.cdp
+                    .evaluate("document.querySelector('main').textContent", &page.session)?,
+                "Denied"
+            );
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            attempt(page, &endpoint)?;
+            let peer = thread::spawn(move || -> BrowserResult<()> {
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    let (stream, _) = match listener.accept() {
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(STATE_POLL);
+                            continue;
+                        }
+                        result => result?,
+                    };
+                    stream.set_nonblocking(false)?;
+                    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                    // Chrome can close a speculative connection without a request.
+                    if stream.peek(&mut [0])? == 0 {
+                        continue;
+                    }
+                    let mut socket = tungstenite::accept(stream)?;
+                    for message in ["Working", "Computed result"] {
+                        thread::sleep(Duration::from_millis(400));
+                        socket.send(tungstenite::Message::Text(message.into()))?;
+                    }
+                    return Ok(());
+                }
+                Err(failure("no socket upgrade"))
+            });
+            let checks = [json!({"kind":"text","target":"main","expected":"Computed result"})];
+            let (raw, verified) = page
+                .capture_extraction("main", &checks, &|| Ok(()))
+                .expect("capture test document");
+            assert!(verified);
+            peer.join()
+                .unwrap()
+                .expect("local websocket handshake and delivery");
+            assert_eq!(raw["data"]["text"], "Computed result");
+            page.check_extraction_document(&|| Ok(()))
         })
     }
 
@@ -8165,8 +8551,9 @@ mod tests {
         use std::sync::atomic::Ordering;
         let server = HttpProbe::start(None)?;
         let url = format!("{}/extract", server.url);
-        run_extraction_scenario(&url, Duration::from_secs(15), &|| Ok(()), None, |page| {
-            let raw = page.capture_extraction("main", &|| Ok(()))?;
+        let timeout = Duration::from_secs(15);
+        run_extraction_scenario(&url, timeout, &|| Ok(()), None, None, |page| {
+            let (raw, _) = page.capture_extraction("main", &[], &|| Ok(()))?;
             assert_eq!(raw["url"], url);
             assert_eq!(raw["title"], "Extraction");
             assert_eq!(raw["data"]["text"], "Visible Alpha");
@@ -8189,8 +8576,8 @@ mod tests {
         })?;
         assert_eq!(server.posts.load(Ordering::Acquire), 0);
 
-        run_extraction_scenario(&url, Duration::from_secs(15), &|| Ok(()), None, |page| {
-            page.capture_extraction("text", &|| Ok(()))?;
+        run_extraction_scenario(&url, timeout, &|| Ok(()), None, None, |page| {
+            page.capture_extraction("text", &[], &|| Ok(()))?;
             page.cdp
                 .call("Page.reload", json!({}), Some(&page.session))?;
             assert_eq!(
@@ -8219,11 +8606,14 @@ mod tests {
                 &format!("{}/extract", server.url),
                 Duration::from_secs(12),
                 &|| Ok(()),
-                (ExistingTabPresentation::Background, PageAccess::Extraction),
+                (
+                    ExistingTabPresentation::Background,
+                    PageAccess::Extraction(None),
+                ),
                 enable_background_focus,
                 |page| {
                     assert_eq!(
-                        page.capture_extraction("main", &|| Ok(()))?["data"]["text"],
+                        page.capture_extraction("main", &[], &|| Ok(()))?.0["data"]["text"],
                         "Visible Alpha"
                     );
                     page.check_extraction_document(&|| Ok(()))
@@ -8248,6 +8638,7 @@ mod tests {
             &format!("{}/extract-redirect", server.url),
             Duration::from_secs(15),
             &|| Ok(()),
+            None,
             None,
             |_| {
                 entered.set(true);

@@ -511,8 +511,16 @@ impl ExtractFixture {
                 let method = line.next().unwrap_or_default().to_owned();
                 let path = line.next().unwrap_or_default().to_owned();
                 recorded.lock().unwrap().push((method, path.clone()));
+                let permanent = |location: &str| {
+                    (
+                        "301 Moved Permanently",
+                        format!("Location: {location}\r\n"),
+                        String::new(),
+                    )
+                };
                 let (status, extra, body) = match path.split('?').next().unwrap_or_default() {
                     "/read" => ("200 OK", String::new(), extract_page()),
+                    "/images" => ("200 OK", String::new(), image_page().into()),
                     "/example" => (
                         "200 OK", String::new(),
                         "<!doctype html><title>Example Domain</title><main><p>Example text.</p></main>".into(),
@@ -536,6 +544,18 @@ impl ExtractFixture {
                     "/same-redirect" => {
                         ("302 Found", "Location: /read\r\n".to_owned(), String::new())
                     }
+                    "/example/" => permanent("/example"),
+                    "/read/" => ("308 Permanent Redirect", "Location: /read\r\n".into(), String::new()),
+                    "/temporary/" => ("302 Found", "Location: /temporary\r\n".into(), String::new()),
+                    "/changed/" => permanent("/changed-path"),
+                    "/query/" => permanent("/query?new=1"),
+                    "/fragment/" => permanent("/fragment#new"),
+                    "/foreign/" => permanent(&format!("{}/foreign", foreign_origin.as_deref().unwrap())),
+                    "/chain/" => permanent("/chain"),
+                    "/chain" => permanent("/landing"),
+                    "/choice/" => permanent("/choice"),
+                    "/choice" => ("300 Multiple Choices", String::new(), extract_page()),
+                    "/missing/" => ("301 Moved Permanently", String::new(), extract_page()),
                     _ => (
                         "200 OK",
                         String::new(),
@@ -595,6 +615,46 @@ fn extract_page() -> String {
         fetch('/effect', {method:'POST', body:'should-never-arrive'}).catch(()=>{});
         </script>"#
         .to_owned()
+}
+
+fn image_page() -> &'static str {
+    r#"<!doctype html><meta charset="utf-8"><title>Images</title>
+        <style>img,svg {width:120px;height:60px}</style>
+        <img alt="Outside main"><img alt="A bright sky">
+        <main>
+        <h1>Rainfall</h1>
+        <figure><img alt=" A  bright&#10;sky "><figcaption>At sunrise</figcaption></figure>
+        <img alt="A bright sky">
+        <p>Before<img alt="A bright sky">after</p>
+        <pre><span>Left </span><span> right</span></pre>
+        <p>Start <img alt="Compass"> <img alt="Compass"> end</p>
+        <figure><img alt="Seasonal averages"><figcaption>Seasonal <b>averages</b></figcaption></figure>
+        <figure><img alt="Sources"><figcaption><a href="/sources">Sources</a></figcaption></figure>
+        <p><img alt="3/2 (e^10 - 1) ≈ 33038" aria-label="Ignored second name"></p>
+        <svg aria-label="Rainfall"><title>Ignored fallback</title></svg>
+        <svg><title>Wind direction</title></svg>
+        <img aria-label="Temperature">
+        <img alt="" aria-label="Decorative"><img alt="   " title="Decorative">
+        <img role="presentation" alt="Decorative"><img role="none" alt="Decorative">
+        <img alt="Image unavailable"><img alt="spacer"><img alt="tracking pixel">
+        <img alt="Pixel GIF" style="width:1px" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
+        <svg style="height:1px"><title>Pixel SVG</title></svg>
+        <div hidden><img alt="Hidden"></div><img aria-hidden="true" alt="Hidden">
+        <svg role="presentation"><title>Decorative</title></svg>
+        <svg><title aria-hidden="true">Hidden</title></svg>
+        <img style="opacity:0" alt="Hidden"><img style="display:none" alt="Hidden">
+        <button><img alt="Private"></button><details><summary>Details</summary><img alt="Private"></details>
+        <a href="/one"><img alt="Map"><img alt="Map"></a>
+        <a href="/two"><img alt="Map"></a>
+        <a href="/three"><img alt="Download">Download</a>
+        <a href="/four"><svg aria-label="Search"></svg>Search</a>
+        <a href="/five"><figure><img alt="Route"><figcaption>Route</figcaption></figure>Details</a>
+        <figure><a href="/six"><img alt="Lake"></a><figcaption>Lake</figcaption></figure>
+        <table><tr><td><img alt="Sunny"><img alt="Sunny"></td><td><img alt="Sunny"></td></tr></table>
+        <figure><table><tr>
+        <td>City<figure><img alt="Snow"><figcaption>Snow</figcaption></figure></td>
+        <td><img alt="Fog"></td></tr></table><figcaption>Fog</figcaption></figure>
+        </main>"#
 }
 
 fn chrome_executable() -> PathBuf {
@@ -973,6 +1033,98 @@ fn extraction_modes_use_stdio_without_provider_requests_and_filter_private_conte
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn extraction_image_descriptions_are_visible_scoped_and_deduplicated() {
+    let fixture = ExtractFixture::start(None);
+    let mut client = extract_client("task_scope", None, None);
+    for mode in ["main", "text", "links", "tables"] {
+        let result = start_extract(&mut client, extract_request(&fixture.url("/images"), mode));
+        assert_eq!(result["terminal"], "completed_unverified", "{result}");
+        let bytes = artifact_bytes(&mut client, &result, "structured", 127);
+        let artifact: Value = serde_json::from_slice(&bytes).unwrap();
+        let data = &artifact["data"];
+        match mode {
+            "main" | "text" => {
+                let text = data["text"].as_str().unwrap();
+                assert_eq!(text.contains("Outside main"), mode == "text", "{text}");
+                for label in [
+                    "A bright sky",
+                    "3/2 (e^10 - 1) ≈ 33038",
+                    "Rainfall",
+                    "Wind direction",
+                    "Temperature",
+                    "Map",
+                    "Sunny",
+                ] {
+                    assert_eq!(
+                        text.matches(&format!("[image: {label}]")).count(),
+                        1,
+                        "{text}"
+                    );
+                }
+                assert!(text.contains("At sunrise"));
+                assert!(text.contains("Before after"), "{text}");
+                assert!(text.contains("Left  right"), "{text}");
+                assert!(text.contains("Start [image: Compass] end"), "{text}");
+                assert_eq!(text.matches("Seasonal averages").count(), 1, "{text}");
+                assert_eq!(text.matches("Sources").count(), 1, "{text}");
+                assert_eq!(text.matches("Search").count(), 1, "{text}");
+                assert_eq!(text.matches("Download").count(), 1, "{text}");
+                for excluded in [
+                    "Ignored",
+                    "Decorative",
+                    "Image unavailable",
+                    "spacer",
+                    "tracking pixel",
+                    "Pixel",
+                    "Hidden",
+                    "Private",
+                    "[image: ]",
+                ] {
+                    assert!(!text.contains(excluded), "{text}");
+                }
+            }
+            "links" => assert_eq!(
+                data["links"],
+                json!([
+                    {"text":"Sources", "href":fixture.url("/sources")},
+                    {"text":"[image: Map]", "href":fixture.url("/one")},
+                    {"text":"[image: Map]", "href":fixture.url("/two")},
+                    {"text":"Download", "href":fixture.url("/three")},
+                    {"text":"Search", "href":fixture.url("/four")},
+                    {"text":"Route\nDetails", "href":fixture.url("/five")},
+                    {"text":"[image: Lake]", "href":fixture.url("/six")}
+                ])
+            ),
+            "tables" => {
+                let cells = data["tables"][0]["rows"][0]["cells"].as_array().unwrap();
+                assert_eq!(cells.len(), 2);
+                for cell in cells {
+                    assert_eq!(cell["text"], "[image: Sunny]");
+                }
+                let cells = &data["tables"][1]["rows"][0]["cells"];
+                assert_eq!(cells[0]["text"], "City\nSnow");
+                assert_eq!(cells[1]["text"], "[image: Fog]");
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_image_privacy_precedes_artifact_truncation() {
+    let fixture = ExtractFixture::start(None);
+    let mut client = extract_client("task_scope", None, None);
+    let mut request = extract_request(&fixture.url("/images"), "main");
+    request["extract"]["max_bytes"] = json!(220);
+    request["privacy"] = json!({"blocked_literals":["33038"]});
+    let result = start_extract(&mut client, request);
+    assert_eq!(result["reason"], "privacy_blocked", "{result}");
+    assert_eq!(result["artifact_ids"], json!([]));
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn extraction_artifacts_obey_limits_hashes_checks_and_raw_url_privacy() {
     let fixture = ExtractFixture::start(None);
     let mut client = extract_client("task_scope", None, None);
@@ -1033,6 +1185,56 @@ fn extraction_artifacts_obey_limits_hashes_checks_and_raw_url_privacy() {
             "{result}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_follows_only_one_initial_permanent_trailing_slash_removal() {
+    let foreign = ExtractFixture::start(None);
+    let fixture = ExtractFixture::start(Some(foreign.origin.clone()));
+    let mut client = extract_client("task_scope", None, None);
+    for (path, title) in [("/example", "Example Domain"), ("/read", "Public title")] {
+        let url = fixture.url(path);
+        let mut request = extract_request(&format!("{url}/"), "main");
+        request["checks"] = json!([{"kind":"route","expected":url}]);
+        let result = start_extract(&mut client, request);
+        assert_eq!(result["terminal"], "verified", "{result}");
+        assert_eq!(result["last_url"], url);
+        let bytes = artifact_bytes(&mut client, &result, "structured", 127);
+        let artifact: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(artifact["url"], url);
+        assert_eq!(artifact["title"], title);
+    }
+
+    for path in [
+        "/temporary/",
+        "/changed/",
+        "/query/",
+        "/fragment/",
+        "/foreign/",
+        "/example/?old=1",
+        "/example/#old",
+        "/chain/",
+        "/choice/",
+        "/missing/",
+    ] {
+        let before = fixture.requests().len();
+        let result = start_extract(&mut client, extract_request(&fixture.url(path), "main"));
+        assert_eq!(result["reason"], "document_changed", "{path}: {result}");
+        assert_eq!(result["artifact_ids"], json!([]), "{path}: {result}");
+        let requests = fixture.requests();
+        let observed: Vec<_> = requests[before..]
+            .iter()
+            .filter(|(_, url)| url != "/favicon.ico")
+            .map(|(_, url)| url.as_str())
+            .collect();
+        let mut expected = vec![path.split('#').next().unwrap()];
+        if matches!(path, "/chain/" | "/choice/") {
+            expected.push(path.trim_end_matches('/'));
+        }
+        assert_eq!(observed, expected, "{path}");
+    }
+    assert!(foreign.requests().is_empty());
 }
 
 #[test]
@@ -1239,6 +1441,30 @@ impl Drop for ExtractionChrome {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn extraction_existing_chrome_rejects_permanent_redirects_before_the_second_get() {
+    let fixture = ExtractFixture::start(None);
+    let chrome = ExtractionChrome::start();
+    let before = chrome.targets();
+    let mut client = extract_client("task_scope", None, Some(&chrome.port_file()));
+    for path in ["/example/", "/read/"] {
+        let mut request = extract_request(&fixture.url(path), "main");
+        request["mode"] = json!("existing_chrome");
+        let result = start_extract(&mut client, request);
+        assert_eq!(result["reason"], "document_changed", "{path}: {result}");
+        assert_eq!(result["artifact_ids"], json!([]), "{path}: {result}");
+        assert_eq!(chrome.targets(), before);
+    }
+    let paths: Vec<_> = fixture
+        .requests()
+        .into_iter()
+        .map(|(_, path)| path)
+        .filter(|path| path != "/favicon.ico")
+        .collect();
+    assert_eq!(paths, ["/example/", "/read/"]);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn extraction_existing_chrome_closes_only_its_task_tab_without_a_form() {
     let fixture = ExtractFixture::start(None);
     let mut chrome = ExtractionChrome::start();
@@ -1366,6 +1592,77 @@ fn confirmed_workflow_requires_form_support_before_starting_a_run() {
         client.tool("get_task", json!({}))["result"]["structuredContent"]["error"],
         "unknown"
     );
+}
+
+#[test]
+fn extraction_permissions_are_scoped_and_visible_before_approval() {
+    let endpoint = "wss://gateway.example.test/v1/results";
+    let rules = format!(
+        "https://example.test/input {endpoint}\nhttps://example.test/old https://example.test/current\nhttps://example.test/search +stamp"
+    );
+    for (path, field, permission) in [
+        ("input?q=two+plus+two", "websocket", endpoint),
+        ("old", "redirect", "https://example.test/current"),
+        ("search?q=one", "append_query", "stamp"),
+        ("input/other?q=two+plus+two", "", ""),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_decision-browser"));
+        command
+            .args(["serve", "--admission", "standard_form"])
+            .env_clear()
+            .env("DECISION_BROWSER_PAGE_RULES", &rules);
+        let mut client = Client::spawn(command, json!({"elicitation":{"form":{}}}));
+        let response = client.tool(
+            "browser_run",
+            json!({"goal":"Read result","start_url":format!("https://example.test/{path}"),"extract":{"mode":"main"}}),
+        );
+        let scope = &response["result"]["structuredContent"]["pending_proposal"];
+        assert_eq!(scope["kind"], "alpha", "{response}");
+        let mut operations = vec!["navigate", "read"];
+        if !field.is_empty() {
+            assert_eq!(scope[field], permission);
+            operations.push(if field == "websocket" {
+                "websocket"
+            } else {
+                "redirect"
+            });
+        }
+        assert_eq!(scope["operations"], json!(operations));
+        present(&mut client, scope);
+        let form = client.receive();
+        assert_eq!(form["method"], "elicitation/create");
+        let message = form["params"]["message"].as_str().unwrap();
+        for extra in [endpoint, "https://example.test/current", "stamp"] {
+            assert_eq!(message.contains(extra), permission == extra);
+        }
+        client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":"decline"}}));
+        assert_eq!(client.receive()["id"], 3);
+        stable_terminal(&mut client, "blocked", "admission_declined");
+    }
+}
+
+#[test]
+fn extraction_redirect_policy_is_checked_before_approval() {
+    for (destination, reason) in [
+        ("delete", "consequential_action_blocked"),
+        ("private-target", "privacy_blocked"),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_decision-browser"));
+        command
+            .args(["serve", "--admission", "standard_form"])
+            .env_clear()
+            .env(
+                "DECISION_BROWSER_PAGE_RULES",
+                format!("https://example.test/old https://example.test/{destination}"),
+            );
+        let mut client = Client::spawn(command, json!({"elicitation":{"form":{}}}));
+        let mut request = extract_request("https://example.test/old", "main");
+        request["privacy"] = json!({"blocked_literals":["private-target"]});
+        let result = start_extract(&mut client, request);
+        assert_eq!(result["reason"], reason, "{result}");
+        assert_eq!(result["artifact_ids"], json!([]));
+        assert!(!result.to_string().contains(destination));
+    }
 }
 
 #[test]
