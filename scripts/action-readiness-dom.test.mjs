@@ -1,10 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync, mkdtempSync, writeFileSync, rmSync} from 'node:fs';
+import {readFileSync, mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {execFileSync} from 'node:child_process';
+import {once} from 'node:events';
+import {spawn} from 'node:child_process';
 import {runInNewContext} from 'node:vm';
 
 const script = readFileSync(new URL('../assets/action_readiness.js', import.meta.url), 'utf8');
@@ -207,22 +207,51 @@ function exercise(install, observe) {
   }
 }
 
-test('action readiness binds the visible result to input and retains its generation', () => {
+test('action readiness binds the visible result to input and retains its generation', async () => {
   const chrome = process.env.DECISION_BROWSER_CHROME || (process.platform === 'darwin'
     ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
   const observe = readFileSync(new URL('../assets/matrix_observation.js', import.meta.url), 'utf8');
   const dir = mkdtempSync(join(tmpdir(), 'readiness-test-'));
+  // Use a private pipe to the test-owned process. Some headless Chromium
+  // builds never exit after --dump-dom in a network-disabled container.
+  const child = spawn(chrome, ['--headless=new', '--disable-background-networking',
+    '--no-first-run', '--no-default-browser-check', '--disable-component-update',
+    '--user-data-dir=' + dir, '--no-startup-window', '--remote-debugging-pipe'],
+  {stdio: ['ignore','ignore','ignore','pipe','pipe']});
+  const closed = once(child,'exit');
+  const timer = setTimeout(() => child.kill(), 20000);
+  const replies = child.stdio[4].setEncoding('utf8')[Symbol.asyncIterator]();
+  let buffer = '', sequence = 0;
+  async function call(method, params = {}, sessionId) {
+    const id = ++sequence;
+    child.stdio[3].write(JSON.stringify({id,method,params,sessionId}) + '\0');
+    for (;;) {
+      const end = buffer.indexOf('\0');
+      if (end < 0) {
+        const {done, value} = await replies.next();
+        assert(!done, 'Chrome closed the test pipe');
+        buffer += value;
+        continue;
+      }
+      const response = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      if (response.id !== id) continue;
+      assert(!response.error, method);
+      return response.result;
+    }
+  }
   try {
-    const file = join(dir, 'check.html');
-    writeFileSync(file, `<!doctype html><body><script>
-      try { (${exercise})(${script}, ${observe}); document.body.textContent = 'PASS'; }
-      catch (error) { document.body.textContent = error.stack; }
-    </script>`);
-    const html = execFileSync(chrome, ['--headless', '--disable-background-networking', '--no-first-run',
-      '--user-data-dir=' + join(dir, 'profile'), '--dump-dom', pathToFileURL(file).href],
-    {encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe']});
-    assert.match(html, /<body>PASS<\/body>/);
+    const {targetId} = await call('Target.createTarget', {url:'about:blank'});
+    const {sessionId} = await call('Target.attachToTarget', {targetId, flatten:true});
+    const {result,exceptionDetails} = await call('Runtime.evaluate', {
+      expression:`(${exercise})(${script}, ${observe}); true`,returnByValue:true
+    }, sessionId);
+    assert.equal(result.value, true, exceptionDetails?.exception?.description);
+    await call('Browser.close');
   } finally {
+    if (child.exitCode === null && sequence < 4) child.kill();
+    child.stdio[3].end();    child.stdio[4].destroy();    await closed;
+    clearTimeout(timer);
     rmSync(dir, {recursive: true, force: true, maxRetries: 3});
   }
 });
