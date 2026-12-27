@@ -4715,7 +4715,16 @@ mod tests {
             confirmations: AtomicUsize::new(0),
         };
         let outcome = execute(&fixture_request(&fixture), Provider::Fixture, &control);
-        assert_eq!(outcome.terminal, "verified", "{:?}", outcome.reason);
+        assert_eq!(
+            outcome.terminal,
+            "verified",
+            "reason={:?}, evidence={:?}, usage={}, timings={}, confirmations={}",
+            outcome.reason,
+            outcome.evidence,
+            outcome.usage,
+            outcome.timings,
+            control.confirmations.load(Ordering::SeqCst),
+        );
         assert_eq!(outcome.usage["steps"], 1);
         assert!(
             !outcome
