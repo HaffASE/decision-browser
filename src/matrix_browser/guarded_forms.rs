@@ -27,23 +27,39 @@ impl MatrixPage {
         self.enter_targets.iter().any(|id| id == target)
     }
 
+    pub(crate) fn strict_submit_available(&self, target: &str) -> bool {
+        self.submit_targets.iter().any(|id| id == target)
+    }
+
     pub(crate) fn batch_activity(&self) -> Option<u64> {
         self.cdp.batch_activity()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_batch_prefix_change(&mut self, traffic: bool) -> BrowserResult<()> {
+        self.eval(if traffic {
+            "void fetch('/favicon.ico?test'); true"
+        } else {
+            "document.querySelector('#city').replaceWith(document.querySelector('#city').cloneNode()); true"
+        })?;
+        Ok(())
     }
 
     pub(crate) fn capture_batch(
         &mut self,
         targets: &[String],
         submit: &str,
+        values: &[Option<&str>],
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<bool> {
         if !self.strict_forms || self.batch_activity().is_none() {
             return Ok(false);
         }
         let expression = format!(
-            "globalThis.__matrixBindBatch({}, {})",
+            "globalThis.__matrixBindBatch({}, {}, {})",
             serde_json::to_string(targets)?,
-            serde_json::to_string(submit)?
+            serde_json::to_string(submit)?,
+            serde_json::to_string(values)?
         );
         Ok(self.eval_until(&expression, self.cdp.deadline, guard)? == true)
     }
@@ -146,6 +162,8 @@ mod tests {
     use crate::browser::run_task_scenario;
     use std::time::Duration;
 
+    const VALUES: [Option<&str>; 2] = [Some("Ada"), Some("Lovelace")];
+
     fn form(page: &mut MatrixPage) -> BrowserResult<[String; 3]> {
         page.enable_strict_forms();
         page.cdp.evaluate(r#"(() => {
@@ -164,12 +182,157 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
+    fn action_batches_preflight_all_values_without_input() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start_product("select")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(45), &|| Ok(()), |page| {
+            for (constraints, value, valid) in [
+                ("e.maxLength = 2", "ABC", false),
+                ("e.minLength = 3", "AB", false),
+                ("e.minLength = 3; e.maxLength = 3", "A😀", true),
+                ("e.maxLength = 2", "A😀", false),
+                ("e.pattern = '[0-9]+'", "ABC", false),
+                ("e.type = 'email'", "invalid", false),
+                ("e.type = 'email'", " user@example.org ", false),
+                ("e.type = 'url'", "invalid", false),
+                ("e.type = 'url'", "https://example.org/", true),
+                ("e.setCustomValidity('blocked')", "ABC", false),
+                (
+                    "e.replaceWith(Object.assign(document.createElement('textarea'), {required:true, maxLength:2}))",
+                    "ABC",
+                    false,
+                ),
+            ] {
+                form(page)?;
+                page.eval(&format!("(() => {{ const e = document.forms[0].elements[1]; {constraints}; return true; }})()"))?;
+                page.eval("document.body.oninput = document.body.oninvalid = document.body.onsubmit = () => document.body.dataset.event = 'yes'; true")?;
+                let snapshot = page.snapshot()?;
+                let ids: Vec<_> = snapshot["choices"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c["id"].as_str().unwrap().to_owned())
+                    .collect();
+                assert_eq!(ids.len(), 3);
+                let activity = page.batch_activity();
+                assert_eq!(
+                    page.capture_batch(&ids[..2], &ids[2], &[VALUES[0], Some(value)], &|| Ok(()))?,
+                    valid,
+                    "{constraints}"
+                );
+                assert_eq!(page.eval("!document.body.dataset.event && Array.from(document.querySelectorAll('[required]')).every(e => !e.value)")?, true);
+                assert_eq!(page.batch_activity(), activity);
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn action_batches_live_alias_and_custom_validity() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start_product("select")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(45), &|| Ok(()), |page| {
+            for mutation in [
+                "document.querySelector('label[for]').textContent = 'Changed'",
+                "document.body.insertAdjacentHTML('beforeend', '<input aria-label=Surname>')",
+                "document.forms[0].elements[1].setCustomValidity('blocked')",
+            ] {
+                let [first, last, save] = form(page)?;
+                let targets = [first, last];
+                page.eval("document.forms[0].elements[1].parentElement.firstChild.remove(); document.forms[0].elements[1].id = 'last'; document.forms[0].elements[1].setAttribute('aria-label','Stable'); document.body.insertAdjacentHTML('beforeend','<label for=last>Surname</label>'); true")?;
+                let snapshot = page.snapshot()?;
+                assert_eq!(snapshot["choices"][1]["label"], "Stable");
+                assert!(
+                    snapshot["choices"][1]["aliases"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|a| a == "Surname")
+                );
+                assert!(page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
+                assert!(page.batch_is_current(0, &|| Ok(()))?);
+                page.eval("document.querySelector('label[for]').textContent = 'Changed'")?;
+                assert!(!page.batch_is_current(0, &|| Ok(()))?);
+                page.eval("document.querySelector('label[for]').textContent = 'Surname'")?;
+                assert!(page.batch_is_current(0, &|| Ok(()))?);
+                page.eval(&format!("document.forms[0].elements[0].onfocus = () => {{ {mutation}; document.body.dataset.focused = 'yes'; }}; document.body.onkeydown = document.body.oninput = document.body.onsubmit = () => document.body.dataset.event = 'yes'; true"))?;
+                let activity = page.batch_activity().unwrap();
+                assert!(
+                    page.act_guarded_with_precondition(
+                        "fill",
+                        &targets[0],
+                        VALUES[0],
+                        None,
+                        Some(&ActionPrecondition::Batch { index: 0, activity }),
+                        &|| Ok(())
+                    )
+                    .is_err()
+                );
+                assert!(page.input_started());
+                assert_eq!(page.eval("document.body.dataset.focused === 'yes' && !document.body.dataset.event && !document.forms[0].elements[0].value")?, true);
+                assert_eq!(page.batch_activity(), Some(activity));
+                page.eval("delete document.body.dataset.focused; true")?;
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn action_batches_recheck_during_focus_resolution() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start_product("select")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(45), &|| Ok(()), |page| {
+            for (change, traffic) in [
+                ("history.pushState(null, '', location.href)", true),
+                (
+                    "document.forms[0].elements[1].setCustomValidity('blocked')",
+                    false,
+                ),
+            ] {
+                let [first, last, save] = form(page)?;
+                let targets = [first, last];
+                assert!(page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
+                let activity = page.batch_activity().unwrap();
+                let check =
+                    page.prepare_batch_step(0, "fill", &targets[0], VALUES[0], &|| Ok(()))?;
+                // Arrange the event inside Runtime.evaluate resolving the focus
+                // handle, after the caller's last successful activity check.
+                page.eval(&format!(r#"(() => {{
+                    const resolve = globalThis.__matrixTarget;
+                    globalThis.__matrixTarget = id => {{
+                        globalThis.__matrixTarget = resolve;
+                        {change};
+                        return resolve(id);
+                    }};
+                    document.body.onfocusin = document.body.onkeydown = document.body.oninput = () => document.body.dataset.event = 'yes';
+                    return true;
+                }})()"#))?;
+                assert_eq!(page.batch_activity(), Some(activity));
+                let condition = ActionPrecondition::Batch { index: 0, activity };
+                assert!(
+                    page.focus(&targets[0], Some(&condition), Some(&check), &|| Ok(()))
+                        .is_err()
+                );
+                assert_eq!(page.batch_activity() != Some(activity), traffic);
+                assert!(!page.input_started());
+                assert_eq!(
+                    page.eval(
+                        "!document.body.dataset.event && document.activeElement === document.body"
+                    )?,
+                    true
+                );
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
     fn action_batches_private_projection_and_focus() -> BrowserResult<()> {
         let fixture = crate::matrix_fixtures::start_product("select")?;
         run_task_scenario(&fixture.url, Duration::from_secs(30), &|| Ok(()), |page| {
             let [first, last, save] = form(page)?;
             let targets = [first, last];
-            assert!(page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             let activity = page.batch_activity().unwrap();
             page.act_guarded_with_precondition(
                 "fill",
@@ -217,10 +380,10 @@ mod tests {
             page.eval("document.querySelector('input').type='checkbox'")?;
             page.eval("document.querySelector('input').indeterminate=true")?;
             page.snapshot()?;
-            assert!(!page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(!page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             let [first, last, save] = form(page)?;
             let targets = [first, last];
-            assert!(page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             let activity = page.batch_activity().unwrap();
             page.act_guarded_with_precondition(
                 "fill",
@@ -275,11 +438,11 @@ mod tests {
             page.eval("document.querySelector('form').insertAdjacentHTML('beforeend','<select hidden></select>'); true")?;
             page.eval("document.querySelector('select').length = 256")?;
             page.snapshot()?;
-            assert!(!page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(!page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             page.eval("document.querySelector('select').remove(); true")?;
             page.snapshot()?;
             page.eval("document.querySelector('[type=hidden]').setAttribute('form','other');true")?;
-            assert!(!page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(!page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             page.cdp.evaluate(r#"(() => {
                 document.body.innerHTML = '<form><input type=image alt="Save" style="width:80px;height:32px"></form>';
                 document.querySelector('form').onsubmit = e => {
@@ -289,9 +452,11 @@ mod tests {
                 return true;
             })()"#, &page.session)?;
             let snapshot = page.snapshot()?;
+            assert!(snapshot.get("submitTargets").is_none());
             let image = &snapshot["choices"][0];
             assert_eq!(image["operation"], "click");
             let id = image["id"].as_str().unwrap();
+            assert!(page.strict_submit_available(id));
             let permit = page.strict_submission(id, false, None, &|| Ok(()))?;
             page.act_guarded_with_precondition(
                 "submit",
@@ -356,18 +521,18 @@ mod tests {
             for attrs in ["hidden", "disabled", ""] {
                 page.eval(&format!("document.querySelector('form').insertAdjacentHTML('beforeend','<input type=checkbox {attrs}>');document.querySelector('[type=checkbox]').indeterminate=true"))?;
                 page.snapshot()?;
-                assert!(!page.capture_batch(&targets, &save, &|| Ok(()))?);
+                assert!(!page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
                 page.eval("document.querySelector('[type=checkbox]').remove();true")?;
             }
             page.eval("document.querySelector('form').insertAdjacentHTML('beforeend','<input type=password disabled>');true")?;
             page.snapshot()?;
-            assert!(!page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(!page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             page.eval("document.querySelector('[type=password]').remove();document.querySelector('label').firstChild.remove();document.querySelector('input').name='First'")?;
             page.snapshot()?;
-            assert!(!page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(!page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             page.eval("document.querySelector('input').placeholder='First'")?;
             page.snapshot()?;
-            assert!(page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             Ok(())
         })
     }
@@ -384,18 +549,20 @@ mod tests {
             )?;
             page.snapshot()?;
             assert!(!page.strict_enter_available(&targets[0]));
-            assert!(!page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(!page.strict_submit_available(&save));
+            assert!(!page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             assert!(
                 page.strict_submission(&save, false, None, &|| Ok(()))
                     .is_err()
             );
             page.eval("document.querySelector('form').target='_self';document.querySelector('button').formTarget=''")?;
             page.snapshot()?;
-            assert!(!page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(!page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             page.eval("document.querySelector('button').formTarget='_SeLf'")?;
             page.snapshot()?;
             assert!(page.strict_enter_available(&targets[0]));
-            assert!(page.capture_batch(&targets, &save, &|| Ok(()))?);
+            assert!(page.strict_submit_available(&save));
+            assert!(page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
             page.eval("document.querySelector('base').href='/changed/'")?;
             assert!(
                 page.strict_submission(&save, false, None, &|| Ok(()))

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decide } from './action-batches-ab.mjs';
+import { cancelActiveTask, decide } from './action-batches-ab.mjs';
 import { buildPlan, startFixture } from './action-batches-fixtures.mjs';
 
 test('fixed coverage, balanced measured arms and independent fault trials', () => {
@@ -66,4 +66,43 @@ test('filter checks distinguish checked from merely present',async()=>{
     }
     assert.equal(decide(fixture.task,payload(['Select "North" for "Region"','Check "Available"'])).code,'check');
   } finally {await fixture.finish();}
+});
+
+test('D3 holds the input response until release and unblocks on cleanup',async()=>{
+  for (const cleanup of [false,true]) {
+    const fixture=await startFixture('D3',()=>{});
+    let responded=false;
+    const response=fetch(fixture.task.start_url+'cancel',{method:'POST',headers:{connection:'close'}}).then(async r=>{
+      responded=true;
+      assert(r.ok);
+      await r.text();
+    });
+    try {
+      await fixture.cancelSignal;
+      await new Promise(resolve=>setTimeout(resolve,30));
+      assert.equal(responded,false);
+      if (!cleanup) {
+        fixture.releaseCancel();
+        await response;
+      }
+    } finally {assert(await fixture.finish());}
+    await response;
+  }
+});
+
+test('D3 journals an acknowledgement only for the matching active cancellation',async()=>{
+  const active={run_id:'run-test',terminal:'running',reason:'cancelled',timings:{}};
+  for (const change of [null,{run_id:'other'},{terminal:'cancelled'},{reason:null},{timings:null},{timings:{total:0}}]) {
+    const events=[];
+    const tool=async(name,args)=>{
+      assert.equal(name,'cancel_task');
+      assert.deepEqual(args,{run_id:active.run_id});
+      return {result:{...active,...change}};
+    };
+    const pending=cancelActiveTask(tool,active.run_id,(...args)=>events.push(args));
+    if (change) await assert.rejects(pending,/active task/);
+    else await pending;
+    assert.deepEqual(events,change ? [['rpc','cancel_task',null]] :
+      [['rpc','cancel_task',null],['rpc','cancel_ack',null]]);
+  }
 });

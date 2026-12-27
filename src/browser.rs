@@ -30,7 +30,15 @@ pub use matrix_browser::{
 pub type BrowserResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 #[cfg(test)]
+pub(crate) enum QualificationEvent<'a> {
+    Console(&'a Value),
+    Input(&'static str),
+    Snapshot,
+}
+
+#[cfg(test)]
 thread_local! {
+    pub(crate) static BATCH_WITNESS: std::cell::Cell<Option<fn(QualificationEvent<'_>)>> = const { std::cell::Cell::new(None) };
     // Some(0) arms a single lost reply. Count successful replies even after
     // the first one so the test also detects a repeated text insertion.
     pub(crate) static LOSE_FIRST_INSERT_ACK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -1795,6 +1803,16 @@ impl Cdp {
         limits: Option<ProbeLimits<'_>>,
     ) -> BrowserResult<bool> {
         self.batch_observer.observe(event);
+        #[cfg(test)]
+        if let Some(witness) = BATCH_WITNESS.get()
+            && event["method"] == "Runtime.consoleAPICalled"
+            && self
+                .origin_filter
+                .as_ref()
+                .is_some_and(|(session, _)| event["sessionId"] == *session)
+        {
+            witness(QualificationEvent::Console(&event["params"]));
+        }
         #[cfg(test)]
         if let Some(journal) = &mut self.batch_journal {
             journal.observe(event);

@@ -1,6 +1,6 @@
 // This runs in the isolated observation world, in the same turn as the snapshot.
 // Keep private bindings here. No additional form data crosses the CDP boundary.
-((snapshot, {publicLabel}) => {
+((snapshot, {publicLabel, inspect}) => {
   const resolve = globalThis.__matrixTarget;
   const geometry = globalThis.__matrixControlGeometry;
   const options = globalThis.__matrixSelectOptions;
@@ -108,9 +108,11 @@
     return !target || target.toLowerCase() === '_self';
   };
   const enterTargets = [];
+  const submitTargets = [];
   const defaultButtons = new Map();
   for (const [id, form] of byId) {
     const element = form.visible.get(id).element;
+    if (submitButton(element)) submitTargets.push(id);
     const buttons = form.controls.filter(e => e.type === 'submit');
     if (element.tagName === 'INPUT' && ['text','search','email','url','tel','number'].includes(element.type)
         && !form.imageButtons.length && buttons.length === 1 && submitButton(buttons[0])
@@ -141,16 +143,38 @@
       default: return false;
     }
   };
-  globalThis.__matrixBindBatch = (targets, submit) => {
+  // Never attach the probe to the page or dispatch validation events. Scripted
+  // values do not set tooLong/tooShort, so enforce both UTF-16 limits explicitly.
+  const accepts = (element, value) => {
+    if (!value || element.validity.customError
+        || (element.maxLength >= 0 && value.length > element.maxLength)
+        || value.length < element.minLength) return false;
+    const probe = document.implementation.createHTMLDocument('').createElement(element.localName);
+    for (const name of ['type', 'required', 'multiple', 'pattern', 'minlength', 'maxlength']) {
+      if (element.hasAttribute(name)) probe.setAttribute(name, element.getAttribute(name));
+    }
+    probe.value = value;
+    return probe.value === value && probe.willValidate && probe.validity.valid;
+  };
+  globalThis.__matrixBindBatch = (targets, submit, values) => {
     const form = byId.get(submit);
     if (!form || !submitButton(form.visible.get(submit).element) || form.imageButtons.length
         || form.controls.some(e => e.type === 'checkbox' && e.indeterminate)
         || !form.visible.get(submit).choice.validatingSubmit || form.controls.filter(e => e.type === 'submit').length !== 1
         || targets.some(id => byId.get(id) !== form || !eligible(form.visible.get(id))) || new Set(targets).size !== targets.length
-        || targets.length < 2 || targets.length > 5) return false;
-    const check = changes => form.check(changes) && targets.every(id => {
+        || targets.length < 2 || targets.length > 5 || values.length !== targets.length) return false;
+    // Uniqueness was proved across the full observation. Recheck the same
+    // names by stable ID, including competitors outside this form.
+    const names = new Map(snapshot.choices.map(c => [c.id, [c.label, c.aliases]]));
+    const namesMatch = () => {
+      const live = inspect();
+      return !live.oversized && !live.depthTruncated && live.choices.length === names.size
+        && live.choices.every(c => same(names.get(c.id), [c.label, c.aliases]));
+    };
+    const check = changes => form.check(changes) && namesMatch() && targets.every((id, i) => {
       const {element, choice} = form.visible.get(id);
-      return publicLabel(element, choice.label);
+      return publicLabel(element, choice.label)
+        && (choice.operation !== 'fill' || accepts(element, values[i]));
     });
     if (!check([])) return false;
     const changes = [];
@@ -169,7 +193,7 @@
         return ok;
       },
       prepare: (index, id, operation, value) => {
-        if (index !== changes.length || id !== targets[index] || !check(changes)) return false;
+        if (index !== changes.length || id !== targets[index] || value !== values[index] || !check(changes)) return false;
         const {element, choice} = form.visible.get(id);
         if (choice.operation !== operation || !eligible({element, choice})) return false;
         if (operation === 'click' ? value !== null : !value) return false;
@@ -183,5 +207,5 @@
     return true;
   };
   globalThis.__matrixBatch?.observe();
-  return {...snapshot, enterTargets};
+  return {...snapshot, enterTargets, submitTargets};
 })

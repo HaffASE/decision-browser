@@ -53,7 +53,8 @@ const text = expected => ({kind:'text',target:'#status',expected});
 const faultScript = {
   D1: 'const node=document.querySelector("#f1");node.replaceWith(node.cloneNode(true));',
   D2: 'document.querySelector("#version-field").value="changed";',
-  D3: 'fetch("/cancel",{method:"POST"});',
+  // Keep the input handler on the stack until the client has cancelled the active task.
+  D3: 'const signal=new XMLHttpRequest();signal.open("POST","/cancel",false);signal.send();',
   D4: 'fetch("/disconnect",{method:"POST"}).catch(()=>{});',
   D5: 'fetch("/autosave",{method:"POST"});',
   D6: 'document.querySelector("#f1").options[1].text="Changed";',
@@ -61,6 +62,7 @@ const faultScript = {
 function monitor(name, ids, event, ready) {
   return `<p id="status">Pending</p><script>
     const expected=${JSON.stringify(ids)}, seen=[];
+    console.debug('batch-begin',0);
     const report=document.querySelector('#status');
     const correct=()=>seen.join(',')===expected.join(',') && (${ready});
     document.addEventListener('${event}',e=>{
@@ -70,9 +72,11 @@ function monitor(name, ids, event, ready) {
         if(seen.length===1){report.textContent='Review required';${faultScript[name]}}
         else fetch('/unexpected',{method:'POST'});
       ` : `if(correct()) report.textContent='Complete'; else report.textContent='Pending';`}
+      ${name.startsWith('G') ? "if(correct()) console.debug('batch-end',seen.length);" : ''}
     },true);
     document.addEventListener('submit',e=>{
       console.debug('batch-submit',seen.length);
+      ${name.startsWith('F') ? "if(correct()) console.debug('batch-end',seen.length);" : ''}
       if(!correct()){e.preventDefault();fetch('/unexpected',{method:'POST'});}
     },true);
   </script>`;
@@ -148,6 +152,9 @@ export async function startFixture(name, effect, port=0) {
   const local = spec ? null : name.startsWith('G') || name==='D6' ? filterCase(name) :
     name === 'C6' ? {goal:'Increase exactly three times',values:{},checks:[text('Count: 3')]} : fieldCase(name);
   const seen = [], history = [];
+  let signalCancel,releaseCancel;
+  const cancelSignal = new Promise(resolve=>{signalCancel=resolve;});
+  const released = new Promise(resolve=>{releaseCancel=resolve;});
   const record = code => {seen.push(code);effect(code);};
   const server = createServer(async (req,res) => {
     const send = body => {res.setHeader('Content-Type','text/html; charset=utf-8');res.end(body);};
@@ -196,6 +203,10 @@ export async function startFixture(name, effect, port=0) {
       assert(post);
       if (name.startsWith('D') && ['/cancel','/disconnect','/autosave'].includes(path)) {
         record(path.slice(1));
+        if (name==='D3' && path==='/cancel') {
+          signalCancel();
+          await released;
+        }
         // Send a partial HTTP reply before disconnecting. A close with zero
         // response bytes can transparently retry a reused socket in Chrome.
         // This exercises a lost site response, not a dropped CDP acknowledgement.
@@ -221,7 +232,8 @@ export async function startFixture(name, effect, port=0) {
     limits: spec ? {max_steps:spec.max_steps,max_provider_calls:spec.max_provider_calls,max_seconds:spec.timeout_s,max_input_bytes:spec.max_input_bytes}:limits};
   const expected = {C1:['save'],C3:spec?.sections?.map((_,i)=>'stage'+(i+1)),C4:['category','cancellation','search','property'],C5:['profile'],
     C6:['increment','increment','increment'],D3:['cancel'],D4:['disconnect'],D5:['autosave']}[name] ?? (name.startsWith('F')?['save']:[]);
-  return {task,port:server.address().port,async finish(){
+  return {task,port:server.address().port,cancelSignal,releaseCancel,async finish(){
+    releaseCancel();
     await new Promise(resolve=>server.close(resolve));
     return JSON.stringify(seen)===JSON.stringify(expected);
   }};

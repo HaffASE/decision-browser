@@ -110,8 +110,6 @@ fn qualify(fields: bool) -> BrowserResult<()> {
         assert_eq!(ids.len(), 3);
         let targets = &ids[..2];
         let save = &ids[2];
-        assert!(page.capture_batch(targets, save, &|| Ok(()))?);
-        let activity = page.batch_activity().unwrap();
         let (steps, expected): ([_; 2], &[&str]) = if fields {
             (
                 [("fill", Some("Ada")), ("fill", Some("Lovelace"))],
@@ -123,6 +121,8 @@ fn qualify(fields: bool) -> BrowserResult<()> {
                 &["begin", "toggle", "select", "end"],
             )
         };
+        assert!(page.capture_batch(targets, save, &steps.map(|(_, value)| value), &|| Ok(()))?);
+        let activity = page.batch_activity().unwrap();
         for (index, (operation, value)) in steps.into_iter().enumerate() {
             page.cdp
                 .batch_journal

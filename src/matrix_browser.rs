@@ -412,6 +412,7 @@ pub struct MatrixPage {
     input_release_acknowledged: bool,
     strict_forms: bool,
     enter_targets: Vec<String>,
+    submit_targets: Vec<String>,
 }
 
 pub fn run_scenario<T>(
@@ -888,6 +889,7 @@ fn run_existing_endpoint_with_access<T>(
             input_release_acknowledged: false,
             strict_forms: false,
             enter_targets: Vec::new(),
+            submit_targets: Vec::new(),
         };
         let result = page
             .navigate_initial(url, access, guard, false)
@@ -1046,6 +1048,7 @@ fn run_page_with_access<T>(
             input_release_acknowledged: false,
             strict_forms: false,
             enter_targets: Vec::new(),
+            submit_targets: Vec::new(),
         };
         if simple {
             page.track_navigation_announcements();
@@ -1982,6 +1985,10 @@ impl MatrixPage {
                 let state = self.observe_with_guard(guard);
                 self.timings.observe += started.elapsed();
                 let state = state?;
+                #[cfg(test)]
+                if let Some(witness) = super::BATCH_WITNESS.get() {
+                    witness(super::QualificationEvent::Snapshot);
+                }
                 if !self.cdp.track_announcements {
                     return Ok(state);
                 }
@@ -2333,7 +2340,7 @@ impl MatrixPage {
         let goal = serde_json::to_string(&self.navigation_goal)?;
         let expression = if self.strict_forms {
             format!(
-                "(guards => {}({OBSERVE}({goal}, false, guards), guards))({{}})",
+                "((observe, goal, guards) => {}(observe(goal, false, guards), {{...guards, inspect: () => observe(goal, true)}}))({OBSERVE}, {goal}, {{}})",
                 guarded_forms::CAPTURE_FORMS
             )
         } else {
@@ -2341,6 +2348,12 @@ impl MatrixPage {
         };
         let mut state = self.eval_until(&expression, self.cdp.deadline, guard)?;
         if self.strict_forms {
+            self.submit_targets = serde_json::from_value(
+                state
+                    .as_object_mut()
+                    .and_then(|map| map.remove("submitTargets"))
+                    .ok_or_else(|| failure("snapshot choices missing"))?,
+            )?;
             self.enter_targets = serde_json::from_value(
                 state
                     .as_object_mut()
@@ -2758,6 +2771,10 @@ impl MatrixPage {
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         guard()?;
+        #[cfg(test)]
+        if let Some(witness) = super::BATCH_WITNESS.get() {
+            witness(super::QualificationEvent::Input(phase));
+        }
         self.input_started = true;
         self.input_phase = phase;
         if matches!(phase, "before_mouse_press" | "before_key_down") {
@@ -2766,7 +2783,13 @@ impl MatrixPage {
         Ok(())
     }
 
-    fn focus(&mut self, target: &str, guard: &dyn Fn() -> BrowserResult<()>) -> BrowserResult<()> {
+    fn focus(
+        &mut self,
+        target: &str,
+        precondition: Option<&ActionPrecondition>,
+        expression: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         let context = self.world.ok_or_else(|| failure("snapshot required"))?;
         let result = self.cdp.call(
             "Runtime.evaluate",
@@ -2777,27 +2800,39 @@ impl MatrixPage {
             .pointer("/result/objectId")
             .and_then(Value::as_str)
             .ok_or_else(|| failure("stale focus target"))?;
-        let node = self.cdp.call(
-            "DOM.describeNode",
-            json!({"objectId":object}),
-            Some(&self.session),
-        )?;
-        let backend = node
-            .pointer("/node/backendNodeId")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| failure("focus node missing"))?;
-        self.begin_input("before_focus", guard)?;
-        self.cdp.call(
-            "DOM.focus",
-            json!({"backendNodeId":backend}),
-            Some(&self.session),
-        )?;
-        self.cdp.call(
+        let focus = (|| -> BrowserResult<()> {
+            let node = self.cdp.call(
+                "DOM.describeNode",
+                json!({"objectId":object}),
+                Some(&self.session),
+            )?;
+            let backend = node
+                .pointer("/node/backendNodeId")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| failure("focus node missing"))?;
+            if matches!(precondition, Some(ActionPrecondition::Batch { .. })) {
+                self.check_batch_activity(precondition)?;
+                self.check_action_precondition(
+                    expression,
+                    Instant::now() + COMMAND_TIMEOUT,
+                    guard,
+                )?;
+                self.check_batch_activity(precondition)?;
+            }
+            self.begin_input("before_focus", guard)?;
+            self.cdp.call(
+                "DOM.focus",
+                json!({"backendNodeId":backend}),
+                Some(&self.session),
+            )?;
+            Ok(())
+        })();
+        let release = self.cdp.call(
             "Runtime.releaseObject",
             json!({"objectId":object}),
             Some(&self.session),
-        )?;
-        Ok(())
+        );
+        focus.and(release.map(|_| ()))
     }
 
     pub fn act(&mut self, operation: &str, target: &str, value: Option<&str>) -> BrowserResult<()> {
@@ -3350,7 +3385,12 @@ impl MatrixPage {
                                 page.check_batch_activity(precondition)
                             };
                             self.check_batch_activity(precondition)?;
-                            self.focus(target, guard)?;
+                            self.focus(
+                                target,
+                                precondition,
+                                action_precondition.as_deref(),
+                                guard,
+                            )?;
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
@@ -3419,7 +3459,12 @@ impl MatrixPage {
                         }
                         "enter" => {
                             self.check_batch_activity(precondition)?;
-                            self.focus(target, guard)?;
+                            self.focus(
+                                target,
+                                precondition,
+                                action_precondition.as_deref(),
+                                guard,
+                            )?;
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
@@ -4137,6 +4182,7 @@ mod tests {
                 input_release_acknowledged: false,
                 strict_forms: false,
                 enter_targets: Vec::new(),
+                submit_targets: Vec::new(),
             };
             let result = page.navigate_initial(URL, PageAccess::Interactive, &|| Ok(()), true);
             drop(page);
@@ -4497,6 +4543,7 @@ mod tests {
             input_release_acknowledged: false,
             strict_forms: false,
             enter_targets: Vec::new(),
+            submit_targets: Vec::new(),
         };
         assert!(!page.can_reconcile_completed_route(error.as_ref()));
         assert_eq!(page.recovery_evidence().released_controls, "unknown");

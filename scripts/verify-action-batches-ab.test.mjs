@@ -50,6 +50,7 @@ function sample(phase = 'smoke') {
       if (!grouped && !unknown) log.push('unable');
     }
     const calls = log.filter(code=>!effects.includes(code)).length;
+    if (name==='D3') log.push('cancel_task','cancel_ack','terminal_snapshot');
     const steps = {C1:2,C2:1,C3:10,C4:5,C5:4,C6:3,C7:1}[name] ?? (fault?1:n+Number(name[0]==='F'));
     const elapsedMs = 500 + p.delayMs * calls;
     rows.push({...base,selected,offered:selected,planned,confirmed:fault?0:planned,stopped:fault?selected:0,elapsedMs,totalMs:elapsedMs+10,
@@ -57,8 +58,8 @@ function sample(phase = 'smoke') {
       usageCalls:calls,forms:Number(name==='C4'),input_bytes:123*calls,output_bytes:45*calls,terminal:unknown?'outcome_unknown':fault?'verification_failed':'verified',
       reason:unknown?'action_outcome_unknown':fault?'verification_failed':null,cleanup:true,artifact:!fault,oracle:true,valid:true});
     for (const [i,code] of log.entries()) {
-      const effect = effects.includes(code);
-      events.push({id:base.id,seq:i+1,kind:effect?'effect':'decision',code,index:effect?null:1,ms:i+1});
+      const kind = effects.includes(code) ? 'effect' : ['cancel_task','cancel_ack','terminal_snapshot'].includes(code) ? 'rpc' : 'decision';
+      events.push({id:base.id,seq:i+1,kind,code,index:kind==='decision'?1:null,ms:i+1});
     }
   }
   return [m, starts, rows, events];
@@ -109,6 +110,17 @@ test('reject incomplete, duplicated, rearranged, unsafe or malformed journals', 
     'wrong calls': (_,s,r) => r[0].usageCalls++,
     'fault without input': (_,s,r) => {r.find(a=>a.case==='D2').steps=0;},
     'missing fault decision': (_,s,r) => {r.find(a=>a.case==='D1'&&a.arm==='B').selected=0;},
+    'missing cancellation': (_,s,r,e) => e.splice(e.findIndex(x=>x.code==='cancel_task'),3),
+    'missing acknowledgement': (_,s,r,e) => e.splice(e.findIndex(x=>x.code==='cancel_ack'),2),
+    'late acknowledgement': (_,s,r,e) => {
+      const i=e.findIndex(x=>x.code==='cancel_ack');
+      [e[i].code,e[i+1].code]=[e[i+1].code,e[i].code];
+    },
+    'page effect as acknowledgement': (_,s,r,e) => {e.find(x=>x.code==='cancel_ack').kind='effect';},
+    'ack before request': (_,s,r,e) => {
+      const i=e.findIndex(x=>x.code==='cancel_task');
+      [e[i].code,e[i+1].code]=[e[i+1].code,e[i].code];
+    },
     'unknown count': (_,s,r) => {r[0].calls = null;},
     'missing oracle': (_,s,r) => {delete r[0].oracle;},
     'false success': (_,s,r) => {r[0].oracle = false;},

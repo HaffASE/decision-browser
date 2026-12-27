@@ -59,7 +59,7 @@ export function decide(task, payload, doneBefore) {
     answers:{action:{type:'choice',choice:key,confidence:1,probabilities}}}};
 }
 
-async function provider(task, delayMs, row, record, port) {
+export async function provider(task, delayMs, row, record, port) {
   let done = false;
   const server = createServer(async (req,res)=>{
     const start = performance.now();
@@ -89,7 +89,18 @@ async function provider(task, delayMs, row, record, port) {
   return {port:server.address().port,close:()=>new Promise(resolve=>server.close(resolve))};
 }
 
-async function runTask({binary,chrome}, task, endpoint, row, dir, cancelled) {
+export async function cancelActiveTask(tool, run_id, record) {
+  assert(typeof run_id==='string' && run_id.length>0);
+  const reply=tool('cancel_task',{run_id});
+  record('rpc','cancel_task',null);
+  const {result}=await reply;
+  assert(result.run_id===run_id && result.terminal==='running' && result.reason==='cancelled' &&
+    result.timings && !Object.hasOwn(result.timings,'total'),'cancellation did not reach an active task');
+  record('rpc','cancel_ack',null);
+}
+
+async function runTask({binary,chrome}, fixture, endpoint, row, dir, record) {
+  const {task}=fixture;
   const start = performance.now();
   const proc = spawn(binary,['serve','--admission','task_scope'],{stdio:['pipe','pipe','ignore'],env:{
     TMPDIR:dir,DECISION_BROWSER_PROVIDER:'local',DECISION_BROWSER_MODEL:model,
@@ -123,7 +134,8 @@ async function runTask({binary,chrome}, task, endpoint, row, dir, cancelled) {
     const began=performance.now();
     let state=await tool('start_task',{request:task});
     const {run_id}=state.result;
-    let sentCancel=false;
+    let acknowledged=false;
+    const cancelSignal=fixture.cancelSignal.then(()=>true);
     while (!Number.isFinite(state.result.timings?.total) ||
       ['queued','running','awaiting_human_admission'].includes(state.result.terminal)) {
       assert.equal(state.result.run_id,run_id);
@@ -133,12 +145,18 @@ async function runTask({binary,chrome}, task, endpoint, row, dir, cancelled) {
           ['C3','C4'].includes(row.case) && scope.run_id===run_id);
         await tool('present_admission',{run_id,proposal_id:scope.proposal_id,digest:scope.digest},scope);
       }
-      if (cancelled() && !sentCancel) {
-        sentCancel=true;
-        await tool('cancel_task',{run_id});
-      }
-      await sleep(pollMs);
+      if (row.case==='D3' && !acknowledged) {
+        if (await Promise.race([cancelSignal,sleep(pollMs,false)])) {
+          await cancelActiveTask(tool,run_id,record);
+          acknowledged=true;
+          fixture.releaseCancel();
+        }
+      } else await sleep(pollMs);
       state=await tool('get_task',{run_id});
+    }
+    if (row.case==='D3') {
+      assert(acknowledged,'missing active cancellation');
+      record('rpc','terminal_snapshot',null);
     }
     row.elapsedMs=performance.now()-began;
     const {result}=state;
@@ -170,6 +188,7 @@ async function runTask({binary,chrome}, task, endpoint, row, dir, cancelled) {
       row.artifact=true;
     }
   } finally {
+    fixture.releaseCancel();
     proc.stdin.end();
     const [exit]=await closed;
     clearTimeout(timeout);
@@ -186,14 +205,14 @@ export async function attempt(config, pair, arm, id, ports, append) {
     cleanup:false,artifact:false,oracle:false,offered:0,selected:0,planned:0,confirmed:0,stopped:0,valid:true};
   const dir=mkdtempSync(join(tmpdir(),'batch-'));
   const start=performance.now();
-  let seq=0,cancel=false,fixture,stub;
+  let seq=0,fixture,stub;
   const record=(kind,code,index)=>append('events',{id,seq:++seq,kind,code,index,ms:performance.now()-start});
   try {
-    fixture=await startFixture(pair.case,code=>{record('effect',code,null);cancel ||= code==='cancel';},ports.fixture);
+    fixture=await startFixture(pair.case,code=>record('effect',code,null),ports.fixture);
     ports.fixture=fixture.port;
     stub=await provider(fixture.task,pair.delayMs,row,record,ports.stub??0);
     ports.stub=stub.port;
-    await runTask(config,fixture.task,'http://127.0.0.1:'+stub.port+'/v1/systemone',row,dir,()=>cancel);
+    await runTask(config,fixture,'http://127.0.0.1:'+stub.port+'/v1/systemone',row,dir,record);
   } catch (error) {
     row.valid=false;
     console.error('Failed',id,pair.case,error.name,error.stack?.match(/action-batches-ab.mjs:\d+/)?.[0]);

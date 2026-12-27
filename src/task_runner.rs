@@ -1015,7 +1015,9 @@ pub(crate) enum ActionMenu {
 
 #[cfg(test)]
 fn actions(snapshot: &Value, values: &Value, helper_available: bool) -> BrowserResult<Vec<Action>> {
-    menu_actions(snapshot, values, helper_available, ActionMenu::All)
+    menu_actions(snapshot, values, helper_available, ActionMenu::All, |_| {
+        true
+    })
 }
 
 // The menu can omit unavailable actions, but a proposal always checks
@@ -1044,6 +1046,7 @@ fn menu_actions(
     values: &Value,
     helper_available: bool,
     menu: ActionMenu,
+    submit_available: impl Fn(&str) -> bool,
 ) -> BrowserResult<Vec<Action>> {
     let mut actions = Vec::new();
     let document = snapshot["url"].as_str().and_then(|s| validate_url(s).ok());
@@ -1145,6 +1148,9 @@ fn menu_actions(
             "click" => {
                 let submits = choice["effect"]["destination"].is_array()
                     && matches!(choice["inputType"].as_str(), Some("submit" | "image"));
+                if submits && !submit_available(target) {
+                    continue;
+                }
                 let operation = if submits { "submit" } else { operation };
                 if menu == ActionMenu::WithoutOpaque && opaque_effect(choice, operation) {
                     continue;
@@ -1862,7 +1868,7 @@ pub(crate) fn execute_with_policy(
                         batches.observe(page, &snapshot, verified, &|| alive(deadline))?;
                     unobserved_input = false;
                     progress.observe(&snapshot, page.observation_context())?;
-                    if !expected {
+                    let fail_batch = |outcome: &mut TaskOutcome| {
                         outcome.recovery = Some(ActionRecovery {
                             action_ordinal: active_action_ordinal.get(),
                             dispatch: last_dispatch.get(),
@@ -1871,10 +1877,17 @@ pub(crate) fn execute_with_policy(
                             next_action: RecoveryNextAction::InspectResult,
                             proof: active_recovery_proof.get(),
                         });
-                        finish(&mut outcome, true, false);
+                        finish(outcome, true, false);
+                    };
+                    if !expected {
+                        fail_batch(&mut outcome);
                         return Ok(());
                     }
-                    active_action_ordinal.set(None);
+                    // Keep the confirmed prefix as the recovery anchor until
+                    // a new attempt installs its own ordinal and proof.
+                    if !batches.active() {
+                        active_action_ordinal.set(None);
+                    }
                     if verified {
                         let report = serde_json::to_vec(&json!({"checks_passed":requested.len()}))?;
                         if report.len() > budget.max_stored {
@@ -1939,6 +1952,7 @@ pub(crate) fn execute_with_policy(
                             .as_ref()
                             .is_some_and(|session| session.text_helper_available()),
                         if simple { menu } else { ActionMenu::All },
+                        |target| !strict || page.strict_submit_available(target),
                     )?;
                     progress.omit_repeated_invalid_submits(&snapshot, &mut available)?;
                     // A confirmed SPA transition may leave other checks pending.
@@ -2030,7 +2044,10 @@ pub(crate) fn execute_with_policy(
                             .next(&snapshot, &offered)
                             .filter(|_| prepared_selection.is_none() && preparation.allows_batch())
                         else {
-                            finish(&mut outcome, true, false);
+                            // Drain pending activity even when the menu alone
+                            // already rules out the next edit.
+                            batches.current(page, &|| alive(budget.deadline))?;
+                            fail_batch(&mut outcome);
                             return Ok(());
                         };
                         action
@@ -2181,11 +2198,12 @@ pub(crate) fn execute_with_policy(
                             .clone()
                     };
                     alive(budget.deadline)?;
-                    if !page.confirm_document_snapshot(&snapshot, &|| alive(budget.deadline))?
-                        || !batches.current(page, &|| alive(budget.deadline))?
-                    {
+                    let document_current =
+                        page.confirm_document_snapshot(&snapshot, &|| alive(budget.deadline))?;
+                    if !batches.current(page, &|| alive(budget.deadline))? || !document_current {
                         if !batches.abandon_before_input() {
-                            return reject("action_outcome_unknown");
+                            fail_batch(&mut outcome);
+                            return Ok(());
                         }
                         // The call is already accounted for. No new input has
                         // been sent, so spend the existing stale-choice retry.
@@ -4293,7 +4311,8 @@ mod tests {
                 "unresolved"
             );
         }
-        let restricted = menu_actions(&page, &json!({}), true, ActionMenu::WithoutOpaque).unwrap();
+        let restricted =
+            menu_actions(&page, &json!({}), true, ActionMenu::WithoutOpaque, |_| true).unwrap();
         assert_eq!(
             restricted
                 .iter()

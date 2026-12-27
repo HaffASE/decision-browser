@@ -193,6 +193,8 @@
   const associatedLabel = element => element.labels
     ? clean(Array.from(element.labels).slice(0, 32).map(label => readableText(label, MAX_NAME + 1, true)).join(' ')).slice(0, MAX_NAME + 1)
     : '';
+  const aliases = element => Array.from(new Set([referencedName(element), element.getAttribute('aria-label'), associatedLabel(element),
+    element.getAttribute('placeholder'), element.getAttribute('name'), element.id].map(clean).filter(value => value && value.length <= 128)));
   const label = element => {
     if (!publicElement(element)) return '';
     return clean(referencedName(element) || element.getAttribute('aria-label') || associatedLabel(element)
@@ -406,8 +408,7 @@
       const operation = element.tagName === 'SELECT' ? 'select' : nativeEditable || isEditable ? 'fill' : 'click';
       if (state.label.length > MAX_NAME) { oversized = true; break; }
       const choice = {id, operation, label: state.label,
-        aliases: Array.from(new Set([referencedName(element), element.getAttribute('aria-label'), associatedLabel(element),
-          element.getAttribute('placeholder'), element.getAttribute('name'), element.id].map(clean).filter(value => value && value.length <= 128))),
+        aliases: aliases(element),
         editable: isEditable, role: state.role};
       if (owner) {
         if (!formOwners.has(owner)) formOwners.set(owner, formOwners.size + 1);

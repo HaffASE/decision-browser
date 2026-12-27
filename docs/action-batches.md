@@ -107,6 +107,16 @@ node scripts/action-batches-ab.mjs --binary target/release/decision-browser \
 node scripts/verify-action-batches-ab.mjs --dir .omx/batch-smoke
 ```
 
+For a separate qualification run with the same Node.js and Chrome setup, use
+`cargo test --locked --lib action_batches_qualify_admissions_and_dom -- --ignored --test-threads=1`.
+It runs F2/F3/F5/F6 and G2/G3/G4 in each of `strict`, `fields` and `mixed`.
+A test-only journal correlates each admission ordinal, permit check, input
+dispatch and snapshot with ordered events from the same trusted fixture.
+The fixture server checks for exactly one valid form POST or no filter POST.
+These automatic admissions do not establish native client approval. Release
+runs lack the per-action journal and full DOM history. Compare their shared
+outcomes separately and use only release runs for benchmark measurements.
+
 Smoke exercises 32 ordinary pairs and 11 fault pairs. Repeat with
 `--phase full` and a new directory for timed qualification on each OS.
 Full runs use 1,280 measured pairs, 128 warmup pairs and 55 fault pairs.

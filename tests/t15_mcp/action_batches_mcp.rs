@@ -521,3 +521,73 @@ fn stale_group_during_provider_call_reproposes_without_admission_or_input() {
         assert_eq!(*page.events.lock().unwrap(), expected);
     }
 }
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn invalid_last_field_never_offers_a_group_or_edits_the_prefix() {
+    for constraint in [
+        "f1.maxLength=13",
+        "f1.pattern='[0-9]+'",
+        "f1.type='email'",
+        "f1.type='url'",
+    ] {
+        let (page, task) = fields(
+            2,
+            &format!("{constraint}; document.oninput=()=>fetch('/unexpected')"),
+        );
+        let adapter = Adapter::priorities(vec![]);
+        let result = run(&mut client(&adapter, "fields"), task, &[]).result;
+        let decisions = adapter.decisions.lock().unwrap();
+        assert!(!decisions.is_empty(), "{constraint}: {result}");
+        for decision in decisions.iter() {
+            let labels = decision["request"]["questions"]["action"]["criteria"]
+                .as_object()
+                .unwrap();
+            for field in ["Field 0", "Field 1"] {
+                assert!(
+                    labels
+                        .values()
+                        .any(|v| v.as_str().unwrap().starts_with(&format!("Fill {field:?}"))),
+                    "{constraint}: {labels:?}"
+                );
+            }
+            assert!(
+                labels
+                    .values()
+                    .all(|v| !v.as_str().unwrap().starts_with("Batch ")
+                        && !v.as_str().unwrap().contains("privateMarker"))
+            );
+        }
+        assert_eq!(result["usage"]["steps"], 0, "{constraint}: {result}");
+        assert!(page.events.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn strict_menu_omits_unbound_submit_and_its_prepare_alias() {
+    for mode in ["off", "strict", "fields", "mixed"] {
+        let (page, task) = fields(2, "save.form.append(document.createElement('fieldset'))");
+        let adapter = Adapter::priorities(vec!["Fill \"Field 0\"", "Fill \"Field 1\"", "UNABLE"]);
+        let result = run(&mut client(&adapter, mode), task, &[]).result;
+        let decisions = adapter.decisions.lock().unwrap();
+        assert!(decisions.len() >= 3, "{mode}: {result}");
+        for (index, decision) in decisions.iter().enumerate() {
+            let labels = decision["request"]["questions"]["action"]["criteria"]
+                .as_object()
+                .unwrap();
+            assert_eq!(
+                labels.values().any(|v| {
+                    let s = v.as_str().unwrap();
+                    s.starts_with("Prepare ")
+                        || s.starts_with("Submit ")
+                        || s.starts_with("Click \"Save\"")
+                }),
+                mode == "off",
+                "{mode} decision {index}: {labels:?}"
+            );
+        }
+        assert_eq!(result["usage"]["steps"], 2, "{mode}: {result}");
+        assert!(page.events.lock().unwrap().is_empty());
+    }
+}

@@ -74,7 +74,7 @@ impl BatchRun {
         labels.push(plan.label.clone());
         if private_text(&json!(labels), blocked).is_err()
             || !fits(labels)?
-            || !page.capture_batch(&plan.targets, &plan.submit, guard)?
+            || !page.capture_batch(&plan.targets, &plan.submit, &plan.values(), guard)?
             || page.batch_activity() != Some(activity)
         {
             labels.pop();
@@ -115,8 +115,14 @@ impl BatchRun {
         let Some(group) = &self.active else {
             return Ok(true);
         };
-        Ok(page.batch_is_current(group.confirmed, guard)?
-            && page.batch_activity() == Some(group.activity))
+        let live = page.batch_is_current(group.confirmed, guard);
+        // The probe can drain a navigation or lose the observer even if
+        // evaluating in the original document subsequently fails.
+        let unchanged = page.batch_activity() == Some(group.activity);
+        if group.confirmed > 0 && !unchanged {
+            return reject("action_outcome_unknown");
+        }
+        Ok(live? && unchanged)
     }
 
     // An input is still unobserved until BOTH the live projection and the
@@ -141,6 +147,8 @@ impl BatchRun {
         }
         group.confirmed = completed;
         self.confirmed += 1;
+        #[cfg(test)]
+        tests::inject_after_prefix(page, group)?;
         if completed == group.plan.targets.len() {
             self.active = None;
         } else if verified {
@@ -154,12 +162,16 @@ impl BatchRun {
     // A stale first target can consume the runner's existing one-shot retry.
     // No recovery path can reissue a confirmed prefix or resume the tail.
     pub(super) fn abandon_before_input(&mut self) -> bool {
-        let Some(group) = self.active.take() else {
+        let Some(group) = &self.active else {
             return true;
         };
+        if group.confirmed > 0 {
+            return false;
+        }
+        self.active = None;
         self.stopped += 1;
         self.stop = Some("stale_before_input");
-        group.confirmed == 0
+        true
     }
 
     // Never forward arbitrary diagnostics, target identifiers or page text.

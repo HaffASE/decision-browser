@@ -187,6 +187,13 @@ fn controls(snapshot: &Value, form: u64) -> Option<Vec<Value>> {
 }
 
 impl Batch {
+    pub(super) fn values(&self) -> Vec<Option<&str>> {
+        self.edits
+            .iter()
+            .map(|edit| edit.value.as_deref())
+            .collect()
+    }
+
     pub(super) fn offer(
         mode: BatchMode,
         goal: &str,

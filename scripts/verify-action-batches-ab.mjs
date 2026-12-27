@@ -142,6 +142,8 @@ const filterActions = {
 
 const decisions = ['fill', 'batch', 'check', 'select', 'click', 'submit', 'done', 'unable'];
 
+const cancellation = ['cancel_task','cancel_ack','terminal_snapshot'];
+
 function checkArm(p, row, events) {
   const id = p.case;
   const fault = p.stage === 'fault';
@@ -168,7 +170,9 @@ function checkArm(p, row, events) {
     assert(e.seq === i + 1 && duration(e.ms) && e.ms >= last, 'event order');
     last = e.ms;
     log.push(e.code);
-    if (e.kind === 'effect') {
+    if (cancellation.includes(e.code)) {
+      assert(id === 'D3' && e.kind === 'rpc' && e.index === null, 'invalid cancellation');
+    } else if (e.kind === 'effect') {
       assert(!decisions.includes(e.code) && e.index === null, 'invalid effect');
     } else {
       assert(e.kind === 'decision' && decisions.includes(e.code) && count(e.index) && e.index < 255, 'invalid decision');
@@ -192,6 +196,7 @@ function checkArm(p, row, events) {
     if (effect) expected.push(effect);
     const outcome = row.terminal + '/' + row.reason;
     if (id === 'D3') {
+      expected.push(...cancellation);
       assert(['outcome_unknown/action_outcome_unknown','cancelled/cancelled'].includes(outcome));
     } else if (grouped && effect) {
       assert.equal(outcome, 'outcome_unknown/action_outcome_unknown');

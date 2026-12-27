@@ -1,3 +1,5 @@
+mod qualification;
+
 use super::*;
 
 use crate::task_runner::{
@@ -30,6 +32,23 @@ enum Stop {
     Cancel,
     Expire,
     LoseInsertAck,
+    Drift,
+    Traffic,
+    Conflict,
+}
+
+thread_local! {
+    static AFTER_PREFIX: Cell<Option<Stop>> = const { Cell::new(None) };
+}
+
+pub(super) fn inject_after_prefix(page: &mut MatrixPage, group: &mut Pending) -> BrowserResult<()> {
+    match AFTER_PREFIX.take() {
+        Some(Stop::Conflict) => group.plan.targets[group.confirmed].clear(),
+        Some(Stop::Drift) => page.inject_batch_prefix_change(false)?,
+        Some(Stop::Traffic) => page.inject_batch_prefix_change(true)?,
+        _ => {}
+    }
+    Ok(())
 }
 
 struct Control {
@@ -65,6 +84,7 @@ impl RunControl for Control {
                 Stop::Cancel => self.cancelled.set(true),
                 Stop::Expire => return Ok(Some(Instant::now())),
                 Stop::LoseInsertAck => crate::browser::LOSE_FIRST_INSERT_ACK.set(Some(0)),
+                Stop::Drift | Stop::Traffic | Stop::Conflict => AFTER_PREFIX.set(Some(stop)),
             }
         }
         Ok(None)
@@ -185,7 +205,7 @@ fn with_form(expected_calls: usize, test: impl FnOnce(&str)) {
                 decision(&serde_json::from_slice(&body).unwrap()),
             )
         } else {
-            assert!(line.starts_with("GET / ") || line.starts_with("GET /favicon.ico "));
+            assert!(line.starts_with("GET / ") || line.starts_with("GET /favicon.ico"));
             (
                 "text/html",
                 r#"<!doctype html><form method="post" action="/save">
@@ -306,5 +326,43 @@ fn action_batches_lost_first_insert_ack_never_replays_or_continues() {
         assert_eq!(proof["input_completion"], "unknown");
         assert_eq!(proof["released_controls"], "acknowledged");
         assert_eq!(proof["effect_correlation"], "unknown");
+    });
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn action_batches_stale_suffix_keeps_the_last_confirmed_proof() {
+    with_form(3, |url| {
+        for (stop, terminal, code) in [
+            (Stop::Drift, "verification_failed", "postcondition_failed"),
+            (
+                Stop::Conflict,
+                "verification_failed",
+                "postcondition_failed",
+            ),
+            (Stop::Traffic, "outcome_unknown", "outcome_unknown"),
+        ] {
+            let result = run(url, Some((1, stop)), 262144);
+            assert!(AFTER_PREFIX.take().is_none());
+            assert_eq!(result.terminal, terminal, "{:?}", result.evidence);
+            assert_eq!(result.usage["steps"], 1);
+            assert!(
+                result
+                    .evidence
+                    .contains(&format!("batch_stop:reason={code}"))
+            );
+            assert!(
+                result.evidence.iter().any(|record| record
+                    == "batches:offered=1 selected=1 planned=2 confirmed=1 stopped=1")
+            );
+            let recovery = result.recovery.unwrap();
+            assert_eq!(recovery.action_ordinal, Some(1));
+            assert_eq!(recovery.dispatch, RecoveryDispatch::Completed);
+            assert!(!recovery.continuation_available);
+            let proof = &recovery.to_value()["proof"];
+            assert_eq!(proof["operation"], "fill");
+            assert_eq!(proof["input_phase"], "completed");
+            assert_eq!(proof["input_completion"], "acknowledged");
+        }
     });
 }
