@@ -13,6 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::handshake::HandshakeError;
 use tungstenite::{Message, WebSocket};
 
+mod action_reads;
+use action_reads::{ActionReads, ReadTracker};
 #[path = "matrix_browser.rs"]
 mod matrix_browser;
 #[cfg(test)]
@@ -190,6 +192,9 @@ struct ProbeLimits<'a> {
 
 enum NetworkWait<'a> {
     Fresh,
+    // Count the time spent polling the renderer only for an input that has
+    // seen no mandatory activity, including inside a CDP command.
+    Input(Instant),
     Navigation(Instant),
     Resume,
     DuringDecision(&'a dyn Fn() -> bool),
@@ -491,6 +496,8 @@ struct Cdp {
     document_responses: std::collections::HashMap<u64, Value>,
     pending_network: std::collections::HashMap<String, PendingNetwork>,
     track_announcements: bool,
+    read_tracker: ReadTracker,
+    action_reads: Option<ActionReads>,
     navigation_activity: u64,
     settled_activity: u64,
     // An early read may overlap the next decision, never its execution.
@@ -1368,6 +1375,8 @@ impl Cdp {
             document_responses: std::collections::HashMap::new(),
             pending_network: std::collections::HashMap::new(),
             track_announcements: false,
+            read_tracker: ReadTracker::default(),
+            action_reads: None,
             navigation_activity: 0,
             settled_activity: 0,
             confirm_snapshot_after: None,
@@ -1376,6 +1385,12 @@ impl Cdp {
             extraction: None,
             route_navigation: None,
         })
+    }
+
+    fn begin_action_reads(&mut self, frame: &str, loader: &str) {
+        self.action_reads = self
+            .track_announcements
+            .then(|| self.read_tracker.begin(frame, loader));
     }
 
     fn restrict_origin(
@@ -1597,6 +1612,14 @@ impl Cdp {
                     && url.origin().ascii_serialization() == *origin
             });
         let request = NetworkGuardRequest::from_paused(event, allow);
+        if self.track_announcements {
+            self.read_tracker.observe(
+                self.action_reads.as_mut(),
+                "Fetch.requestPaused",
+                &event["params"],
+                Some(allow),
+            );
+        }
         if self.filter_commands.len() >= 4096 {
             return Err(failure("network guard queue limit"));
         }
@@ -1796,9 +1819,23 @@ impl Cdp {
                 .origin_filter
                 .as_ref()
                 .is_some_and(|(session, _)| event["sessionId"] == *session)
-            && self.starts_activity(event)
         {
-            self.navigation_activity = self.navigation_activity.wrapping_add(1);
+            if self.starts_activity(event) {
+                self.navigation_activity = self.navigation_activity.wrapping_add(1);
+                if let Some(reads) = self.action_reads.as_mut() {
+                    reads.invalid = true;
+                }
+            }
+            if let Some(method) = event["method"].as_str()
+                && method.starts_with("Network.")
+            {
+                self.read_tracker.observe(
+                    self.action_reads.as_mut(),
+                    method,
+                    &event["params"],
+                    None,
+                );
+            }
         }
         // Chrome can share a Network ID across redirect hops. Keep a matching
         // cancellation as diagnostic evidence for the network chain.
@@ -2267,9 +2304,16 @@ impl Cdp {
         let deadline = limits.deadline;
         // Immediately after action settlement, drain queued events before
         // reusing that quiet window. New effects always start a fresh one.
-        let mut quiet_since = (matches!(wait, NetworkWait::Fresh | NetworkWait::Navigation(_))
-            || !self.still_settled())
-        .then(Instant::now);
+        let mut quiet_since = match wait {
+            NetworkWait::Input(start)
+                if self.still_settled()
+                    && self.action_reads.as_ref().is_some_and(|r| !r.invalid) =>
+            {
+                Some(start)
+            }
+            NetworkWait::Resume | NetworkWait::DuringDecision(_) if self.still_settled() => None,
+            _ => Some(Instant::now()),
+        };
         loop {
             (limits.guard)()?;
             // The provider can finish mid-write. Only a drained quiet window
@@ -2337,7 +2381,7 @@ impl Cdp {
                 if completing || effect {
                     quiet_since = Some(Instant::now());
                 }
-                if !matches!(wait, NetworkWait::DuringDecision(_))
+                if !matches!(wait, NetworkWait::DuringDecision(_) | NetworkWait::Input(_))
                     && self.network_idle()
                     && quiet_since.is_some_and(|t| {
                         wait.quiet_window_complete(

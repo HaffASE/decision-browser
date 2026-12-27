@@ -1,0 +1,223 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync, mkdtempSync, writeFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {execFileSync} from 'node:child_process';
+import {runInNewContext} from 'node:vm';
+
+const script = readFileSync(new URL('../assets/action_readiness.js', import.meta.url), 'utf8');
+
+test('an abandoned isolated-world probe expires without deleting a later probe', () => {
+  const timers = [];
+  const context = {
+    location: {href: 'test'}, document: {}, HTMLInputElement: class {}, HTMLSelectElement: class {},
+    setTimeout(callback, ms) {
+      assert.equal(ms, 3000);
+      timers.push(callback);
+      return timers.length;
+    },
+    clearTimeout() {}
+  };
+  const install = runInNewContext(script, context);
+  const field = Object.assign(new context.HTMLInputElement(), {closest: () => null, getAttribute: () => null});
+  install(field, 'fill', 'test');
+  install(field, 'fill', 'test');
+  timers[0]();
+  assert.equal(context.__matrixReadiness.progress(), 'unrelated');
+  timers[1]();
+  assert.equal(context.__matrixReadiness, undefined);
+});
+
+// A local document exercises native visibility, hit tests and mutation records.
+function exercise(install, observe) {
+  const check = (condition, name) => {
+    if (!condition) throw Error(name);
+  };
+  function fixture(select = false) {
+    document.body.innerHTML = select
+      ? '<select aria-controls="items"><option>A</option><option>B</option></select><section id="items">Before</section>'
+      : '<input role="combobox" aria-expanded="false" aria-controls="items"><div id="items" hidden></div>';
+    const field = document.body.firstElementChild;
+    const list = document.querySelector('#items');
+    const show = label => {
+      field.setAttribute('aria-expanded', 'true');
+      list.hidden = false;
+      list.innerHTML = '<div role="option">' + label + '</div>';
+    };
+    const input = () => {
+      field.value = 'B';
+      field.dispatchEvent(new Event('input', {bubbles: true}));
+    };
+    const start = () => {
+      check(install(field, select ? 'select' : 'fill', location.href), 'install');
+      return globalThis.__matrixReadiness;
+    };
+    return {field, list, show, input, start};
+  }
+  {
+    const {list, show, input, start} = fixture();
+    const probe = start();
+    show('Focus suggestions');
+    check(probe.before('B'), 'bind after focus');
+    input();
+    show('Focus suggestions');
+    check(probe.sample() === 'pending', 'same text on new nodes is stale');
+    show('New');
+    check(probe.sample() === 'ready' && probe.matches('New First Second After'), 'new list');
+    check(!probe.matches('Something else'), 'missing in the public snapshot');
+    observe('');
+    observe('', true);
+    check(probe.matches('New First Second After'), 'survives both observation modes');
+    list.hidden = true;
+    list.hidden = false;
+    check(probe.sample() === 'lost', 'transient disappearance');
+    show('Later');
+    check(!probe.matches('New First Second After') && probe.sample() === 'lost', 'never rearm');
+    check(probe.progress() === 'ready' && !probe.matches('New First Second After'), 'new result only ends conservative wait');
+    probe.stop();
+    check(!globalThis.__matrixReadiness, 'stop');
+  }
+  for (const initiallyHidden of [true, false]) {
+    const {list, input, show, start} = fixture();
+    show('Original');
+    list.hidden = initiallyHidden;
+    const probe = start();
+    show('Focus choices');
+    list.hidden = !initiallyHidden;
+    probe.before('B');
+    input();
+    show(initiallyHidden ? 'Original' : 'Focus choices');
+    check(probe.sample() === 'pending', 'hidden replacement before input');
+  }
+  for (const onFocus of [false, true]) {
+    const {field, list, input, start} = fixture();
+    const populate = () => { list.innerHTML = '<div role="option">Cached</div>'; };
+    if (!onFocus) populate();
+    const probe = start();
+    if (onFocus) populate();
+    probe.before('B');
+    input();
+    list.hidden = false;
+    field.setAttribute('aria-expanded', 'true');
+    check(probe.sample() === 'pending' && probe.progress() === 'pending',
+      'revealing hidden pre-existing options must not grant credit');
+    check(!probe.matches('New First Second After'), 'hidden labels are not a baseline');
+  }
+  {
+    const {list, field, input, show, start} = fixture();
+    const probe = start();
+    probe.before('B');
+    input();
+    show('First');
+    check(probe.sample() === 'ready', 'first generation');
+    list.setAttribute('aria-busy', 'true');
+    check(probe.progress() === 'pending' && probe.sample() === 'lost', 'reverted to busy');
+    list.removeAttribute('aria-busy');
+    check(probe.progress() === 'pending', 'same obsolete generation');
+    show('Second');
+    check(probe.progress() === 'ready' && probe.sample() === 'lost', 'updated after busy');
+    field.value = 'stale';
+    check(probe.progress() === 'pending', 'invalid binding');
+  }
+  {
+    const {field, list, show, input, start} = fixture();
+    show('Original');
+    const probe = start();
+    list.hidden = true;
+    field.setAttribute('aria-expanded', 'false');
+    probe.before('B');
+    input();
+    show('Original');
+    check(probe.sample() === 'pending', 'same options after reopening');
+    show('Updated');
+    check(probe.sample() === 'pending', 'hidden pre-input content has no public baseline');
+  }
+  {
+    const {list, show, input, start} = fixture();
+    const probe = start();
+    probe.before('B');
+    input();
+    show('New');
+    list.firstChild.setAttribute('aria-disabled', 'true');
+    check(probe.sample() !== 'ready', 'disabled option');
+    list.innerHTML = '<div role="option">Option</div>'.repeat(33);
+    check(probe.sample() !== 'ready', 'too many options');
+  }
+  for (const mutate of [
+    ({list}) => { list.hidden = true; },
+    ({list}) => { list.setAttribute('aria-busy', 'true'); },
+    ({list}) => { list.replaceWith(list.cloneNode(true)); },
+    ({list}) => { list.firstChild.replaceWith(list.firstChild.cloneNode(true)); },
+    ({field}) => { field.value = 'other'; },
+    ({field}) => { field.setAttribute('aria-expanded', 'false'); }
+  ]) {
+    const f = fixture();
+    const probe = f.start();
+    probe.before('B');
+    f.input();
+    f.show('New');
+    check(probe.sample() === 'ready' && probe.sample() === 'ready', 'stable generation');
+    mutate(f);
+    check(!probe.matches('New First Second After') && probe.sample() === 'lost', 'generation lost');
+  }
+  {
+    const {field, list, show, start} = fixture();
+    const probe = start();
+    probe.before('B');
+    field.value = 'B';
+    show('Changed');
+    check(probe.sample() !== 'ready', 'input event required');
+    check(!probe.matches('New First Second After'), 'nothing latched');
+    list.remove();
+  }
+  {
+    const {list, input, start} = fixture(true);
+    const probe = start();
+    probe.before('B');
+    input();
+    list.textContent = 'Loading';
+    check(probe.sample() !== 'ready', 'select requires busy');
+    list.setAttribute('aria-busy', 'true');
+    check(probe.sample() === 'pending', 'busy');
+    list.textContent = 'After';
+    list.removeAttribute('aria-busy');
+    check(probe.sample() === 'ready' && probe.matches('New First Second After'), 'select ready');
+  }
+  for (const label of ['<span hidden>Secret</span>', '<span aria-hidden="true">Secret</span>',
+    '<input type="password" value="Secret">', 'x'.repeat(4097)]) {
+    const {show, input, start} = fixture();
+    const probe = start();
+    probe.before('B');
+    input();
+    show(label);
+    check(probe.sample() !== 'ready', 'private or oversized');
+  }
+  {
+    const {field, start} = fixture();
+    field.removeAttribute('aria-controls');
+    const probe = start();
+    check(probe.before('B') && probe.sample() === 'unrelated', 'unlinked');
+  }
+}
+
+test('action readiness binds the visible result to input and retains its generation', () => {
+  const chrome = process.env.DECISION_BROWSER_CHROME || (process.platform === 'darwin'
+    ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
+  const observe = readFileSync(new URL('../assets/matrix_observation.js', import.meta.url), 'utf8');
+  const dir = mkdtempSync(join(tmpdir(), 'readiness-test-'));
+  try {
+    const file = join(dir, 'check.html');
+    writeFileSync(file, `<!doctype html><body><script>
+      try { (${exercise})(${script}, ${observe}); document.body.textContent = 'PASS'; }
+      catch (error) { document.body.textContent = error.stack; }
+    </script>`);
+    const html = execFileSync(chrome, ['--headless', '--disable-background-networking', '--no-first-run',
+      '--user-data-dir=' + join(dir, 'profile'), '--dump-dom', pathToFileURL(file).href],
+    {encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe']});
+    assert.match(html, /<body>PASS<\/body>/);
+  } finally {
+    rmSync(dir, {recursive: true, force: true, maxRetries: 3});
+  }
+});

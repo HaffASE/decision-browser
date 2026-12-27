@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "action_readiness.rs"]
+mod readiness;
+use readiness::InputWindow;
+
 const OBSERVE: &str = include_str!("../assets/matrix_observation.js");
 const CHECK_PUBLIC: &str = include_str!("../assets/functional_observation.js");
 const UI_SETTLEMENT: &str = include_str!("../assets/ui_settlement.js");
@@ -382,6 +386,10 @@ pub struct MatrixPage {
     origin: String,
     world: Option<i64>,
     world_loader: Option<String>,
+    #[cfg(test)]
+    sequential_input_ui: bool,
+    watch_input: bool,
+    input_window: Option<InputWindow>,
     observed_url: String,
     observed_choices: Vec<Value>,
     navigation_goal: String,
@@ -856,6 +864,10 @@ fn run_existing_endpoint_with_access<T>(
             origin: parsed.origin().ascii_serialization(),
             world: None,
             world_loader: None,
+            #[cfg(test)]
+            sequential_input_ui: false,
+            watch_input: false,
+            input_window: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
             navigation_goal: String::new(),
@@ -1012,6 +1024,10 @@ fn run_page_with_access<T>(
             origin: parsed.origin().ascii_serialization(),
             world: None,
             world_loader: None,
+            #[cfg(test)]
+            sequential_input_ui: false,
+            watch_input: false,
+            input_window: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
             navigation_goal: navigation.map_or_else(String::new, |nav| nav.goal.to_owned()),
@@ -1943,6 +1959,11 @@ impl MatrixPage {
         resume: bool,
     ) -> BrowserResult<Value> {
         let stage = self.observation_stage();
+        if let Some(window) = self.input_window.take() {
+            let result = self.input_snapshot(window, guard);
+            self.cdp.action_reads = None;
+            return result.map_err(|error| at_browser_stage(stage, "snapshot_failed", error));
+        }
         (|| {
             if resume {
                 let started = Instant::now();
@@ -2875,6 +2896,9 @@ impl MatrixPage {
         precondition: Option<&ActionPrecondition>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
+        let watch = std::mem::take(&mut self.watch_input);
+        self.input_window = None;
+        self.cdp.action_reads = None;
         let expected_route = link.map(|route| match route {
             super::LinkWait::Checked(url) | super::LinkWait::Navigation(url) => url,
         });
@@ -2921,6 +2945,9 @@ impl MatrixPage {
             } else {
                 self.prepare_ui_probe(operation, target, guard)?
             };
+            if watch && approval.is_none() && probe.is_some() && link.is_none() {
+                self.prepare_input_window(operation, target, guard)?;
+            }
             // The page can enqueue effects while the model is deciding.
             // Finish those with the source document still alive, before
             // installing the click witness or sending any input.
@@ -2968,6 +2995,12 @@ impl MatrixPage {
             Ok(probe.filter(|_| !self.native_navigation() && !self.same_document_destination()))
         })();
         self.timings.dispatch += started.elapsed();
+        let dispatched = Instant::now();
+        // Only a successfully completed dispatch can leave an observation pending.
+        let window = self.input_window.take();
+        if result.is_err() {
+            self.cdp.action_reads = None;
+        }
         if let Some(probe) =
             result.map_err(|error| at_browser_stage("action_dispatch", "dispatch_failed", error))?
         {
@@ -2975,6 +3008,7 @@ impl MatrixPage {
             let settlement = self.wait_for_ui(probe, guard);
             self.timings.settle += started.elapsed();
             match settlement.map_err(|error| {
+                self.cdp.action_reads = None;
                 at_browser_stage("action_settlement", "ui_settlement_failed", error)
             })? {
                 UiSettlement::Ready => self.timings.ui_ready += 1,
@@ -2988,13 +3022,25 @@ impl MatrixPage {
         }
         (|| {
             guard()?;
+            if let Some(mut window) = window {
+                let started = Instant::now();
+                let result = self.settle_input(&mut window, dispatched, guard);
+                self.timings.settle += started.elapsed();
+                result?;
+                guard()?;
+                self.input_window = Some(window);
+                return Ok(());
+            }
             let link = link.filter(|_| {
                 operation == "click" && expected_route != Some(self.observed_url.as_str())
             });
             self.settle_network(Some(guard), link)?;
             guard()
         })()
-        .map_err(|error| at_browser_stage("action_settlement", "network_settlement_failed", error))
+        .map_err(|error| {
+            self.cdp.action_reads = None;
+            at_browser_stage("action_settlement", "network_settlement_failed", error)
+        })
     }
 
     // A probe or hover can reveal a write after the initial drain. Wait
@@ -3229,7 +3275,9 @@ impl MatrixPage {
                             {
                                 return Err(failure("fill target is not editable"));
                             }
-                            let check_field = |page: &mut Self| -> BrowserResult<()> {
+                            let check_field = |page: &mut Self,
+                                               final_check: bool|
+                             -> BrowserResult<()> {
                                 if let Some(ActionPrecondition::GeneratedFill(fill)) = precondition
                                     && !page.generated_fill_matches(fill, true, guard)?
                                 {
@@ -3240,11 +3288,18 @@ impl MatrixPage {
                                     precondition,
                                     Some(ActionPrecondition::GeneratedFill(_))
                                 );
+                                let armed;
+                                let expression = if final_check && page.input_window.is_some() {
+                                    let expected = serde_json::to_string(&value)?;
+                                    armed = format!(
+                                        "(globalThis.__matrixReadiness?.before({expected}), {geometry_expression})"
+                                    );
+                                    &armed
+                                } else {
+                                    &geometry_expression
+                                };
                                 page.check_editable_focus(
-                                    &element,
-                                    &geometry_expression,
-                                    &geometry,
-                                    generated,
+                                    &element, expression, &geometry, generated,
                                 )?;
                                 Ok(())
                             };
@@ -3252,7 +3307,7 @@ impl MatrixPage {
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
-                            check_field(self)?;
+                            check_field(self, false)?;
                             self.begin_input("before_key_down", guard)?;
                             self.cdp.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":"a","code":"KeyA","modifiers":if cfg!(target_os="macos"){4}else{2},"commands":["selectAll"]}), Some(&self.session))?;
                             self.begin_input("before_key_up", guard)?;
@@ -3262,7 +3317,7 @@ impl MatrixPage {
                                 Some(&self.session),
                             )?;
                             self.input_release_acknowledged = true;
-                            check_field(self)?;
+                            check_field(self, true)?;
                             self.begin_input("before_insert_text", guard)?;
                             self.cdp.call(
                                 "Input.insertText",
@@ -3284,6 +3339,11 @@ impl MatrixPage {
                             } else {
                                 "o.value===v||o.label.trim()===v"
                             };
+                            let arm = if self.input_window.is_some() {
+                                "globalThis.__matrixReadiness?.before(matches[0].value);"
+                            } else {
+                                ""
+                            };
                             self.begin_input("before_select", guard)?;
                             if self.eval(&format!(
                             r#"(() => {{
@@ -3296,6 +3356,7 @@ impl MatrixPage {
                                 if (matches.length !== 1 || Array.from(e.options).some(
                                     o => o !== matches[0] && o.value === matches[0].value
                                 )) return false;
+                                {arm}
                                 Reflect.apply(
                                     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set,
                                     e, [matches[0].value]
@@ -3570,6 +3631,11 @@ impl MatrixPage {
         )?;
         let frame = &tree["frameTree"]["frame"];
         Ok(self.world_loader.is_some()
+            && self
+                .cdp
+                .action_reads
+                .as_ref()
+                .is_none_or(|r| r.matches_frame(frame))
             && frame["loaderId"].as_str() == self.world_loader.as_deref()
             && Cdp::frame_document_url(frame).as_deref() == Some(self.observed_url.as_str()))
     }
@@ -3650,6 +3716,8 @@ _ => return Err(failure("unsupported matrix check")),
 mod tests {
     use super::*;
     use crate::browser::CounterServer;
+    include!("action_readiness_tests.rs");
+    include!("action_timing_tests.rs");
 
     fn stub_existing_run(
         presentation: ExistingTabPresentation,
@@ -4007,6 +4075,10 @@ mod tests {
                 origin: "https://example.test".to_owned(),
                 world: None,
                 world_loader: None,
+                #[cfg(test)]
+                sequential_input_ui: false,
+                watch_input: false,
+                input_window: None,
                 observed_url: String::new(),
                 observed_choices: Vec::new(),
                 navigation_goal: String::new(),
@@ -4365,6 +4437,10 @@ mod tests {
             origin: ORIGIN.to_owned(),
             world: None,
             world_loader: None,
+            #[cfg(test)]
+            sequential_input_ui: false,
+            watch_input: false,
+            input_window: None,
             observed_url: format!("{ORIGIN}/"),
             observed_choices: Vec::new(),
             navigation_goal: String::new(),
