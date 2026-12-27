@@ -34,12 +34,58 @@ impl MatrixPage {
         if !terms.is_empty() {
             self.find.collect.get_or_insert_with(|| {
                 format!(
-                    "{COLLECT}({}, {})",
+                    "{COLLECT}({}, {}, hosts)",
                     json!(terms),
                     Self::find_viewport_only()
                 )
             });
         }
+    }
+
+    // A closed shadow root is invisible to page JavaScript. CDP can distinguish
+    // it from an ordinary parent without traversing or reading the closed tree.
+    // Serialize only the bounded host set alongside the original JSON result.
+    fn inspect_find_hosts(
+        &mut self,
+        expression: &str,
+        deadline: std::time::Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<(Value, bool)> {
+        let context = self.world.ok_or("snapshot required")?;
+        let expression = format!(
+            "(() => {{const hosts = new Set(); const value = {expression}; return [JSON.stringify(value), ...hosts]}})()"
+        );
+        let deadline = self.cdp.deadline.min(deadline);
+        let response = self.cdp.call_until(
+            "Runtime.evaluate",
+            json!({"expression":expression, "contextId":context,
+                "serializationOptions":{"serialization":"deep","maxDepth":2,
+                    "additionalParameters":{"maxNodeDepth":0,"includeShadowTree":"none"}}}),
+            Some(&self.session),
+            deadline,
+            guard,
+        )?;
+        if let Some(object) = response.pointer("/result/objectId").and_then(Value::as_str) {
+            self.cdp.call_until(
+                "Runtime.releaseObject",
+                json!({"objectId":object}),
+                Some(&self.session),
+                deadline,
+                guard,
+            )?;
+        }
+        let (value, hosts) = response
+            .pointer("/result/deepSerializedValue/value")
+            .and_then(Value::as_array)
+            .and_then(|items| items.split_first())
+            .ok_or("observation_failed")?;
+        let json = value["value"].as_str().ok_or("observation_failed")?;
+        let verified = hosts.iter().all(|host| {
+            host["type"] == "node"
+                && host["value"]["nodeType"] == 1
+                && host.pointer("/value/shadowRoot") == Some(&Value::Null)
+        });
+        Ok((serde_json::from_str(json)?, verified))
     }
 
     pub(super) fn observe_with_find(
@@ -53,8 +99,14 @@ impl MatrixPage {
         };
         // Both expressions run synchronously in the same isolated world.
         let expression = format!("({{snapshot:{base},find:{collect}}})");
-        let mut pair = self.eval_until(&expression, self.cdp.deadline, guard)?;
-        self.find.observation = Some(pair.get_mut("find").ok_or("observation_failed")?.take());
+        let (mut pair, verified) =
+            self.inspect_find_hosts(&expression, self.cdp.deadline, guard)?;
+        let result = pair.get_mut("find").ok_or("observation_failed")?.take();
+        // When ancestry is opaque, keep the ordinary screen. Never report a
+        // complete miss or let an unverified caption into the model request.
+        if verified && !result.is_null() {
+            self.find.observation = Some(result);
+        }
         Ok(pair.get_mut("snapshot").ok_or("observation_failed")?.take())
     }
 
@@ -80,7 +132,7 @@ impl MatrixPage {
                 const shown = {shown};
                 const current = {collect};
                 const count = shown.matches.length;
-                return current.coverage === shown.coverage
+                return current !== null && current.coverage === shown.coverage
                     && (current.truncated || current.matches.length > count) === shown.truncated
                     && shown.matches.every((item, i) => current.matches[i]?.kind === item.kind
                         && current.matches[i].text === item.text);
@@ -114,6 +166,19 @@ impl MatrixPage {
         Ok(self.find.binding.as_ref().map(|b| b.condition.clone()))
     }
 
+    pub(super) fn input_condition_holds(
+        &mut self,
+        condition: &str,
+        deadline: std::time::Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<bool> {
+        if self.find.binding.is_none() {
+            return Ok(self.eval_until(condition, deadline, guard)? == true);
+        }
+        let (current, verified) = self.inspect_find_hosts(condition, deadline, guard)?;
+        Ok(verified && current == true)
+    }
+
     pub(crate) fn find_is_current(
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
@@ -121,9 +186,9 @@ impl MatrixPage {
         let Some(condition) = self.find_condition(guard)? else {
             return Ok(true);
         };
-        match self.eval_until(&condition, self.cdp.deadline, guard) {
+        match self.input_condition_holds(&condition, self.cdp.deadline, guard) {
             Err(error) if destroyed_context(error.as_ref()) => Ok(false),
-            result => Ok(result? == true),
+            result => result,
         }
     }
 

@@ -1,13 +1,40 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { digest, limits, scenario, schedule } from './find-fixtures.mjs';
 
 export const files = ['manifest.json','attempts.jsonl','calls.jsonl','oracle.jsonl','summary.json','report.md'];
 export function tools() {
   const names = ['find-benchmark.mjs', 'find-fixtures.mjs', 'find-verify.mjs'];
   return Object.fromEntries(names.map(name => [name, digest(readFileSync(new URL(name, import.meta.url)))]));
+}
+export const root = fileURLToPath(new URL('../', import.meta.url));
+export const builtBinary = join(root, 'target/debug/decision-browser');
+export function source() {
+  const git = (...args) => execFileSync('git', args, {cwd:root, encoding:'utf8'});
+  const revision = git('rev-parse', 'HEAD').trim();
+  const dirty = !!git('status', '--porcelain', '-uall');
+  // Include untracked build inputs without recording their paths or contents in the manifest.
+  const paths = git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+    'src', 'assets', 'fixtures', 'contracts', 'examples', 'skills', 'Cargo.toml', 'Cargo.lock', 'build.rs')
+    .split('\0').filter(Boolean).sort();
+  const content = paths.map(name => [name, digest(readFileSync(join(root, name)))]);
+  return {revision, dirty, source_sha256:digest(JSON.stringify(content))};
+}
+
+function checkBuild(manifest, expected, diagnostic) {
+  assert.match(manifest.source_sha256, /^[a-f0-9]{64}$/);
+  assert.equal(manifest.revision, expected.revision, 'revision mismatch');
+  assert.equal(manifest.binary_sha256, expected.binary_sha256, 'binary mismatch');
+  if (expected.source_sha256) assert.equal(manifest.source_sha256, expected.source_sha256, 'source mismatch');
+  if (!diagnostic) {
+    assert.equal(manifest.build, 'cargo', 'external binaries require --diagnostic');
+    assert.equal(manifest.dirty, false, 'dirty build requires --diagnostic');
+    assert(!expected.dirty, 'verify from a clean checkout or provide independent pins');
+  }
 }
 const sum = numbers => numbers.reduce((a, b) => a + b, 0);
 function aggregate(rows) {
@@ -16,7 +43,7 @@ function aggregate(rows) {
   const total = field => sum(rows.map(row => row[field]));
   const sorted = rows.map(row => row.ms).filter(Number.isFinite).sort((a,b) => a - b);
   return { count, successes, success_rate:successes / count, calls:total('calls'), mean_calls:total('calls') / count,
-    input_bytes:total('bytes'), output_bytes:total('output'), scrolls:total('scrolls'), waits:total('waits'),
+    input_bytes:total('bytes'), output_bytes:total('output'), scroll_proposals:total('scrolls'), wait_proposals:total('waits'),
     mcp_calls:total('mcp_calls'), steps:total('steps'), reobservations:total('reobservations'),
     provider_ms:total('provider_ms'), startup_ms:total('startup_ms'), task_ms:total('ms'),
     timed:sorted.length, p95_task_ms:sorted[Math.ceil(sorted.length * 0.95) - 1] ?? null, calls_per_success:successes ? total('calls') / successes : null };
@@ -45,7 +72,7 @@ export function summarize(manifest, { attempts, calls, oracle }) {
     const group = [];
     while (calls[offset]?.id === id) group.push(calls[offset++]);
     const {events} = witness;
-    let ok = usage != null && row.terminal === 'verified' && row.functional === 'verified' && witness.invalid === false && witness.visits === 1 &&
+    const ok = usage != null && row.terminal === 'verified' && row.functional === 'verified' && witness.invalid === false && witness.visits === 1 &&
       events.length === 2 && events[0].action === 'open' && events[1].action === expected &&
       events[0].height === events[1].height && events[0].height > 0 && events[0].y === 0;
     if (usage) {
@@ -89,20 +116,20 @@ export function summarize(manifest, { attempts, calls, oracle }) {
     }
     const actions = group.map(c => c.received.action);
     const scrolls = actions.filter(a => a === 'scroll').length;
-    ok &&= group.length >= 2 && actions[0] === 'check' && actions.at(-1) === 'click' &&
+    let qualified = ok && group.length >= 2 && actions[0] === 'check' && actions.at(-1) === 'click' &&
       group.at(-1).start.fact_present && usage.steps + row.reobservations === group.length &&
       actions.slice(1, -1).every(a => ['scroll', 'wait'].includes(a));
-    if (ok && !control && !name.endsWith('-5')) {
+    if (qualified && !control && !name.endsWith('-5')) {
       const after = group[1].received;
-      ok = arm === 'C' ? after.fact === 'find' && group.length === 2 && events[1].y === 0 :
+      qualified = arm === 'C' ? after.fact === 'find' && group.length === 2 && events[1].y === 0 :
         after.fact === 'none' && scrolls > 0 && events[1].y > 0;
     }
-    if (ok && control) {
+    if (qualified && control) {
       const second = group[1].received;
       const expectedFact = name.startsWith('screen-') && arm !== 'A' ? 'both' : 'viewport';
-      ok = group.length === 2 && events[1].y === 0 && second.fact === expectedFact;
+      qualified = group.length === 2 && events[1].y === 0 && second.fact === expectedFact;
     }
-    rows.push({ id, arm, ok, calls:group.length, scrolls, bytes, output, control,
+    rows.push({ id, arm, ok, qualified, calls:group.length, scrolls, bytes, output, control,
       waits:actions.filter(a => a === 'wait').length, mcp_calls:row.mcp_calls ?? 0,
       steps:usage?.steps ?? null, reobservations:row.reobservations ?? null,
       startup_ms:row.startup_ms ?? 0, ms:row.task_ms ?? null,
@@ -126,29 +153,56 @@ export function summarize(manifest, { attempts, calls, oracle }) {
       call_delta_pct:groups.all[b].calls ? 100 * (groups.all[a].calls / groups.all[b].calls - 1) : null,
       shared_call_delta:sum(left.map((r,i) => both[i] ? r.calls - right[i].calls : 0)) };
   }
-  return { passed:rows.every(row => row.ok), failed:rows.filter(row => !row.ok).map(row => row.id), groups, pairs };
+  return { passed:rows.every(row => row.qualified), failed:rows.filter(row => !row.ok).map(row => row.id),
+    protocol_failures:rows.filter(row => row.ok && !row.qualified).map(row => row.id), groups, pairs };
 }
 
 export function report(summary) {
   return ['# Post-action find · loopback fixtures', '', summary.passed ? 'PASS' : 'FAIL', '',
     'The policy is scripted. Input bytes and calls were observed. Sentinel usage cannot establish model quality, token savings or cost.', '',
-    '| Set | Arm | Verified first choices | Calls | Scrolls | Input bytes |',
+    '| Set | Arm | Verified first choices | Calls | Scroll proposals | Input bytes |',
     '|---|---|---:|---:|---:|---:|',
     ...Object.entries(summary.groups).flatMap(([group, arms]) => Object.entries(arms).map(([arm, r]) =>
-      `| ${group} | ${arm} | ${r.successes}/${r.count} | ${r.calls} | ${r.scrolls} | ${r.input_bytes} |`)), ''].join('\n');
+      `| ${group} | ${arm} | ${r.successes}/${r.count} | ${r.calls} | ${r.scroll_proposals} | ${r.input_bytes} |`)), ''].join('\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const read = name => readFileSync(join(process.argv[2], name), 'utf8');
+  const {values:args, positionals} = parseArgs({allowPositionals:true, options:{
+    'self-test':{type:'boolean'}, diagnostic:{type:'boolean'}, revision:{type:'string'},
+    sha256:{type:'string'}, binary:{type:'string'},
+  }});
+  assert(positionals.length === 1 && !(args.sha256 && args.binary));
+  assert(!args.revision || args.sha256 || args.binary, 'pin a binary together with the revision');
+  const read = name => readFileSync(join(positionals[0], name), 'utf8');
   assert.equal(read('SHA256SUMS'), files.map(name => digest(read(name)) + '  ' + name + '\n').join(''));
   const manifest = JSON.parse(read('manifest.json'));
+  const expected = args.revision ? {revision:args.revision} : source();
+  expected.binary_sha256 = args.sha256 ?? digest(readFileSync(args.binary ?? builtBinary));
+  checkBuild(manifest, expected, args.diagnostic);
+  if (args.diagnostic) console.log('Diagnostic only. Build provenance is unqualified.');
   const data = Object.fromEntries(['attempts','calls','oracle'].map(name =>
     [name, read(name + '.jsonl').trim().split('\n').filter(Boolean).map(JSON.parse)]));
   const result = summarize(manifest, data);
   assert.deepEqual(result, JSON.parse(read('summary.json')));
   assert.equal(report(result), read('report.md'));
   assert(result.passed, 'fixture qualification failed');
-  if (process.argv.includes('--self-test')) {
+  if (args['self-test']) {
+    for (const field of ['revision','binary_sha256']) {
+      const changed = manifest[field].replace(/^./, c => c === 'a' ? 'b' : 'a');
+      assert.throws(() => checkBuild({...manifest, [field]:changed}, expected, args.diagnostic));
+    }
+    const clean = {...manifest, build:'cargo', dirty:false};
+    checkBuild(clean, clean, false);
+    assert.throws(() => checkBuild({...clean, dirty:true}, clean, false));
+    assert.throws(() => checkBuild({...clean, build:'external'}, clean, false));
+    const deviation = structuredClone(data);
+    const c = deviation.attempts.find(row => row.arm === 'C');
+    deviation.calls.find(call => call.id === c.id).received.action = 'scroll';
+    const offProtocol = summarize(manifest, deviation);
+    assert.deepEqual(offProtocol.protocol_failures, [c.id]);
+    assert(!offProtocol.passed);
+    assert.deepEqual(offProtocol.pairs, result.pairs);
+    assert.equal(offProtocol.groups.all.C.scroll_proposals, result.groups.all.C.scroll_proposals + 1);
     for (const mutate of [
       d => d.attempts.push(d.attempts[0]),
       d => d.attempts.reverse(),

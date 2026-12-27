@@ -2534,7 +2534,7 @@ impl MatrixPage {
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         if let Some(expression) = expression
-            && self.eval_until(expression, deadline, guard)? != true
+            && !self.input_condition_holds(expression, deadline, guard)?
         {
             return Err(failure("target semantics changed after snapshot"));
         }
@@ -3300,6 +3300,8 @@ impl MatrixPage {
                             let desired = serde_json::to_string(
                                 value.ok_or_else(|| failure("select value missing"))?,
                             )?;
+                            // The outer precondition has already checked host ancestry.
+                            // Recheck the text inline with the native selection as well.
                             let form_check = input_check.unwrap_or("true");
                             let option_match = if precondition.is_some() {
                                 "o.value===v"
@@ -3309,6 +3311,7 @@ impl MatrixPage {
                             self.begin_input("before_select", guard)?;
                             if self.eval(&format!(
                             r#"(() => {{
+                                const hosts = undefined;
                                 if (!({form_check})) return false;
                                 const e = {element};
                                 const v = {desired};
@@ -8919,3 +8922,7 @@ mod tests {
 #[cfg(test)]
 #[path = "find_browser_tests.rs"]
 mod find_browser_tests;
+
+#[cfg(test)]
+#[path = "find_performance.rs"]
+mod find_performance;

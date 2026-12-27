@@ -3,13 +3,48 @@ use super::*;
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn find_never_sends_light_text_projected_through_a_closed_slot() {
+    let page = Page::new(
+        r#"<!doctype html><label><input type="checkbox">Details</label>
+        <div style="margin-top:220vh">Shipping CLOSED_SLOT_CANARY</div>
+        <script>document.querySelector('div').attachShadow({mode:'closed'}).innerHTML =
+        '<section aria-hidden="true" inert><slot></slot></section>';</script>"#,
+    );
+    let adapter = Adapter::priorities(vec!["Check \"Details\""]);
+    let mut client = adapter.client();
+    let mut request = page.request("Inspect delivery details.", json!({}));
+    request["find"] = json!("shipping");
+    request["checks"] = json!([]);
+    let result = run(&mut client, request, &[]).result;
+    let calls = adapter.decisions.lock().unwrap();
+    assert_eq!(calls.len(), 2, "{result}");
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.to_string().contains("CLOSED_SLOT_CANARY"))
+    );
+    assert!(calls[1]["request"]["state"]["page"].get("find").is_none());
+    assert!(!result.to_string().contains("CLOSED_SLOT_CANARY"));
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn find_blocks_private_offscreen_context_before_the_next_request() {
-    // Both literals straddle inline nodes. In the second case the end of the
-    // literal is outside the provider's 320-character excerpt.
-    for (prefix, blocked) in [(0, "PRIVATE TERM"), (309, "PRIVATE   TERM")] {
+    // Check collapsed and raw inline text, then a literal crossing the
+    // excerpt edge whose final 200 NFC syllables occupy 600 source units.
+    let inline = "<span>PRIV</span>ATE   TERM";
+    let jamo = "각".repeat(200);
+    let syllables = "각".repeat(200);
+    for (prefix, tail, blocked) in [
+        (0, inline.to_owned(), "PRIVATE TERM".to_owned()),
+        (309, inline.to_owned(), "PRIVATE   TERM".to_owned()),
+        (308, format!("secret{jamo}"), format!("secret{syllables}")),
+        (308, format!("SECRET{jamo}"), format!("SECRET{syllables}")),
+        (308, format!("SECRET{jamo}"), format!("secret{syllables}")),
+    ] {
         let page = Page::new(&format!(
             r#"<!doctype html><label><input type="checkbox">Details</label>
-            <p style="margin-top:200vh">Price {}<span>PRIV</span>ATE   TERM</p>"#,
+            <p style="margin-top:200vh">Price {}{tail}</p>"#,
             "a".repeat(prefix)
         ));
         let adapter = Adapter::priorities(vec!["Check \"Details\""]);
@@ -25,8 +60,10 @@ fn find_blocks_private_offscreen_context_before_the_next_request() {
         let calls = adapter.decisions.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(calls[0]["request"]["state"]["page"].get("find").is_none());
-        assert!(!calls[0].to_string().contains("PRIVATE"));
-        assert!(!result.to_string().contains("PRIVATE"));
+        for literal in ["PRIVATE", "SECRET", "secret"] {
+            assert!(!calls[0].to_string().contains(literal));
+            assert!(!result.to_string().contains(literal));
+        }
         assert_eq!(result["artifact_ids"], json!([]));
     }
 }

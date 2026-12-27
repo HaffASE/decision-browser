@@ -35,6 +35,12 @@ the matching content before model transfer. The filter cannot identify
 arbitrary sensitive text. Search results are local to the current decision
 and are excluded from the public task result and evidence artifacts.
 
+Chrome can render light DOM text through an inaccessible slot in a closed
+shadow root. The browser checks shallow host metadata for the proposed
+matches and their captions locally. If any path is opaque or exceeds the
+metadata budget, that observation keeps the ordinary screen without search
+results. No host metadata is included in the model input.
+
 ## Model-free page extraction
 
 The optional `start_task.request.extract` path reads one page into a bounded

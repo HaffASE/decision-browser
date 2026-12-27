@@ -1,4 +1,4 @@
-((terms, viewportOnly = false) => {
+((terms, viewportOnly = false, hosts) => {
   // A separate read-only pass. Never install a resolver or assign a control ID.
   const MAX_NODES = 10000;
   const MAX_DEPTH = 128;
@@ -6,7 +6,7 @@
   const MAX_PROBES = 4096;
   const MAX_SNIPPET = 320;
   const MAX_MATCHES = 6;
-  const MAX_BYTES = 128 * 1024;
+  const MAX_BYTES = 96 * 1024;
   const STOP = Symbol('find limit');
   let visited = 0, characters = 0, probes = 0;
   const result = {coverage: 'complete', truncated: false, matches: []};
@@ -18,11 +18,11 @@
 
   // Match the body before adding a caption. A column header alone should not
   // cause every row to be selected. Keep distinct DOM records with equal text.
-  const offer = (kind, raw, label = '') => {
+  const offer = (kind, raw, sources, caption) => {
     const body = clean(raw).toWellFormed();
     if (!body) return;
     const key = fold(body);
-    const record = {kind, raw, body, key, label};
+    const record = {kind, raw, body, key, label: caption?.text || '', sources, caption};
     for (let i = 0; i < queries.length; i++) {
       const offset = key.indexOf(queries[i]);
       if (offset < 0) continue;
@@ -36,15 +36,28 @@
     (!viewportOnly || (rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth));
   const rendered = (node, start, end, parts) => {
     if (start >= end) return;
+    // Bound the number of line boxes a single layout probe may materialize.
+    if (end - start > 4096) {
+      let mid = (start + end) >>> 1;
+      if (node.data.codePointAt(mid - 1) > 0xffff) mid++;
+      rendered(node, start, mid, parts);
+      rendered(node, mid, end, parts);
+      return;
+    }
     if (++probes > MAX_PROBES) throw STOP;
     range.setStart(node, start);
     range.setEnd(node, end);
+    if (!viewportOnly) {
+      // For the document scan we only need non-empty layout, not every line box.
+      if (intersects(range.getBoundingClientRect())) parts.push(node.substringData(start, end - start));
+      return;
+    }
     const rects = Array.from(range.getClientRects());
     if (!rects.some(intersects)) return;
     // For the viewport control arm a text node may straddle a screen edge.
     let middle = start + Math.floor((end - start) / 2);
     if (middle > start && node.data.codePointAt(middle - 1) > 0xffff) middle++;
-    if (!viewportOnly || middle === end || middle === start ||
+    if (middle === end || middle === start ||
         rects.every(r => r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth)) {
       parts.push(node.substringData(start, end - start));
     } else {
@@ -70,20 +83,24 @@
   const flush = block => {
     const raw = block.parts.join('');
     block.parts.length = 0;
-    offer(block.kind, raw, block.label);
-    return raw;
+    const sources = block.sources;
+    block.sources = [];
+    offer(block.kind, raw, sources, block.label);
+    return caption(raw, sources);
   };
-  const block = (kind, label = '') => ({kind, label, parts: []});
-  const caption = text => text.length <= 96 && text.trim() ? text.toWellFormed() : '';
+  const block = (kind, label) => ({kind, label, parts: [], sources: []});
+  const caption = (text, sources) => text.length <= 96 && text.trim()
+    ? {text: text.toWellFormed(), sources} : null;
   const finishRow = (table, row) => {
     const raw = row.cells.map(cell => cell.parts.join('')).join(' | ');
+    const sources = row.cells.flatMap(cell => cell.sources);
     if (row.ambiguous) table.headers = null;
     const header = row.cells.length && row.cells.every(cell => cell.header);
     const labels = table.headers;
-    const label = !header && labels?.length === row.cells.length ? labels.text : '';
-    offer('row', raw, label);
+    const label = !header && labels?.length === row.cells.length ? labels.caption : null;
+    offer('row', raw, sources, label);
     if (header && table.headers !== null) {
-      table.headers = {length: row.cells.length, text: caption(raw)};
+      table.headers = {length: row.cells.length, caption: caption(raw, sources)};
     }
   };
   // Repeated short, similarly shaped panels often have one child for the
@@ -103,7 +120,9 @@
     if (node.nodeType === Node.TEXT_NODE) {
       characters += node.length;
       if (characters > MAX_TEXT) throw STOP;
+      const before = parent.block.parts.length;
       rendered(node, 0, node.length, parent.block.parts);
+      if (hosts && before !== parent.block.parts.length) parent.block.sources.push(node);
       return;
     }
     if (!(node instanceof Element)) return;
@@ -175,9 +194,9 @@
     if (state.block === parent.block) {
       if (boundary) state.block.parts.push(' ');
     } else if (state.block.kind !== 'cell') {
-      const raw = flush(state.block);
+      const title = flush(state.block);
       if (heading) {
-        parent.heading = caption(raw);
+        parent.heading = title;
         parent.block.label = parent.heading;
       }
     }
@@ -211,10 +230,34 @@
     const anchor = Math.min(high, low + offset);
     return anchor > 0 && body.codePointAt(anchor - 1) > 0xffff ? anchor - 1 : anchor;
   };
-  // A blocked literal can be up to 256 Unicode scalars. For an exposed
-  // edge keep at least 255 neighbours (up to two UTF-16 units per scalar).
-  const halo = (text, start, end) =>
-    text.slice(Math.max(0, start - 510), end + 510).toWellFormed();
+  // Take 255 scalar neighbours in each representation independently. NFC
+  // can contract three Hangul jamo into one syllable after the snippet edge.
+  const halo = (text, start, end) => {
+    const left = [...text.slice(Math.max(0, start - 510), start)].slice(-255).join('');
+    const right = [...text.slice(end, end + 510)].slice(0, 255).join('');
+    return (left + text.slice(start, end) + right).toWellFormed();
+  };
+  const privacyWindows = (body, key, start, end) => {
+    const nfc = body.normalize('NFC');
+    if (!start && end === body.length) return [nfc, key];
+    if (/^[\x00-\x7f]*$/.test(body)) return [halo(nfc, start, end), halo(key, start, end)];
+    // Include the complete graphemes touching either edge, then verify
+    // transformed offsets against the whole record before trusting them.
+    const segments = new Intl.Segmenter().segment(body);
+    const last = segments.containing(end - 1);
+    start = segments.containing(start).index;
+    end = last.index + last.segment.length;
+    if (end - start > MAX_BYTES) return null;
+    const parts = [body.slice(0, start), body.slice(start, end), body.slice(end)];
+    const composed = parts.map(part => part.normalize('NFC'));
+    if (composed.join('') !== nfc) return null;
+    const folded = composed.map(part => part.toLowerCase().normalize('NFC'));
+    // Default lowercasing may choose a different final sigma at a cut.
+    // Its width is unchanged. Always read actual letters from the full key.
+    if (folded.join('').replace(/ς/g, 'σ') !== key.replace(/ς/g, 'σ')) return null;
+    return [halo(nfc, composed[0].length, nfc.length - composed[2].length),
+      halo(key, folded[0].length, key.length - folded[2].length)];
+  };
   const sourceWindow = (raw, body, start, end) => {
     if (raw.length !== body.length) {
       // Invert whitespace collapsing once, retaining full runs at the edges.
@@ -240,14 +283,42 @@
       end = anchor + after.slice(0, room - left).join('').length;
     }
     const text = body.slice(start, end);
-    if (!fold(text).includes(term)) return null;
+    const hit = fold(text);
+    if (!hit.includes(term)) return null;
     if (start || end !== body.length) result.truncated = true;
-    // Only kind and text are model-facing. Retain both representations around
-    // each exposed edge for the host's blocked-literal check (up to 256 scalars).
+    const margins = privacyWindows(body, key, start, end);
+    if (!margins) return null;
+    const [nfc, folded] = margins;
     const local = prefix + halo(body, start, end);
-    return {kind, text: prefix + text,
+    const shown = prefix + text;
+    const checks = new Set([local, prefix.normalize('NFC') + nfc, fold(prefix) + folded,
+      shown.normalize('NFC'), fold(shown)]);
+    return {hit, item: {kind, text: shown,
       raw: (label ? label + ' — ' : '') + sourceWindow(raw, body, start, end),
-      normalized: local + '\n' + fold(local)};
+      normalized: [...checks].join('\n')}};
+  };
+  // A light child of a closed root has assignedSlot === null, even under an
+  // inert slot. Ask Chrome to attest only the ancestry of the selected text.
+  // Shallow CDP descriptors carry attributes. Reserve at most 32 KiB locally
+  // for those descriptors and suppress the projection if proof won't fit.
+  const checked = new WeakSet();
+  let metadata = 32 * 1024;
+  const attest = source => {
+    for (let el = source; el && !checked.has(el);
+      el = el.assignedSlot || el.parentNode || (el instanceof ShadowRoot && el.host)) {
+      checked.add(el);
+      if (!(el instanceof HTMLElement) || el.shadowRoot) continue;
+      if (!/^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(el.localName)
+          && !el.localName.includes('-')) continue;
+      metadata -= 640 + 6 * el.localName.length;
+      if (metadata < 0 || el.attributes.length > 128) return false;
+      for (const attribute of el.attributes) {
+        metadata -= 8 + 6 * (attribute.name.length + attribute.value.length);
+        if (metadata < 0) return false;
+      }
+      hosts.add(el);
+    }
+    return true;
   };
   const selected = new Map();
   const encoder = new TextEncoder();
@@ -262,18 +333,23 @@
         result.truncated = true;
         continue;
       }
-      const item = excerpt(candidate);
-      if (!item) {
+      const window = excerpt(candidate);
+      if (!window) {
         result.coverage = 'partial';
         continue;
       }
+      const {hit, item} = window;
       const size = encoder.encode(JSON.stringify(item)).length + 1;
       if (bytes + size > MAX_BYTES) {
         result.truncated = true;
         continue;
       }
+      if (hosts && (!candidate.record.sources.every(attest)
+          || (candidate.record.caption && !candidate.record.caption.sources.every(attest)))) {
+        return null;
+      }
       bytes += size;
-      windows.push(fold(item.text));
+      windows.push(hit);
       selected.set(candidate.record, windows);
       result.matches.push(item);
     }

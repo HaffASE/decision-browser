@@ -27,6 +27,47 @@ fn texts(observation: &Value) -> Vec<&str> {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn find_keeps_a_distant_price_even_if_the_heading_also_matches() -> BrowserResult<()> {
+    with_page(|page| {
+        page.eval(
+            r#"document.body.innerHTML = '<h2>Shipping</h2><p>Price varies. ' +
+            'x'.repeat(800) + ' Shipping $5.</p>'; true"#,
+        )?;
+        let result = search(page, &["price", "shipping"])?;
+        assert!(
+            texts(&result)
+                .iter()
+                .any(|text| text.contains("Shipping $5")),
+            "{result}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_closed_ancestry_invalidates_a_previously_public_caption() -> BrowserResult<()> {
+    with_page(|page| {
+        page.eval(
+            r#"document.body.innerHTML = '<h2>Account reference</h2><p>Shipping $5</p>'; true"#,
+        )?;
+        let result = search(page, &["shipping"])?;
+        assert_eq!(texts(&result), ["Account reference — Shipping $5"]);
+        page.bind_find(&result);
+        assert!(page.find_is_current(&|| Ok(()))?);
+        page.eval(
+            r#"document.querySelector('h2').attachShadow({mode:'closed'}).innerHTML =
+            '<slot aria-hidden="true"></slot>'; true"#,
+        )?;
+        assert!(!page.find_is_current(&|| Ok(()))?);
+        page.snapshot()?;
+        assert!(page.find_observation().is_none());
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn find_reads_offscreen_rows_without_moving_focus_scroll_or_controls() -> BrowserResult<()> {
     with_page(|page| {
         page.eval(
@@ -302,6 +343,25 @@ fn find_invalidates_action_approval_when_only_the_offscreen_price_changes() -> B
                 .is_err()
         );
         assert!(!page.input_started());
+        assert_eq!(page.eval("clicks")?, 0);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_stops_before_press_if_hover_closes_the_price_slot() -> BrowserResult<()> {
+    with_page(|page| {
+        let base = bind_first_price(page)?;
+        let target = base["choices"][0]["id"].as_str().unwrap();
+        page.eval(
+            r#"document.querySelector('#choose').addEventListener('mouseover', () => {
+            document.querySelector('#first').attachShadow({mode:'closed'}).innerHTML =
+                '<slot aria-hidden="true"></slot>';
+        }); true"#,
+        )?;
+        assert!(page.act("click", target, None).is_err());
+        assert!(page.input_started());
         assert_eq!(page.eval("clicks")?, 0);
         Ok(())
     })

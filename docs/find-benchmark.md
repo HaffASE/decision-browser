@@ -2,15 +2,16 @@
 
 This comparison runs the real stdio server and an isolated Chrome. A scripted HTTP provider reads the actual choices and page projection. It has no access to fixture answers. Its token counts are fixed sentinels. This test measures the number and size of requests needed by that policy. **It cannot establish token savings, cost or success rates for a hosted model.**
 
-Build an instrumented binary separately from the release build. Set `DECISION_BROWSER_CHROME` to the installed Chrome executable, and choose a new output directory for every run.
+Run from a clean checkout. The driver builds the instrumented binary with Cargo using the lockfile and the `find-benchmark` feature. Set `DECISION_BROWSER_CHROME` to the installed Chrome executable, and choose a new output directory for every run.
 
 ```sh
-cargo build --locked --bin decision-browser --features find-benchmark
 node scripts/find-benchmark.mjs --mode fixture --out target/find-smoke
 node scripts/find-verify.mjs target/find-smoke --self-test
 ```
 
-The default smoke test uses one shipping task, three arms and one round. Add `--rounds 2` for the other price and a different button order. Run the full local schedule with `--cases all --rounds 3`. This means 36 fixture variants × 3 rounds × 3 arms = 324 attempts with one script. For a smaller set use a comma-separated list such as `--cases delivery-0,table-1,catalog-2,guide-3,screen-4,noise-5`. Use `--seed` to select a schedule before running. To repeat a manifest exactly, use `--manifest target/find-smoke/manifest.json` with a new `--out` directory and the same build. The driver rejects a changed manifest. `--binary` selects an alternative path to the instrumented build.
+The default smoke test uses one shipping task, three arms and one round. Add `--rounds 2` for the other price and a different button order. Run the full local schedule with `--cases all --rounds 3`. This means 36 fixture variants × 3 rounds × 3 arms = 324 attempts with one script. For a smaller set use a comma-separated list such as `--cases delivery-0,table-1,catalog-2,guide-3,screen-4,noise-5`. Use `--seed` to select a schedule before running. To repeat a manifest exactly, use `--manifest target/find-smoke/manifest.json` with a new `--out` directory and the same build. The driver rejects a changed manifest. The manifest records the Git revision, working tree status, source digest, executable hash and hashes of the measurement scripts. The verifier compares these with the checkout containing the scripts and `target/debug/decision-browser`. Keep results in an ignored directory or outside the checkout.
+
+For offline verification with the original scripts, pass independently recorded `--revision COMMIT --sha256 BINARY_SHA256` or `--revision COMMIT --binary PATH` to the verifier. Pins copied from the report itself provide no independent check. A dirty run or an externally supplied driver `--binary PATH` requires the verifier's `--diagnostic` flag and cannot qualify a build.
 
 | Arm | Input after the first action |
 |---|---|
@@ -18,8 +19,30 @@ The default smoke test uses one shipping task, three arms and one round. Add `--
 | B | Search limited to visible text ranges in that viewport |
 | C | Search the loaded document, including offscreen text |
 
-The measurement feature enables arm B only in this local build. The driver starts a fresh server and isolated browser for each attempt. It sets an explicit local endpoint without inheriting provider credentials. A single page address is used throughout the schedule. Each triple shares the page, goal, answer rule and budgets. The driver varies the order across the six permutations. A checkbox reveals the contents and opens a fixed panel. The scripted provider can scroll in search of a fact. The page sends native changes to an independent server that validates the selection and updates the completion marker. A pass requires a verified result with one disclosure and one correct choice, a matching transport ledger and no extra action. Static offscreen targets require the fact in the second C request and at least one scroll in A and B. The screen and noise controls check visible facts and missing or misleading terms.
+The measurement feature enables arm B only in this local build. The driver starts a fresh server and isolated browser for each attempt. It sets an explicit local endpoint without inheriting provider credentials. A single page address is used throughout the schedule. Each triple shares the page, goal, answer rule and budgets. The driver varies the order across the six permutations. A checkbox reveals the contents and opens a fixed panel. The scripted provider can scroll in search of a fact. The page sends native changes to an independent server that validates the selection and updates the completion marker. Task success requires a verified result with one disclosure and one correct first choice. Protocol qualification also checks the ledger and expected sequence. A correct choice after unexpected scrolling still counts toward success and fails qualification. Scroll and wait counts reflect proposals. Terminal diagnostics use bounded stage and error labels. Static offscreen targets require the fact in the second C request and at least one scroll in A and B. The screen and noise controls check visible facts and missing or misleading terms.
 
 The output includes the schedule and build hashes in `manifest.json`, browser and task results in `attempts.jsonl`, paired transport events and independent HTTP measurements in `calls.jsonl`, and native input events in `oracle.jsonl`. The verifier recomputes `summary.json` and `report.md`, checks checksums, verifies the first request is identical within each triple, and checks the actual fact location against the transport log. `--self-test` rejects corrupted evidence and a wrong initial choice followed by correction. The summary keeps failed and unverified attempts in the denominator, reports calls spent on those attempts, and counts paired gains and losses separately from pairs where both succeeded. Missing or inconsistent transport records invalidate qualification. Interrupted output cannot pass. The journals omit raw payloads. Elapsed task time excludes MCP startup. Provider time and byte counts include each actual scripted call. Keep the benchmark binary separate from normal installations.
 
 The fixture variants share templates. Do not treat them as independent samples of websites. A hosted comparison requires its own authorized budget, pinned providers, additional independent scenarios, complete API usage and paired analysis of successes and failures. The local command cannot invoke that campaign.
+
+## Browser read overhead
+
+Run the following on an idle machine with Chrome. Each size gets 30 paired
+readings in alternating order after warm-up. The test reports median and p95
+microseconds for a baseline read, a read with search, a separate freshness
+check and their sum. It also exercises the cancellation guard. Investigate
+timeouts or a p95 increase over 50 ms before drawing a performance conclusion.
+Keep the load and Chrome version with the results.
+
+```sh
+cargo test --locked --features find-benchmark --lib find_performance_paired_chrome_reads \
+  -- --ignored --nocapture --test-threads=1
+```
+
+## Proposed hosted study
+
+Obtain a separate budget and preregister independent tasks, model routes, versions, limits, seeds and thresholds. Run a disjoint pilot of 6 tasks × 3 models × 3 arms = 54 attempts to check billing data and feasibility. Exclude the pilot from the main 36 tasks (24 targets and 12 controls) × 3 rounds × 3 models × 3 arms = 972 attempts. Balance all six arm orders within each family. Reset browser and server state between attempts and hold the page, goal, checks and budgets fixed within each triple.
+
+Report A, B and C separately for each model and task set. Use every scheduled attempt, including failures and timeouts. Measure mean provider input plus output tokens (T), mean actual requests including helpers and errors (K), and independently verified first-choice success rate (S). Report input, output and cache fields separately, avoid double counting cache and never replace missing usage with zero. Show paired wins, losses, joint successes and failures, joint-success token changes and total calls per success. Incomplete runs or usage cannot support a savings claim.
+
+For the primary C versus A comparison, equally weight the three models' relative T and K changes and S changes in percentage points. Compute 95% intervals from 10,000 seeded bootstrap samples of whole scenarios within each family, keeping all arms, models and rounds together. On targets require T down at least 10% with its upper change bound below zero, K and calls per success no higher, S no lower with its lower change bound at least −3 points, and no T increase on jointly successful pairs. Require nonempty pairs. For each model require no K increase or S decrease on either set, and at most 5% T growth on controls. To attribute gains to coverage, compare C with B across 12 prespecified distant targets. Require better K or S without worsening the other and a correct C choice with a fact present only in C at the first shared post-action observation.

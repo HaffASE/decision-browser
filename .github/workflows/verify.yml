@@ -86,7 +86,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --features find-benchmark --lib provider::find_metrics
-          cargo build --locked --features find-benchmark --bin decision-browser
+          cargo test --locked --features find-benchmark --lib find_performance_paired_chrome_reads \
+            -- --ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/native-evidence/find-performance.log"
           out="$RUNNER_TEMP/native-evidence/find"
           cases=delivery-0
           if [[ "$RUNNER_OS" == Linux ]]; then cases=all; fi

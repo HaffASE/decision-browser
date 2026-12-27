@@ -10,12 +10,23 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { cases, decide, digest, limits, scenario, schedule } from './find-fixtures.mjs';
-import { files, report, summarize, tools } from './find-verify.mjs';
+import { builtBinary, files, report, root, source, summarize, tools } from './find-verify.mjs';
 
 const options = Object.fromEntries(['mode','manifest','binary','out','seed','cases','rounds'].map(key => [key, { type:'string' }]));
 const { values:args } = parseArgs({ options });
 assert(args.mode === 'fixture' && args.out, 'Use --mode fixture --out NEW_DIRECTORY');
-const binary = realpathSync(args.binary ?? 'target/debug/decision-browser');
+const provenance = source();
+if (!args.binary) {
+  const output = execFileSync('cargo', ['build', '--locked', '--features', 'find-benchmark', '--bin', 'decision-browser',
+    '--target-dir', 'target', '--message-format=json-render-diagnostics'],
+  {cwd:root, encoding:'utf8', stdio:['ignore', 'pipe', 'inherit'], maxBuffer:16 * 1024 * 1024});
+  const artifact = output.trim().split('\n').map(JSON.parse).find(entry =>
+    entry.reason === 'compiler-artifact' && entry.target.name === 'decision-browser' && entry.executable);
+  assert(artifact && realpathSync(artifact.executable) === realpathSync(builtBinary), 'unexpected Cargo executable');
+  assert.deepEqual(source(), provenance, 'source changed during build');
+}
+const binary = realpathSync(args.binary ?? builtBinary);
+if (args.binary || provenance.dirty) console.warn('Diagnostic run. Qualification requires a clean Cargo build.');
 const chrome = realpathSync(process.env.DECISION_BROWSER_CHROME);
 const path = name => join(args.out, name);
 const write = (name, text) => writeFileSync(path(name), text);
@@ -25,7 +36,7 @@ const manifest = {
   chrome:execFileSync(chrome, ['--version'], {encoding:'utf8'}).trim(),
   chrome_sha256:digest(readFileSync(chrome)), binary_sha256:digest(readFileSync(binary)),
   platform:process.platform, arch:process.arch, node:process.version,
-  revision:execFileSync('git', ['rev-parse','HEAD'], {encoding:'utf8'}).trim(),
+  ...provenance, build:args.binary ? 'external' : 'cargo',
   seed:Number(args.seed ?? prior?.seed ?? 20261227), rounds:Number(args.rounds ?? prior?.rounds ?? 1),
   selected:args.cases === 'all' ? cases : args.cases?.split(',') ?? prior?.selected ?? ['delivery-0'],
 };
@@ -40,7 +51,7 @@ function record(name, row) {
   journal[name].push(row);
 }
 
-async function serve(handler) {
+async function serve(kind, handler) {
   const server = createServer(async (req, res) => {
     try {
       let body = '';
@@ -54,6 +65,7 @@ async function serve(handler) {
       res.end(data);
     } catch {
       trial.invalid = true;
+      trial.error ??= kind + '_request';
       res.writeHead(400).end();
     }
   });
@@ -63,7 +75,7 @@ async function serve(handler) {
 }
 
 let trial;
-const page = await serve((req, body) => {
+const page = await serve('page', (req, body) => {
   if (req.method === 'GET' && req.url === '/') {
     trial.visits++;
     return ['text/html', trial.fixture.html];
@@ -77,7 +89,7 @@ const page = await serve((req, body) => {
   return ['text/plain', action === trial.fixture.expected ? 'accepted' : 'pending'];
 });
 
-const provider = await serve((req, body) => {
+const provider = await serve('provider', (req, body) => {
   assert(!req.headers.authorization && req.method === 'POST' && req.url === '/v1/systemone');
   const payload = JSON.parse(body);
   const { action, response } = decide(payload);
@@ -106,10 +118,14 @@ async function run(row, dir, log) {
   const start = performance.now();
   const proc = spawn(binary, ['serve','--admission','task_scope'], {env, stdio:['pipe','pipe','ignore']});
   const closed = once(proc, 'close');
-  const timer = setTimeout(() => proc.kill(), (limits.max_seconds + 15) * 1000);
+  const timer = setTimeout(() => {
+    trial.error = 'harness_timeout';
+    proc.kill();
+  }, (limits.max_seconds + 15) * 1000);
   const lines = createInterface({input:proc.stdout})[Symbol.asyncIterator]();
   let id = 0;
   async function rpc(method, params) {
+    trial.stage = params.name ?? 'initialize';
     proc.stdin.write(JSON.stringify({jsonrpc:'2.0', method, params, id:++id}) + '\n');
     const reply = JSON.parse((await lines.next()).value);
     assert(reply.id === id && reply.result && !reply.result.isError);
@@ -135,6 +151,12 @@ async function run(row, dir, log) {
     row.functional = result.functional;
     row.reobservations = result.evidence.filter(e => e === 'recovery:observe_and_repropose').length;
     row.reason = result.reason;
+    if (row.terminal !== 'verified') {
+      const diagnostic = result.evidence.find(entry =>
+        /^(?:browser:stage=[a-z_]{1,48} code=[a-z_]{1,64}|budget:exhausted=[a-z_+]{1,48})$/.test(entry));
+      row.diagnostic = diagnostic ?? 'unclassified';
+    }
+    trial.stage = 'shutdown';
   } finally {
     proc.stdin.end();
     const [exit] = await closed;
@@ -144,6 +166,7 @@ async function run(row, dir, log) {
 }
 
 async function attempt(spec) {
+  assert.equal(digest(readFileSync(binary)), manifest.binary_sha256, 'binary changed during run');
   const dir = mkdtempSync(join(tmpdir(), 'find-'));
   const log = resolve(dir, 'transport.jsonl');
   trial = { fixture:scenario(spec, manifest.seed), events:[], observed:[], visits:0, invalid:false };
@@ -152,7 +175,9 @@ async function attempt(spec) {
     await run(row, dir, log);
   } catch {
     trial.invalid = true;
+    trial.error ??= 'harness_' + (trial.stage ?? 'spawn');
   } finally {
+    if (trial.error) row.diagnostic = trial.error;
     const events = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
     for (let i = 0; i < Math.max(events.length / 2, trial.observed.length); i++) {
       record('calls', {id:row.id, start:events[2*i] ?? null, end:events[2*i+1] ?? null,
@@ -161,7 +186,7 @@ async function attempt(spec) {
     record('oracle', {id:row.id, events:trial.events, expected:trial.fixture.expected,
       visits:trial.visits, invalid:trial.invalid});
     record('attempts', row);
-    console.log(row.id, row.name, row.arm, row.terminal, row.reason ?? '', trial.observed.length);
+    console.log(row.id, row.name, row.arm, row.terminal, row.reason ?? '', row.diagnostic ?? '', trial.observed.length);
     rmSync(dir, {recursive:true, force:true});
   }
 }
