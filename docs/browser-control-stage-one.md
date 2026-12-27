@@ -105,6 +105,11 @@ transport and accounts for its response.
 
 ### Readiness after fill and select
 
+This candidate is enabled only in internal Rust test builds.
+[The release comparison](benchmarks/2026-12-27-action-readiness-p1/README.md)
+found a missing result on macOS. Ordinary builds retain the previous UI
+and network waits. No task, page or environment option enables the candidate.
+
 In simple navigation, an ordinary native `fill` or `select` without an
 action approval can reuse one quiet interval for its next snapshot. The
 browser tracks main-frame Fetch and XHR GETs from before focus. It samples
@@ -124,8 +129,11 @@ that interval once and drains the event queue again.
 Ambiguous activity or a lost signal preserves the ordinary two 150 ms
 intervals, after the UI poll and at the next snapshot. A linked result
 can keep the browser waiting for rendering up to 1,000 ms from dispatch
-completion, even after a successful GET. After both intervals a stable
-result can be read while a GET is still open. The browser tracks at most
+completion, even after a successful GET. The browser can take the first
+sample near the end of the second interval. It still requires a matching
+sample after the interval and discards the pair if the network revision
+changes. A write restarts the entire quiet interval. After both intervals
+a stable result can be read while a GET is still open. The browser tracks at most
 64 read chains per action. Overflow disables acceleration. The soft limit
 never extends the three-second settlement budget or the task deadline.
 Mandatory writes, origin filtering and document checks still apply.

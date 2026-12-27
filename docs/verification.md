@@ -177,6 +177,12 @@ live-model matrix.
 
 ## Action readiness acceptance
 
+The archived comparison candidate is `301881bb4b8a8c635380d696ec408fb9f0e4b43d`.
+It failed qualification. Later ordinary builds keep the original behavior.
+For a reproduction, use that exact candidate checkout for both release
+comparisons. A unit test build exercises the internal path regardless of
+the production switch. A new release candidate must pass a fresh full run.
+
 Run the [17 variants](browser-scenarios.md#action-readiness-ab) separately
 on Linux and macOS with Rust 1.100.0, a sandboxed Chrome and Node.js with
 global `WebSocket` support. Use an idle host and one browser at a time.
@@ -299,6 +305,18 @@ Check source revisions and executable hashes against both UI builds.
 "$b/examples/ui_settle_ab" compare "$a/examples/ui_settle_ab" \
   "$b/examples/ui_settle_ab" "$results/ui" 10 150 || test -s "$results/ui/report.json"
 node scripts/verify-action-readiness.mjs --ui "$results/ui/report.json"
+```
+
+To recompute the [archived comparison](benchmarks/2026-12-27-action-readiness-p1/README.md)
+from its recorded inputs, run the following from the repository root.
+This checks the frozen driver and verifier digests. Use the source revision
+that contains the report if either script has since changed.
+The recorded macOS observation failure produces exit code 1 after the
+archive checks complete. The [recovery record](benchmarks/2026-12-27-action-readiness-p1/validation.md#incomplete-observation-in-the-repeat)
+describes how the original journals and the updated reporting code are verified.
+
+```bash
+node docs/benchmarks/2026-12-27-action-readiness-p1/verify.mjs
 ```
 
 ## Native archive lifecycle

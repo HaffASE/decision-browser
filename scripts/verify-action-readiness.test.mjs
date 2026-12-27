@@ -83,6 +83,25 @@ test('failed requests count even when timing samples are excluded', () => {
   }
 });
 
+test('cancelling the second GET is reportable and can never qualify a pair', () => {
+  const data = dataset();
+  const [,attempts,calls,events] = data;
+  const row = attempts.find(a=>a.case==='G3-reverse' && a.side==='B');
+  const cancel = events.find(e=>e.id===row.id && e.kind==='get2-end');
+  cancel.kind = 'get2-cancel';
+  // Even a forged success with a useful final decision must fail the event oracle.
+  assert.deepEqual(summarize(...data).failures,[row.id+':outcome']);
+  Object.assign(row,{success:false,oracle:false,status:'failed',usage:1});
+  calls.splice(calls.findIndex(c=>c.id===row.id && c.choice==='done'),1);
+  const result = summarize(...data);
+  assert.equal(result.passed,false);
+  assert(result.failures.includes(row.id+':observation timing'));
+  assert.equal(result.byCase[row.case].n,19);
+  assert.equal(result.byCase[row.case].B.http,39);
+  cancel.kind = 'unknown';
+  assert.throws(()=>summarize(...data),/invalid event/);
+});
+
 function save(dir, [manifest,attempts,calls,events], summary) {
   const jsonl = rows => rows.map(v => JSON.stringify(v)).join('\n') + '\n';
   const files = {'manifest.json':JSON.stringify(manifest),'attempts.jsonl':jsonl(attempts),

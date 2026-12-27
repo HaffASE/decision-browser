@@ -155,6 +155,26 @@ async function runTask(row, dir, endpoint, page, now) {
     row.endMs = now();
     row.usage = result.usage.calls;
     row.steps = result.usage.steps;
+    if (result.terminal !== 'completed_unverified') {
+      // Print only fixed labels after the task. Never copy raw evidence, URLs or errors.
+      const flags = [
+        'browser:input_may_have_been_dispatched','browser:input_phase=completed',
+        'browser:input_phase=before_insert_text','browser:input_phase=before_select',
+        'browser:settlement:quiet_window','browser:settlement:guard_command',
+        'browser:stage=cdp_ready code=endpoint_timeout',
+        'browser:stage=action_dispatch code=dispatch_failed',
+        'browser:stage=action_settlement code=ui_settlement_failed',
+        'browser:stage=action_settlement code=network_settlement_failed',
+        'browser:stage=action_settlement code=network_settlement_timeout',
+        'browser:stage=action_settlement code=network_guard_failed',
+        'browser:stage=action_observation code=snapshot_failed',
+        'browser:stage=action_observation code=network_guard_failed',
+      ].filter(label => Array.isArray(result.evidence) && result.evidence.includes(label));
+      const terminal = ['failed','outcome_unknown','cancelled'].find(v=>v===result.terminal);
+      const reason = ['action_outcome_unknown','execution_failed','budget_limit','cancelled']
+        .find(v=>v===result.reason);
+      console.error('Failure',row.id,terminal ?? 'other',reason ?? 'other',...flags);
+    }
     assert(!pending_proposal && result.terminal === 'completed_unverified');
     if (link) assert.equal(result.last_url, new URL('/details', page).href);
   } finally {

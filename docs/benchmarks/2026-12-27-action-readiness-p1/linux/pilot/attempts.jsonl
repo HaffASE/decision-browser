@@ -1,0 +1,17 @@
+{"id":1,"case":"F1","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":21.674583000000098,"endMs":1571.454084,"closeMs":1572.195251}
+{"id":2,"case":"F2-0","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":4.522042000000056,"endMs":1211.7539590000001,"closeMs":1212.3427500000003}
+{"id":3,"case":"F2-120","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":11.408917000000201,"endMs":1224.4853749999997,"closeMs":1224.9907090000002}
+{"id":4,"case":"F3","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":5.1411669999997684,"endMs":963.2028759999994,"closeMs":964.1054589999994}
+{"id":5,"case":"G1","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":3,"steps":2,"status":"ok","startMs":14.671833999999762,"endMs":1864.8601259999996,"closeMs":1866.4010839999992}
+{"id":6,"case":"G2","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":3,"steps":2,"status":"ok","startMs":13.690874999999323,"endMs":1844.7366670000001,"closeMs":1845.3347509999994}
+{"id":7,"case":"G3","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":3,"steps":2,"status":"ok","startMs":11.41675000000032,"endMs":1729.3385010000002,"closeMs":1729.8669590000009}
+{"id":8,"case":"G3-reverse","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":3,"steps":2,"status":"ok","startMs":15.47570799999994,"endMs":1701.2080010000009,"closeMs":1702.237876000001}
+{"id":9,"case":"G4","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":8.447249999999258,"endMs":1103.1218339999996,"closeMs":1103.5732919999991}
+{"id":10,"case":"G5","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":3,"steps":2,"status":"ok","startMs":5.247292000000016,"endMs":1525.6712929999994,"closeMs":1537.484751}
+{"id":11,"case":"G6","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":7.699542000000292,"endMs":1194.3223340000022,"closeMs":1194.873501}
+{"id":12,"case":"N1","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":9.190333999998984,"endMs":1134.9873340000013,"closeMs":1135.8071679999994}
+{"id":13,"case":"N2","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":6.6224160000019765,"endMs":997.7042920000022,"closeMs":998.7997920000016}
+{"id":14,"case":"N3","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":5.5868329999975685,"endMs":995.1588329999977,"closeMs":995.6027499999982}
+{"id":15,"case":"C1","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":3,"steps":1,"status":"ok","startMs":4.269208999998227,"endMs":839.3088339999995,"closeMs":839.7302089999976}
+{"id":16,"case":"C2","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":4.196583000000828,"endMs":836.3354580000014,"closeMs":836.7627500000017}
+{"id":17,"case":"C2-spa","round":1,"side":"A","observe":true,"oracle":true,"success":true,"usage":2,"steps":1,"status":"ok","startMs":6.211875000000873,"endMs":1269.8443750000006,"closeMs":1270.3830420000013}

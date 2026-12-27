@@ -75,6 +75,9 @@ operating systems. See [the A/B build and verification procedure](verification.m
 
 ## Action readiness A/B
 
+The [recorded candidate](benchmarks/2026-12-27-action-readiness-p1/README.md)
+did not qualify for release. Production builds use the previous wait strategy.
+
 The [loopback fixtures](../scripts/action-readiness-fixtures.mjs) exercise
 the [simple isolated path](browser-control-stage-one.md#readiness-after-fill-and-select)
 through MCP with no requested checks. A local adapter chooses from the

@@ -136,7 +136,7 @@ const requests = {
   N3: ['get1-start','get1-cancel'],
   C2: ['details'],
 };
-const network = new Set(['document','favicon',...Object.values(requests).flat()]);
+const network = new Set(['document','favicon','get2-cancel',...Object.values(requests).flat()]);
 const allowedEvents = new Set([...network,...Object.values(dom).flat(),'select','invalid','unexpected']);
 
 function effects(name, events, observe) {

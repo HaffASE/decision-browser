@@ -1,0 +1,96 @@
+{
+  "candidate": "301881bb4b8a8c635380d696ec408fb9f0e4b43d",
+  "rust": {
+    "macos": {
+      "passed": 665,
+      "failed": [
+        "supplied_fill_allows_combobox_expansion_on_focus"
+      ]
+    },
+    "linux": {
+      "passed": 665,
+      "failed": [
+        "navigation_reveal_rechecks_the_link_and_requires_a_new_click_decision"
+      ]
+    }
+  },
+  "passedOnBoth": {
+    "required": [
+      "resuming_settlement_drains_queued_writes_and_restarts_quiet_time",
+      "short_probe_handles_guarded_network_events_before_its_response",
+      "navigation_snapshot_reobserves_a_write_completed_during_the_read",
+      "simple_wheel_keeps_the_ui_probe_for_a_deferred_scroll",
+      "simple_input_waits_for_a_post_started_during_the_decision",
+      "simple_decision_services_paused_requests_and_still_rejects_a_stale_finish",
+      "t15_select_unable_preserves_original_provider_call_limit",
+      "lost_native_release_reply_never_replays_the_action"
+    ],
+    "readLedger": [
+      "ambiguous_and_overflowing_reads_never_allow_acceleration",
+      "denial_missing_pause_and_reused_ids_cannot_certify_a_read",
+      "either_order_preserves_terminal_revision_and_does_not_count_old_reads",
+      "failure_does_not_mask_the_remaining_xhr",
+      "mandatory_events_still_block_and_disqualify_reuse",
+      "only_main_frame_gets_contribute_to_the_action_wait"
+    ],
+    "race": [
+      "input_snapshot_bounds_streaming_get_and_ignores_completion_after_cutoff",
+      "input_snapshot_does_not_restart_expired_advisory_get_budget",
+      "input_snapshot_falls_back_for_oversized_state",
+      "input_snapshot_falls_back_for_truncated_depth",
+      "input_snapshot_falls_back_for_truncated_text",
+      "input_snapshot_keeps_unlinked_fields_on_the_normal_document_check",
+      "input_snapshot_needs_the_full_quiet_interval",
+      "input_snapshot_post_during_prime_restarts_the_full_quiet_interval",
+      "input_snapshot_post_inside_ui_poll_restarts_the_whole_window",
+      "input_snapshot_primes_progress_before_the_second_quiet_interval_ends",
+      "input_snapshot_rechecks_a_get_completed_inside_the_read",
+      "input_snapshot_rechecks_a_get_drained_after_the_second_progress_reply",
+      "input_snapshot_rechecks_visible_dom_without_network",
+      "input_snapshot_rejects_lost_readiness_despite_identical_dom",
+      "input_snapshot_rejects_same_loader_replaced_frame_after_inspection",
+      "input_snapshot_requires_a_new_pair_after_progress_timeout",
+      "input_snapshot_requires_a_new_pair_when_get_finishes_during_progress",
+      "input_snapshot_revokes_credit_for_post_completed_inside_first_sample",
+      "input_snapshot_shares_one_retry_between_dom_and_writes",
+      "input_snapshot_waits_for_a_get_racing_observer_cleanup"
+    ],
+    "timing": [
+      "action_timing_overlap_and_ablation",
+      "action_timing_pending_get_preserves_both_windows",
+      "action_timing_quiet_credit_is_single_use"
+    ],
+    "safety": [
+      "approval_identity_rejects_a_replaced_node_and_same_url_reload",
+      "approval_identity_rejects_replacement_after_revalidation_and_after_hover",
+      "product_response_policy_blocks_workers_popups_and_foreign_sockets",
+      "cancellation_prevents_send_before_browser_service_returns",
+      "cancellation_during_provider_selection_stops_before_input_and_cleans_up",
+      "cancellation_after_action_approval_prevents_dispatch",
+      "task_scope_requires_the_recorded_origin_and_ordinary_classification",
+      "simple_link_reserves_two_section_visits_and_done_at_the_call_limit",
+      "guarded_network_settlement_cancels_with_an_incomplete_effect",
+      "initial_redirect_needs_approval_and_proof_from_the_same_loader",
+      "accepted_action_expires_during_guarded_revalidation_without_fixture_events",
+      "task_scope_confirmation_rejects_stale_identifiers_and_late_or_cancelled_answers",
+      "undispatched_recovery_excludes_cancellation_expiry_and_network_failures"
+    ],
+    "node": [
+      "an abandoned isolated-world probe expires without deleting a later probe",
+      "action readiness binds the visible result to input and retains its generation",
+      "all readiness pages parse and expose exactly their expected HTTP effects",
+      "additional action-like requests fail the oracle and never export their URL",
+      "S1 hidden input and blocked second origin",
+      "S2 text helper HTTP 503 counts once without dispatch",
+      "S2 ordinary link with 1 calls remaining after click choice",
+      "S2 ordinary link with 3 calls remaining after click choice",
+      "S2 ordinary link with 4 calls remaining after click choice",
+      "S3 explicit page check finishes without a second decision",
+      "17 cases qualify only with the fixed schedule, paired medians and nearest-rank p95",
+      "extra calls fail even if one saving cancels the regression elsewhere",
+      "failed requests count even when timing samples are excluded",
+      "offline verification rejects altered evidence even with regenerated checksums",
+      "current UI comparison uses per-pair ratios and checks exact effects"
+    ]
+  }
+}
