@@ -882,8 +882,17 @@ impl Server {
         } else {
             "True allows this scope for this task."
         };
+        let search = if pending.scope["kind"] == "alpha" && pending.scope["find"].is_string() {
+            if pending.scope["mode"] == "existing_chrome" {
+                " After actions, find can send matching offscreen text and nearby context to the model provider, including signed-in content from this Chrome profile."
+            } else {
+                " After actions, find can send matching offscreen text and nearby context to the model provider."
+            }
+        } else {
+            ""
+        };
         let message = format!(
-            "{permission} False stops the task. Submit your choice before the displayed deadline. {description} {}",
+            "{permission} False stops the task. Submit your choice before the displayed deadline. {description}{search} {}",
             pending.scope
         );
         Some(
@@ -3264,6 +3273,38 @@ mod tests {
         );
         assert!(server.run.is_none());
         assert!(server.idempotency.is_empty());
+    }
+
+    #[test]
+    fn find_disclosure_preserves_redirect_and_account_warnings() {
+        for mode in ["isolated", "existing_chrome"] {
+            let mut server = server();
+            retained(&mut server);
+            server.mode = "task_scope".to_owned();
+            server.form = true;
+            server.run.as_mut().unwrap().initial_confirmation_pending = true;
+            let mut proposal = json!({
+                "kind":"alpha", "mode":mode, "origin":"https://example.org",
+                "provider":"local", "operations":["navigate","click"], "find":"price | shipping"
+            });
+            if mode == "isolated" {
+                proposal["redirect"] = json!("https://example.org/details");
+            }
+            server.proposal(proposal);
+            let form = pending_form(&mut server, 10);
+            let message = form["params"]["message"].as_str().unwrap();
+            assert!(message.contains("price | shipping"));
+            assert!(message.contains("offscreen text"));
+            assert!(message.contains("model provider"));
+            if mode == "isolated" {
+                assert!(message.contains("one initial HTTP redirect"));
+                assert!(!message.contains("Chrome profile"));
+            } else {
+                assert!(message.contains("signed-in content"));
+                assert!(message.contains("existing Chrome profile and its account access"));
+                assert!(message.contains("Actions with unresolved effects are blocked"));
+            }
+        }
     }
 
     #[test]

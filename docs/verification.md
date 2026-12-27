@@ -48,6 +48,20 @@ unverified, and confirmed tasks pause before navigation. Read the
 [workflow contract](mcp-tool-metadata.md#two-workflows) for the 60-second handback
 and cancellation rules.
 
+## Post-action search fixtures
+
+Run the [`find` contract](mcp-tool-metadata.md#find-after-actions),
+admission and browser regressions with a sandboxed Chrome installation.
+
+```sh
+cargo test --locked --lib find_ -- --include-ignored --test-threads=1
+cargo test --locked --test product_mcp find_ -- --include-ignored --test-threads=1
+```
+
+Check the executed test counts. The local tests cover validation, keyed
+startup, scope disclosure, privacy and post-action observations. Measuring
+changes in token use and task success requires separate provider measurements.
+
 ## Page extraction fixtures
 
 Run the contract and artifact-encoding checks without Chrome:

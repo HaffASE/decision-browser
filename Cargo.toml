@@ -7,6 +7,10 @@ default-run = "decision-browser"
 publish = false
 license = "MIT"
 
+[features]
+# Local A/B/C measurements only. Release binaries do not log provider usage.
+find-benchmark = []
+
 [dependencies]
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }

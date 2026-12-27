@@ -1,0 +1,359 @@
+//! Real layout, isolated-world observation and dispatch checks for post-action find.
+use super::*;
+
+fn with_page(run: impl FnOnce(&mut MatrixPage) -> BrowserResult<()>) -> BrowserResult<()> {
+    let fixture = crate::matrix_fixtures::start_settle("counter", Duration::ZERO)?;
+    run_task_scenario(&fixture.url, Duration::from_secs(20), &|| Ok(()), |page| {
+        page.snapshot()?;
+        run(page)
+    })
+}
+
+fn search(page: &mut MatrixPage, terms: &[&str]) -> BrowserResult<Value> {
+    page.enable_find(&terms.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let base = page.snapshot()?;
+    assert!(base.get("find").is_none());
+    Ok(page.find_observation().expect("find observation").clone())
+}
+
+fn texts(observation: &Value) -> Vec<&str> {
+    observation["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["text"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_reads_offscreen_rows_without_moving_focus_scroll_or_controls() -> BrowserResult<()> {
+    with_page(|page| {
+        page.eval(
+            r#"(() => {
+            document.body.innerHTML = `
+                <button id="stay">Stay</button>
+                <table style="margin-top:250vh">
+                    <tr><th>Method</th><th>Cost</th></tr>
+                    <tr><td>Standard <span>ship</span><b>ping</b></td><td>$4.90</td></tr>
+                    <tr><td>Express</td><td>$99.00</td></tr>
+                </table>`;
+            document.querySelector('#stay').focus();
+            globalThis.events = [];
+            for (const name of ['focusin','click','input','scroll'])
+                document.addEventListener(name, () => events.push(name));
+            return true;
+        })()"#,
+        )?;
+        let before = page.snapshot()?;
+        assert!(!before["text"].as_str().unwrap().contains("$4.90"));
+        page.enable_find(&["SHIPPING".into()]);
+        let after = page.snapshot_after_action_guarded(&|| Ok(()))?;
+        assert_eq!(before, after);
+        let search = page.find_observation().unwrap();
+        assert_eq!(search["coverage"], "complete");
+        assert_eq!(search["truncated"], false);
+        let rows = texts(search);
+        assert_eq!(rows.len(), 1, "{search}");
+        assert!(
+            rows[0].contains("Standard") && rows[0].contains("$4.90"),
+            "{search}"
+        );
+        assert!(
+            rows[0].contains("Cost") && !rows[0].contains("$99.00"),
+            "{search}"
+        );
+        assert_eq!(
+            page.eval("[scrollX,scrollY,document.activeElement.id,events]")?,
+            json!([0, 0, "stay", []])
+        );
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_searches_rendered_shadow_and_slot_text_once_and_excludes_private_content()
+-> BrowserResult<()> {
+    with_page(|page| {
+        page.set_navigation_goal("Open details");
+        page.eval(
+            r#"(() => {
+            document.body.innerHTML = `
+                <div style="margin-top:210vh" id="host">
+                    <span slot="shown">Token in slot</span>
+                    <span slot="hidden">Token canary slot</span>
+                    <span>Token canary unassigned</span>
+                </div>
+                <div id="closed"></div>
+                <p aria-hidden="true">Token canary aria</p>
+                <p hidden>Token canary hidden</p><p inert>Token canary inert</p>
+                <div style="opacity:0"><p>Token canary opacity</p></div>
+                <p style="visibility:hidden">Token canary visibility</p>
+                <p contenteditable="true"><span>Token canary edit</span></p>
+                <input value="Token canary value"><textarea>Token canary area</textarea>
+                <select><option>Token canary option</option></select>
+                <input type="password" value="Token canary pass">
+                <div autocomplete="cc-number">Token canary card</div>
+                <p title="Token canary title" data-label="Token canary data">Other</p>
+                <iframe srcdoc="<p>Token canary subframe</p>"></iframe>
+                <details><summary>Details</summary><p>Token in details</p></details>`;
+            document.querySelector('#host').attachShadow({mode:'open'}).innerHTML =
+                '<p>Token in shadow</p><p><slot name="shown"></slot></p>' +
+                '<div aria-hidden="true"><slot name="hidden"></slot></div>';
+            document.querySelector('#closed').attachShadow({mode:'closed'}).innerHTML =
+                '<p>Token canary closed</p>';
+            return true;
+        })()"#,
+        )?;
+        let observed = search(page, &["token"])?;
+        assert!(!observed.to_string().contains("canary"), "{observed}");
+        let joined = texts(&observed).join("\n");
+        assert_eq!(joined.matches("Token in slot").count(), 1, "{observed}");
+        assert!(joined.contains("Token in shadow"), "{observed}");
+        assert!(!joined.contains("Token in details"));
+        page.eval("document.querySelector('details').open=true")?;
+        page.snapshot()?;
+        assert!(
+            texts(page.find_observation().unwrap())
+                .join("\n")
+                .contains("Token in details")
+        );
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_matches_literal_unicode_inline_text_without_crossing_product_boundaries()
+-> BrowserResult<()> {
+    with_page(|page| {
+        page.eval(
+            r#"document.body.innerHTML = `
+            <section><h2>Guide</h2><p>Cafe&#x301; &nbsp; Версия manual</p><p><code>[v.2]*</code></p>
+                <p>Version vX2</p></section>
+            <ul><li>Orchid <span>Price</span> $30</li>
+                <li>Lily <span>Price</span> $30</li></ul>
+            <div><div>Alpha</div><div>Price</div><div>$42</div></div>
+            <div><div>Beta</div><div>Price</div><div>$84</div></div>`; true"#,
+        )?;
+        let observed = search(page, &["CAFÉ    ВЕРСИЯ", "[v.2]*", "price"])?;
+        let rows = texts(&observed);
+        assert_eq!(rows.len(), 6, "{observed}");
+        assert!(rows[4].contains("Alpha") && rows[4].contains("$42") && !rows[4].contains("$84"));
+        assert!(rows[5].contains("Beta") && rows[5].contains("$84") && !rows[5].contains("$42"));
+        assert!(
+            rows[0].contains("Guide") && rows[0].contains("Версия") && rows[1].contains("[v.2]*"),
+            "{observed}"
+        );
+        for (row, name, other) in [(rows[2], "Orchid", "Lily"), (rows[3], "Lily", "Orchid")] {
+            assert!(
+                row.contains(name) && row.contains("$30") && !row.contains(other),
+                "{row}"
+            );
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_reserves_room_for_a_late_term_and_keeps_only_a_bounded_window() -> BrowserResult<()> {
+    with_page(|page| {
+        page.eval(
+            r#"document.body.innerHTML = '<p>Price</p>'.repeat(150) +
+            '<p>' + '🙂'.repeat(140000) + 'Rare freight $42' + '🚚'.repeat(400) + '</p>'; true"#,
+        )?;
+        let observed = search(page, &["price", "rare freight"])?;
+        assert_eq!(observed["coverage"], "complete", "{observed}");
+        assert_eq!(observed["truncated"], true);
+        let rows = texts(&observed);
+        assert!(rows.len() <= 6);
+        assert_eq!(rows[0], "Price");
+        assert!(rows[1].contains("Rare freight $42"), "{rows:?}");
+        assert!(
+            rows.iter()
+                .all(|row| row.chars().count() <= 320 && !row.contains('�'))
+        );
+        assert!(serde_json::to_vec(&observed)?.len() <= 128 * 1024);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_distinguishes_empty_results_from_a_partial_document_scan() -> BrowserResult<()> {
+    with_page(|page| {
+        // Isolate the search limits from the base observation's own oversized-document stop.
+        let collector = include_str!("../assets/find_observation.js");
+        for (markup, expected) in [
+            ("'<p>Other facts</p>'", "complete"),
+            ("'<span></span>'.repeat(10002)", "partial"),
+            ("'<div>'.repeat(140)+'deep'+'</div>'.repeat(140)", "partial"),
+            ("'<p>'+'x'.repeat(1000001)+'</p>'", "partial"),
+        ] {
+            let observed = page.eval(&format!(
+                "document.body.innerHTML={markup}; ({collector})(['missing'])"
+            ))?;
+            assert_eq!(observed["coverage"], expected, "{markup}: {observed}");
+            assert!(texts(&observed).is_empty());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_reports_truncation_only_when_a_record_is_dropped() -> BrowserResult<()> {
+    with_page(|page| {
+        page.eval(r#"document.body.innerHTML = '<p>Freight</p><p>Cost</p>'.repeat(3); true"#)?;
+        let observed = search(page, &["Freight", "Cost"])?;
+        assert_eq!(texts(&observed).len(), 6);
+        assert_eq!(observed["truncated"], false);
+        page.eval("document.body.insertAdjacentHTML('beforeend','<p>Freight</p>'); true")?;
+        page.snapshot()?;
+        let more = page.find_observation().unwrap();
+        assert_eq!(more["matches"], observed["matches"]);
+        assert_eq!(more["truncated"], true);
+        assert_eq!(more["coverage"], "complete");
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_viewport_control_excludes_offscreen_end_of_a_single_text_node() -> BrowserResult<()> {
+    with_page(|page| {
+        page.eval(
+            r#"document.body.innerHTML =
+            '<p style="white-space:nowrap">Visible ' + 'f'.repeat(2000) + ' Far edge</p>'; true"#,
+        )?;
+        let collector = include_str!("../assets/find_observation.js");
+        for (viewport, expected) in [(true, false), (false, true)] {
+            let observation = page.eval(&format!(
+                "({collector})(['visible', 'far edge'], {viewport})"
+            ))?;
+            let rows = texts(&observation).join(" ");
+            assert!(rows.contains("Visible"), "{observation}");
+            assert_eq!(rows.contains("Far edge"), expected, "{observation}");
+        }
+        Ok(())
+    })
+}
+
+fn bind_first_price(page: &mut MatrixPage) -> BrowserResult<Value> {
+    page.eval(
+        r#"document.body.innerHTML = `
+        <button id="choose" style="margin:60px">Choose</button>
+        <input aria-label="Note" id="note">
+        <p style="margin-top:200vh" id="first">Price $4</p>
+        <p id="second">Price $12</p>`;
+        globalThis.clicks=0;
+        document.querySelector('#choose').addEventListener('click',()=>clicks++);
+        true"#,
+    )?;
+    page.enable_find(&["price".into()]);
+    let base = page.snapshot()?;
+    let observed = page.find_observation().unwrap();
+    assert_eq!(texts(observed).len(), 2);
+    let first = &observed["matches"][0];
+    let shown = json!({"scope":"loaded_document","coverage":observed["coverage"],
+        "truncated":true,"matches":[{"kind":first["kind"],"text":first["text"]}]});
+    page.bind_find(&shown);
+    assert!(page.find_is_current(&|| Ok(()))?);
+    Ok(base)
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_rechecks_only_the_shown_prefix_and_does_not_register_new_targets() -> BrowserResult<()> {
+    with_page(|page| {
+        let base = bind_first_price(page)?;
+        let target = base["choices"][0]["id"].as_str().unwrap();
+        let previous = page.eval("globalThis.__matrixNextId")?;
+        page.eval(
+            r#"document.querySelector('#second').textContent='Price $8';
+            document.body.append(document.createElement('button')); true"#,
+        )?;
+        assert!(page.find_is_current(&|| Ok(()))?);
+        assert_eq!(page.eval("globalThis.__matrixNextId")?, previous);
+        page.eval("document.querySelector('#first').textContent='Price $9'; true")?;
+        assert!(!page.find_is_current(&|| Ok(()))?);
+        assert!(page.act("click", target, None).is_err());
+        assert!(!page.input_started());
+        assert_eq!(page.eval("clicks")?, 0);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_invalidates_action_approval_when_only_the_offscreen_price_changes() -> BrowserResult<()> {
+    with_page(|page| {
+        let base = bind_first_price(page)?;
+        let target = base["choices"][0]["id"].as_str().unwrap();
+        let approval = page
+            .capture_action_approval("click", target, None, &|| Ok(()))?
+            .unwrap();
+        page.revalidate_action_approval(&approval, None, &|| Ok(()))?;
+        page.eval("document.querySelector('#first').textContent='Price $9'; true")?;
+        assert!(
+            page.revalidate_action_approval(&approval, None, &|| Ok(()))
+                .is_err()
+        );
+        assert!(!page.input_started());
+        assert_eq!(page.eval("clicks")?, 0);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_stops_before_press_if_hover_changes_the_price() -> BrowserResult<()> {
+    with_page(|page| {
+        let base = bind_first_price(page)?;
+        let target = base["choices"][0]["id"].as_str().unwrap();
+        page.eval(
+            r#"document.querySelector('#choose').addEventListener('mouseover', () => {
+            document.querySelector('#first').textContent='Price $9';
+        }); true"#,
+        )?;
+        assert!(page.act("click", target, None).is_err());
+        assert!(page.input_started());
+        assert_eq!(
+            page.eval("[document.querySelector('#first').textContent,clicks]")?,
+            json!(["Price $9", 0])
+        );
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_composes_with_generated_fill_and_rechecks_after_focus() -> BrowserResult<()> {
+    with_page(|page| {
+        let base = bind_first_price(page)?;
+        let note = &base["choices"][1];
+        let fill = MatrixPage::generated_fill_binding(&base, note);
+        page.eval(
+            r#"document.querySelector('#note').addEventListener('focus', () => {
+            document.querySelector('#first').textContent='Price $9';
+        }); true"#,
+        )?;
+        assert!(
+            page.act_guarded_with_precondition(
+                "fill",
+                note["id"].as_str().unwrap(),
+                Some("generated"),
+                None,
+                Some(&ActionPrecondition::GeneratedFill(fill)),
+                &|| Ok(())
+            )
+            .is_err()
+        );
+        assert!(page.input_started());
+        assert_eq!(page.eval("[document.querySelector('#first').textContent,document.querySelector('#note').value]")?,
+            json!(["Price $9",""]));
+        Ok(())
+    })
+}

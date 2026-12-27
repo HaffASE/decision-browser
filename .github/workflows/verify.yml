@@ -80,6 +80,19 @@ jobs:
       - name: Test the native launcher, Glama smoke and offline T15 qualification
         run: node --test npm/test/*.test.cjs deploy/glama/smoke.test.cjs scripts/t15-qualification.test.mjs
 
+      - name: Check post-action search against loopback fixtures
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          set -euo pipefail
+          cargo test --locked --features find-benchmark --lib provider::find_metrics
+          cargo build --locked --features find-benchmark --bin decision-browser
+          out="$RUNNER_TEMP/native-evidence/find"
+          cases=delivery-0
+          if [[ "$RUNNER_OS" == Linux ]]; then cases=all; fi
+          node scripts/find-benchmark.mjs --mode fixture --cases "$cases" --out "$out"
+          node scripts/find-verify.mjs "$out" --self-test
+
       - name: Build and inspect the native candidate
         env:
           RELEASE_TAG: ${{ github.ref_name }}

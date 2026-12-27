@@ -319,6 +319,76 @@ fn pipelined_keyed_starts_recover_one_run_and_reject_a_rotated_instance() {
 }
 
 #[test]
+fn find_is_validated_before_start_and_bound_to_the_admission_and_retry() {
+    let mut client = Client::start();
+    let caps = client.tool("capabilities", json!({}));
+    let mut args = json!({
+        "idempotency_key":"find-scope",
+        "server_instance_id":caps["result"]["structuredContent"]["server_instance_id"],
+        "request":{"goal":"Show details", "start_url":"http://127.0.0.1:9/",
+            "find":"price || shipping","values":{},"checks":[],"privacy":{},"limits":{}}
+    });
+    assert_eq!(
+        client.tool("start_task", args.clone())["error"]["code"],
+        -32602
+    );
+    args["request"]["find"] = json!("price | shipping");
+    let mut current = client.tool("start_task", args.clone());
+    let run_id = current["result"]["structuredContent"]["result"]["run_id"].clone();
+    assert!(run_id.is_string(), "{current}");
+    let until = Instant::now() + Duration::from_secs(3);
+    while current["result"]["structuredContent"]["pending_proposal"].is_null() {
+        assert!(Instant::now() < until, "{current}");
+        thread::sleep(Duration::from_millis(5));
+        current = client.tool("get_task", json!({"run_id":run_id}));
+    }
+    let scope = &current["result"]["structuredContent"]["pending_proposal"];
+    assert_eq!(scope["kind"], "alpha");
+    assert_eq!(scope["find"], "price | shipping");
+    let retry = client.tool("start_task", args.clone());
+    assert_eq!(
+        retry["result"]["structuredContent"]["pending_proposal"],
+        *scope
+    );
+    args["request"]["find"] = json!("price|shipping");
+    assert_eq!(
+        client.tool("start_task", args)["result"]["structuredContent"]["error"],
+        "idempotency_conflict"
+    );
+    present(&mut client, scope);
+    let form = client.receive();
+    assert!(
+        form["params"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("offscreen text")
+    );
+    client.send(json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":"decline"}}));
+    let declined = client.receive();
+    assert_eq!(
+        wait_without_model_calls(&mut client, declined)["reason"],
+        "admission_declined"
+    );
+}
+
+#[test]
+fn find_blocked_literal_stops_before_displaying_the_scope() {
+    let mut client = Client::start();
+    for find in ["private marker", "private  marker | price"] {
+        let response = client.tool(
+            "browser_run",
+            json!({
+                "goal":"Show details", "start_url":"http://127.0.0.1:9/", "find":find,
+                "privacy":{"blocked_literals":["private marker"]}
+            }),
+        );
+        let result = wait_without_model_calls(&mut client, response);
+        assert_eq!(result["reason"], "privacy_blocked", "{result}");
+        assert!(!result.to_string().contains("private"));
+    }
+}
+
+#[test]
 fn retained_task_requires_the_bound_form_and_decline_prevents_execution() {
     let mut client = Client::start();
     let started = client.tool(

@@ -32,6 +32,14 @@ completion after cleanup, pending human admission or 60 seconds of waiting.
 Retain `result.run_id`. A nonfinal snapshot means the same task continues
 within its original limits.
 
+If the advertised schema supports `find`, use it when a later choice depends
+on text revealed by an action. Supply a string such as `"price | shipping"`
+on `browser_run` or inside `start_task.request`. Use one to eight literal
+terms. Matches and nearby offscreen text can reach the model provider,
+including signed-in content. Keep the terms within the authorized task.
+Search can be incomplete and does not verify the outcome. Omit `find` for
+model-free `extract` requests.
+
 For an explicitly confirmed task, including a browser test, call `start_task`
 once with the agreed request, exact completion checks and
 `request.require_confirmation: true`. This requires a client form channel and

@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod find;
 mod preparation;
 
 pub trait RunControl {
@@ -1532,6 +1533,14 @@ pub(crate) fn execute_with_existing_tab(
             &json!({"goal":goal,"values":values,"start_url":url}),
             &blocked,
         )?;
+        let mut pending_find = crate::tool_contracts::find_terms(request)?;
+        if let Some(terms) = &pending_find {
+            if !matches!(execution, TaskExecution::Model(..)) {
+                return reject("invalid_request");
+            }
+            private_text(&request["find"], &blocked)?;
+            private_text(&json!(terms), &blocked)?;
+        }
         let seconds = request["limits"]
             .get("max_seconds")
             .map_or(Some(120.0), Value::as_f64)
@@ -1580,6 +1589,10 @@ pub(crate) fn execute_with_existing_tab(
                 "max_stored_bytes": budget.max_stored
             }
         });
+        if pending_find.is_some() {
+            initial_scope["find"] = request["find"].clone();
+            private_text(&initial_scope, &blocked)?;
+        }
         let permission = match &execution {
             TaskExecution::Extract(Some(PageGrant::WebSocket(endpoint))) => {
                 Some(("websocket", endpoint))
@@ -1720,6 +1733,14 @@ pub(crate) fn execute_with_existing_tab(
                 let mut preparation = preparation::Preparation::new(goal, values);
                 loop {
                     alive(budget.deadline)?;
+                    page.clear_find_binding();
+                    // History advances only after a completed action or a reconciled
+                    // route. The settlement shortcut below covers only some actions.
+                    if !history.is_empty()
+                        && let Some(terms) = pending_find.take()
+                    {
+                        page.enable_find(&terms);
+                    }
                     let checking_route = std::mem::take(&mut awaiting_route);
                     if checking_route && !after_action {
                         page.wait_for_route_change(&|| alive(budget.deadline))?;
@@ -1980,6 +2001,22 @@ pub(crate) fn execute_with_existing_tab(
                         {
                             labels = base_labels;
                         }
+                        let state = if let Some(observation) = page.find_observation() {
+                            let projected = find::project(
+                                state,
+                                observation,
+                                remaining_input,
+                                calls_left,
+                                &blocked,
+                                |view| Ok(session.decision_request_bytes(goal, view, &labels)?),
+                            )?;
+                            if let Some(shown) = projected.get("find") {
+                                page.bind_find(shown);
+                            }
+                            projected
+                        } else {
+                            state
+                        };
                         if reconsidering_ordered_unable
                             && (private_text(&state, &blocked).is_err()
                                 || session.decision_request_bytes(goal, &state, &labels)?.len()
@@ -2050,9 +2087,14 @@ pub(crate) fn execute_with_existing_tab(
                             .clone()
                     };
                     alive(budget.deadline)?;
-                    if !page.confirm_document_snapshot(&snapshot, &|| alive(budget.deadline))? {
+                    let document_current =
+                        page.confirm_document_snapshot(&snapshot, &|| alive(budget.deadline))?;
+                    if !document_current || !page.find_is_current(&|| alive(budget.deadline))? {
                         // The call is already accounted for. No new input has
                         // been sent, so spend the existing stale-choice retry.
+                        if document_current && !reobserve_available {
+                            return reject("action_outcome_unknown");
+                        }
                         reobserve_available = false;
                         outcome
                             .evidence
@@ -2201,11 +2243,12 @@ pub(crate) fn execute_with_existing_tab(
                         // requests. Neither may act on stale instructions.
                         let mut still_current = |page: &mut MatrixPage| -> BrowserResult<bool> {
                             alive(deadline)?;
-                            let Some(fill) = &generated_fill else {
-                                return Ok(true);
-                            };
-                            let current =
-                                page.revalidate_generated_choice(fill, &|| alive(deadline))?;
+                            let current = match &generated_fill {
+                                Some(fill) => {
+                                    page.revalidate_generated_choice(fill, &|| alive(deadline))?
+                                }
+                                None => true,
+                            } && page.find_is_current(&|| alive(deadline))?;
                             if !current && !std::mem::take(&mut reobserve_available) {
                                 return reject("action_outcome_unknown");
                             }
@@ -2904,6 +2947,27 @@ mod tests {
     }
     fn request() -> Value {
         json!({"goal":"Increment counter","start_url":"http://127.0.0.1:1/","mode":"isolated","checks":[],"values":{},"privacy":{},"limits":{}})
+    }
+    #[test]
+    fn find_checks_raw_and_collapsed_terms_before_admission() {
+        let c = Control {
+            cancelled: false,
+            calls: AtomicUsize::new(0),
+        };
+        let mut req = request();
+        req["find"] = json!("cost  of shipping | total");
+        for literal in ["cost  of", "cost of"] {
+            req["privacy"]["blocked_literals"] = json!([literal]);
+            let result = execute(&req, Provider::Fixture, &c);
+            assert_eq!(result.reason.as_deref(), Some("privacy_blocked"));
+            assert_eq!(result.usage["calls"], 0);
+        }
+        req["find"] = json!("| shipping");
+        assert_eq!(
+            execute(&req, Provider::Fixture, &c).reason.as_deref(),
+            Some("invalid_request")
+        );
+        assert_eq!(c.calls.load(Ordering::SeqCst), 0);
     }
     #[test]
     fn cancellation_prevents_approval_and_browser() {

@@ -1,3 +1,6 @@
+#[cfg(feature = "find-benchmark")]
+#[path = "provider/find_metrics.rs"]
+mod find_metrics;
 #[path = "native_provider_config.rs"]
 mod native_provider_config;
 #[path = "provider/text.rs"]
@@ -657,12 +660,18 @@ fn send_bounded(
     limit: u64,
     before_send: impl FnOnce() -> Option<Duration>,
 ) -> ProviderResult<Vec<u8>> {
+    #[cfg(feature = "find-benchmark")]
+    let mut measurement = find_metrics::Call::prepare(&bytes)?;
     let request = request
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(bytes);
     let timeout = before_send().ok_or_else(|| failure("cancelled"))?;
     if timeout.is_zero() {
         return Err(failure("budget_limit"));
+    }
+    #[cfg(feature = "find-benchmark")]
+    if let Some(call) = &mut measurement {
+        call.start()?;
     }
     let response = request
         .timeout(timeout.min(Duration::from_secs(25)))
@@ -673,7 +682,18 @@ fn send_bounded(
             } else {
                 "provider_request_failed"
             })
-        })?;
+        });
+    #[cfg(feature = "find-benchmark")]
+    let status = response.as_ref().ok().map(|r| r.status().as_u16());
+    let body = response.and_then(|response| read_bounded(response, limit));
+    #[cfg(feature = "find-benchmark")]
+    if let Some(call) = measurement {
+        call.finish(status, &body)?;
+    }
+    body
+}
+
+fn read_bounded(response: reqwest::blocking::Response, limit: u64) -> ProviderResult<Vec<u8>> {
     if !response.status().is_success() {
         return Err(failure(&format!(
             "provider_http_{}",

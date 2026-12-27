@@ -39,7 +39,7 @@ client that uses the 0.4.0 schemas.
 
 `browser_run` requires flat `goal` and `start_url` arguments. Optional `values`,
 `checks`, `limits` and `privacy` default to `{}`, `[]`, `{}` and `{}`. It accepts
-`mode`, `extract`, `visual` and `viewports` with the existing task semantics.
+`mode`, `find`, `extract`, `visual` and `viewports` with the same task semantics.
 The default browser mode is `isolated`. It uses the same strict argument and
 semantic validation as `start_task`. `require_confirmation`, `idempotency_key`
 and `server_instance_id` are unavailable on this entry point.
@@ -85,6 +85,44 @@ Never retry `browser_run` automatically after a lost response. Recover using
 mistaken for the original. A missing or expired run cannot establish which
 effects happened. Use the keyed `start_task` contract when retry-safe startup
 is needed.
+
+## Find after actions
+
+Set `browser_run.find` or `start_task.request.find` to a string such as
+`"price | shipping"`. The server searches for any of the literal substrings.
+It trims each term, collapses whitespace and compares text using Unicode
+NFC normalization and case-insensitive matching. Repeated terms count once
+during search. The pipe always separates terms. There is no regular expression
+syntax or escape for a literal pipe.
+
+The original string may contain up to 512 Unicode code points, with one to
+eight terms of up to 80 code points each after trimming. Empty terms, C0
+and C1 controls, DEL, `null`, arrays and requests combining `find` with
+`extract` fail validation. Omit `find` to use the ordinary observation.
+The original string participates in the keyed task digest, including spacing.
+
+The first decision sees the ordinary page. After a browser action, the next
+decision can use matching text from the loaded main document, including
+offscreen text, open shadow roots and slotted content. Search skips hidden
+content, field values, editable areas, frames and closed shadow roots. It
+does not load missing rows or other pages. It can include headings and
+neighboring table cells to clarify which value belongs to which item.
+
+The scan is bounded by 10,000 node visits, depth 128, 1,000,000 UTF-16 units
+of input text and 4,096 geometry checks. The model can receive up to six
+snippets of up to 320 code points each, with a 3,072-byte limit on the
+serialized search object. The task's input budget can reduce this further
+or leave the original observation in place. A match can shorten the
+viewport excerpt. The available actions and independent checks stay intact.
+
+Within the model context, `coverage: partial` means the scan was incomplete.
+`truncated: true` indicates omitted or shortened results. An empty result
+cannot establish that the whole site lacks a fact. Matches guide the
+current choice and are rechecked before input. They do not appear as a
+search-results artifact or establish `verified` completion.
+
+[Example request](browser-tasks.md#find-text-after-an-action) ·
+[Privacy and approval](context-evidence-privacy.md#offscreen-text)
 
 ## Optional page extraction
 

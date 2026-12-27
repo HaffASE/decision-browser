@@ -60,6 +60,31 @@ This is one of the [benchmark tasks](benchmarks/2026-12-20-navigation/tasks.json
 The configured model chooses the actions. Add a check for a specific
 page state if you need a pass or fail result.
 
+### Find text after an action
+
+Use `find` when the next choice depends on information that an action
+reveals. For example, on a test page with a delivery selector, the rates
+might appear several screens below the **Show details** button. Replace the
+example URL with your own page and call `browser_run`.
+
+```json
+{
+  "start_url": "https://example.test/product",
+  "goal": "Open Show details. Choose Standard if standard shipping is free, otherwise choose Pickup.",
+  "find": "price | shipping"
+}
+```
+
+The model can see matches for either word with nearby text, even outside
+the viewport. The search runs locally after browser actions. It keeps the
+page open, leaves the scroll position alone and needs no extra model call
+of its own. The model still chooses from the available controls.
+
+Check that `tools/list` advertises `find` before using it. With `start_task`,
+place `find` inside `request`. Review the [search limits](mcp-tool-metadata.md#find-after-actions)
+and [provider access](context-evidence-privacy.md#offscreen-text).
+For a text artifact from a known URL, use `extract` in a separate task.
+
 ### Read and verify
 
 If you already know the URL, `extract` reads the page without asking a model
