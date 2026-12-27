@@ -33,6 +33,15 @@ fn project_matches(result: &Value) -> BrowserResult<Vec<Value>> {
         .collect()
 }
 
+pub(super) fn check_request(view: &Value, bytes: &[u8], blocked: &[String]) -> BrowserResult<()> {
+    private_text(view, blocked)?;
+    let serialized = std::str::from_utf8(bytes)?;
+    if blocked.iter().any(|s| serialized.contains(s)) {
+        return reject("privacy_blocked");
+    }
+    Ok(())
+}
+
 pub(super) fn project(
     base: Value,
     observation: &Value,
@@ -46,14 +55,6 @@ pub(super) fn project(
     let mut matches = project_matches(observation)?;
     let base_bytes = encode(&base)?;
     let ceiling = remaining.min(base_bytes.len().max(remaining / calls_left));
-    let check_request = |view: &Value, bytes: &[u8]| -> BrowserResult<()> {
-        private_text(view, blocked)?;
-        let serialized = std::str::from_utf8(bytes)?;
-        if blocked.iter().any(|s| serialized.contains(s)) {
-            return reject("privacy_blocked");
-        }
-        Ok(())
-    };
     let mut state = base.clone();
     if !matches.is_empty() {
         let text = base["page"]["text"].as_str().ok_or("observation_failed")?;
@@ -79,14 +80,14 @@ pub(super) fn project(
         }
         if serde_json::to_vec(&state["find"])?.len() <= MAX_FIND_BYTES {
             let bytes = encode(&state)?;
-            check_request(&state, &bytes)?;
+            check_request(&state, &bytes, blocked)?;
             if bytes.len() <= ceiling {
                 return Ok(state);
             }
         }
         // Omit the optional projection entirely rather than reporting a false miss.
         if matches.len() <= 1 {
-            check_request(&base, &base_bytes)?;
+            check_request(&base, &base_bytes, blocked)?;
             return Ok(base);
         }
         matches.pop();

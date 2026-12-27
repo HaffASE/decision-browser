@@ -29,6 +29,29 @@ fn find_never_sends_light_text_projected_through_a_closed_slot() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn find_checks_wire_privacy_even_when_a_closed_slot_suppresses_search() {
+    let page = Page::new(
+        r#"<!doctype html><label><input type="checkbox">Details</label>
+        <p hidden>visible a"b</p>
+        <div style="margin-top:220vh">Shipping 72</div>
+        <script>
+            document.querySelector('div').attachShadow({mode:'closed'}).innerHTML = '<slot></slot>';
+            document.querySelector('input').onchange = () => document.querySelector('p').hidden = false;
+        </script>"#,
+    );
+    let adapter = Adapter::priorities(vec!["Check \"Details\""]);
+    let mut client = adapter.client();
+    let mut request = page.request("Inspect delivery details.", json!({}));
+    request["find"] = json!("shipping");
+    request["checks"] = json!([]);
+    request["privacy"] = json!({"blocked_literals":[r#"visible a\"b"#]});
+    let result = run(&mut client, request, &[]).result;
+    assert_eq!(result["reason"], "privacy_blocked", "{result}");
+    assert_eq!(adapter.decisions.lock().unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn find_blocks_private_offscreen_context_before_the_next_request() {
     // Check collapsed and raw inline text, then a literal crossing the
     // excerpt edge whose final 200 NFC syllables occupy 600 source units.

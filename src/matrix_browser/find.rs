@@ -9,6 +9,10 @@ pub(super) struct Find {
     collect: Option<String>,
     observation: Option<Value>,
     binding: Option<Binding>,
+    #[cfg(all(test, feature = "find-benchmark"))]
+    pub(super) search_reads: usize,
+    #[cfg(all(test, feature = "find-benchmark"))]
+    pub(super) search_time: std::time::Duration,
 }
 
 // Approval can refresh the observation without changing which facts the model
@@ -51,6 +55,8 @@ impl MatrixPage {
         deadline: std::time::Instant,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<(Value, bool)> {
+        #[cfg(all(test, feature = "find-benchmark"))]
+        let started = std::time::Instant::now();
         let context = self.world.ok_or("snapshot required")?;
         let expression = format!(
             "(() => {{const hosts = new Set(); const value = {expression}; return [JSON.stringify(value), ...hosts]}})()"
@@ -85,7 +91,13 @@ impl MatrixPage {
                 && host["value"]["nodeType"] == 1
                 && host.pointer("/value/shadowRoot") == Some(&Value::Null)
         });
-        Ok((serde_json::from_str(json)?, verified))
+        let value = serde_json::from_str(json)?;
+        #[cfg(all(test, feature = "find-benchmark"))]
+        {
+            self.find.search_time += started.elapsed();
+            self.find.search_reads += 1;
+        }
+        Ok((value, verified))
     }
 
     pub(super) fn observe_with_find(

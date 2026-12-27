@@ -2015,6 +2015,15 @@ pub(crate) fn execute_with_existing_tab(
                             }
                             projected
                         } else {
+                            // The initial screen and a search suppressed by opaque
+                            // ancestry still use the original provider envelope.
+                            if request.get("find").is_some() && !blocked.is_empty() {
+                                find::check_request(
+                                    &state,
+                                    &session.decision_request_bytes(goal, &state, &labels)?,
+                                    &blocked,
+                                )?;
+                            }
                             state
                         };
                         if reconsidering_ordered_unable

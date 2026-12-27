@@ -239,6 +239,42 @@ fn find_distinguishes_empty_results_from_a_partial_document_scan() -> BrowserRes
             assert_eq!(observed["coverage"], expected, "{markup}: {observed}");
             assert!(texts(&observed).is_empty());
         }
+        let escaped = page.eval(&format!(
+            r#"document.body.innerHTML='<pre>Price'+'\t'.repeat(47000)+'$5</pre>';
+               ({collector})(['price'])"#
+        ))?;
+        assert_eq!(escaped["truncated"], true);
+        assert!(texts(&escaped).is_empty());
+        assert!(serde_json::to_vec(&escaped.to_string())?.len() < 128 * 1024);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_background_activation_checks_current_and_stale_prices() -> BrowserResult<()> {
+    with_page(|page| {
+        page.background_focus_emulation_unavailable = true;
+        page.eval(
+            r#"document.body.innerHTML = '<label><input type="checkbox">Pick up</label>' +
+                '<p style="margin-top:200vh">Shipping $5</p>'; true"#,
+        )?;
+        page.enable_find(&["shipping".to_owned()]);
+        let base = page.snapshot()?;
+        let target = base["choices"][0]["id"].as_str().unwrap();
+        let result = page.find_observation().unwrap().clone();
+        assert_eq!(texts(&result), ["Shipping $5"]);
+        page.bind_find(&result);
+        page.eval("document.querySelector('p').textContent='Shipping $8'; true")?;
+        assert!(page.act("click", target, None).is_err());
+        assert!(!page.input_started());
+        assert_eq!(page.eval("document.querySelector('input').checked")?, false);
+        page.clear_find_binding();
+        let next = page.snapshot()?;
+        let fresh = page.find_observation().unwrap().clone();
+        page.bind_find(&fresh);
+        page.act("click", next["choices"][0]["id"].as_str().unwrap(), None)?;
+        assert_eq!(page.eval("document.querySelector('input').checked")?, true);
         Ok(())
     })
 }

@@ -3130,6 +3130,12 @@ impl MatrixPage {
             .or(find.as_deref())
             .or(action_precondition.as_deref());
         self.check_action_precondition(input_check, Instant::now() + COMMAND_TIMEOUT, guard)?;
+        // The outer check already verified CDP host descriptors. Inline native
+        // activation and selection run synchronously without a descriptor sink.
+        let inline = input_check
+            .filter(|_| find.is_some())
+            .map(|check| format!("((hosts) => ({check}))()"));
+        let inline_check = inline.as_deref().or(action_precondition.as_deref());
         if navigation_scroll {
             probe = self.prepare_navigation_scroll(target, find.as_deref(), guard)?;
         }
@@ -3300,9 +3306,7 @@ impl MatrixPage {
                             let desired = serde_json::to_string(
                                 value.ok_or_else(|| failure("select value missing"))?,
                             )?;
-                            // The outer precondition has already checked host ancestry.
-                            // Recheck the text inline with the native selection as well.
-                            let form_check = input_check.unwrap_or("true");
+                            let form_check = inline_check.unwrap_or("true");
                             let option_match = if precondition.is_some() {
                                 "o.value===v"
                             } else {
@@ -3311,7 +3315,6 @@ impl MatrixPage {
                             self.begin_input("before_select", guard)?;
                             if self.eval(&format!(
                             r#"(() => {{
-                                const hosts = undefined;
                                 if (!({form_check})) return false;
                                 const e = {element};
                                 const v = {desired};
@@ -3378,7 +3381,7 @@ impl MatrixPage {
                                 &element,
                                 &geometry_expression,
                                 &observed_geometry,
-                                input_check,
+                                inline_check,
                                 guard,
                             )?;
                         }
@@ -6479,7 +6482,16 @@ mod tests {
                     )?;
                     assert_eq!(window["windowId"], task_window["windowId"]);
                     for step in 0..3 {
+                        page.clear_find_binding();
+                        if fallback && step == 1 {
+                            page.enable_find(&["Count".to_owned()]);
+                        }
                         let snapshot = page.snapshot()?;
+                        if fallback && step > 0 {
+                            let result = page.find_observation().expect("counter search").clone();
+                            assert!(!result["matches"].as_array().unwrap().is_empty());
+                            page.bind_find(&result);
+                        }
                         let button = snapshot["choices"]
                             .as_array()
                             .unwrap()

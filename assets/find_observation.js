@@ -339,7 +339,8 @@
         continue;
       }
       const {hit, item} = window;
-      const size = encoder.encode(JSON.stringify(item)).length + 1;
+      // The combined snapshot is itself a JSON string in CDP's deep result.
+      const size = encoder.encode(JSON.stringify(JSON.stringify(item))).length + 1;
       if (bytes + size > MAX_BYTES) {
         result.truncated = true;
         continue;

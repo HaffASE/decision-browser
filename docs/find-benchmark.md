@@ -29,8 +29,9 @@ The fixture variants share templates. Do not treat them as independent samples o
 
 Run the following on an idle machine with Chrome. Each size gets 30 paired
 readings in alternating order after warm-up. The test reports median and p95
-microseconds for a baseline read, a read with search, a separate freshness
-check and their sum. It also exercises the cancellation guard. Investigate
+microseconds for a baseline read, a read with search, all subsequent search
+checks through a real checkbox click and their sum. It counts the rechecks
+and exercises the cancellation guard. Investigate
 timeouts or a p95 increase over 50 ms before drawing a performance conclusion.
 Keep the load and Chrome version with the results.
 
