@@ -308,6 +308,18 @@ fn find_reports_truncation_only_when_a_record_is_dropped() -> BrowserResult<()> 
         assert_eq!(more["matches"], observed["matches"]);
         assert_eq!(more["truncated"], true);
         assert_eq!(more["coverage"], "complete");
+        // A fifth hit for one term still fits through the other term's queue.
+        for frequent in ["Freight", "Cost"] {
+            page.eval(&format!(
+                "document.body.innerHTML = '<p>{frequent}</p>'.repeat(4) + '<p>Freight Cost</p>'; true"
+            ))?;
+            page.snapshot()?;
+            let shared = page.find_observation().unwrap();
+            let rows = texts(shared);
+            assert_eq!(rows.len(), 5);
+            assert!(rows.contains(&"Freight Cost"));
+            assert_eq!(shared["truncated"], false);
+        }
         page.eval(
             r#"document.body.innerHTML = '<p>Freight</p>'.repeat(5);
             document.body.lastElementChild.attachShadow({mode:'closed'}).innerHTML =

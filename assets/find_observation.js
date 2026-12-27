@@ -24,15 +24,19 @@
     if (!body) return;
     const key = fold(body);
     const record = {kind, raw, body, key, label: caption?.text || '', sources, caption};
+    let matched = false, queued = false;
     for (let i = 0; i < queries.length; i++) {
       const offset = key.indexOf(queries[i]);
       if (offset < 0) continue;
-      if (queues[i].length < 4) queues[i].push({record, offset, term: queries[i]});
-      else if (!result.truncated) {
-        // The first omitted record is evidence for the truncation flag too.
-        overflowSources = sources;
-        result.truncated = true;
-      }
+      matched = true;
+      if (queues[i].length >= 4) continue;
+      queues[i].push({record, offset, term: queries[i]});
+      queued = true;
+    }
+    // Another term can retain the same record even when one queue is full.
+    if (matched && !queued && !result.truncated) {
+      overflowSources = sources;
+      result.truncated = true;
     }
   };
 
