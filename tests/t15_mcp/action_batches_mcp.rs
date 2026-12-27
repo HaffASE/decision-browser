@@ -178,6 +178,82 @@ fn explicit_enter_and_click_bind_the_form_until_submission() {
     }
 }
 
+const HIDDEN_SELECT: &str = r#"<select hidden name="tier" id="tier"><optgroup id="tiers" label="Levels"><option value="standard" selected>Standard</option><option value="other">Other</option></optgroup></select>"#;
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn strict_submission_binds_hidden_options_and_direction_fields() {
+    for (attributes, mutation, expected) in [
+        (
+            "dirname='direction'",
+            "",
+            Some("who=test&direction=ltr&tier=standard"),
+        ),
+        ("", "tiers.disabled=true", None),
+        (
+            "",
+            "tier.options[0].replaceWith(tier.options[0].cloneNode(true))",
+            None,
+        ),
+        ("", "tier.options[0].label='Changed'", None),
+        ("", "tier.prepend(tier.options[0])", None),
+        ("", "who.setAttribute('dirname','direction')", None),
+        (
+            "dirname='direction'",
+            "document.documentElement.dir='rtl'",
+            None,
+        ),
+    ] {
+        let page = form(
+            &format!(
+                r#"<label>Name <input id="who" name="who" value="test" {attributes}></label>{HIDDEN_SELECT}"#
+            ),
+            &format!("save.onclick=()=>{{ {mutation}; }}"),
+        );
+        let task = page.request("Save the form", json!({}));
+        let adapter = Adapter::priorities(vec!["Submit ", "Click ", "UNABLE"]);
+        let result = run(&mut client(&adapter, "strict"), task, &[]).result;
+        let decisions = selected(&adapter);
+        assert!(decisions[0].contains("Save"), "{decisions:?}");
+        assert_eq!(result["usage"]["steps"], 1, "{mutation}: {result}");
+        if let Some(body) = expected {
+            assert_eq!(result["terminal"], "verified", "{result}");
+            assert_eq!(*page.events.lock().unwrap(), [json!(["/save", body])]);
+        } else {
+            assert_ne!(result["terminal"], "verified", "{mutation}: {result}");
+            assert!(
+                page.events.lock().unwrap().is_empty(),
+                "{mutation}: {result}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn hidden_optgroup_change_stops_before_the_next_batch_input() {
+    let (page, task) = fields(
+        2,
+        &format!(
+            r#"save.insertAdjacentHTML('beforebegin', '{HIDDEN_SELECT}');
+        f0.oninput=()=>tiers.disabled=true;
+        f1.oninput=()=>fetch('/unexpected');"#,
+        ),
+    );
+    let adapter = prefer_batch();
+    let result = run(&mut client(&adapter, "fields"), task, &[]).result;
+    assert!(selected(&adapter)[0].starts_with("Batch "), "{result}");
+    assert_eq!(result["usage"]["steps"], 1, "{result}");
+    assert_eq!(result["usage"]["calls"], 1, "{result}");
+    assert!(
+        evidence_records(&result)
+            .iter()
+            .any(|e| e == "batch_stop:reason=postcondition_failed"),
+        "{result}"
+    );
+    assert!(page.events.lock().unwrap().is_empty());
+}
+
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
 fn checks_stop_the_remaining_fields_even_without_a_new_decision() {

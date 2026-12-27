@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildPlan, limits } from './action-batches-fixtures.mjs';
-import { finalize, summarize, verify } from './verify-action-batches-ab.mjs';
+import { checkArm, finalize, summarize, verify } from './verify-action-batches-ab.mjs';
 
 const digest = path => createHash('sha256').update(readFileSync(new URL(path, import.meta.url))).digest('hex');
 
@@ -88,6 +88,21 @@ test('full delayed arms require the configured cumulative wait for every call', 
   row.providerMs=299.5*row.calls;
   assert(rows.some(r=>m.plan[r.pair_id-1].delayMs===300 && r.mode==='off' && !r.calls && !r.providerMs));
   assert(summarize(...data).summary.passed);
+});
+
+test('elapsed time covers serial provider work and the span between decisions', () => {
+  const [m,,rows,events]=sample('full');
+  const row=rows.find(r=>m.plan[r.pair_id-1].delayMs===300 && r.calls===6 && r.case==='F5');
+  const pair=m.plan[row.pair_id-1];
+  const transcript=events.filter(e=>e.id===row.id);
+  const times=[4000,4500,5000,5500,6100,6764,7100];
+  transcript.forEach((e,i)=>{e.ms=times[i];});
+  Object.assign(row,{totalMs:6048,providerMs:1800,elapsedMs:1});
+  assert.throws(()=>checkArm(pair,row,transcript),/shorter than serial provider time/);
+  row.elapsedMs=2500;
+  assert.throws(()=>checkArm(pair,row,transcript),/shorter than decision span/);
+  row.elapsedMs=3300;
+  checkArm(pair,row,transcript);
 });
 
 test('smoke never claims a confidence interval', () => {

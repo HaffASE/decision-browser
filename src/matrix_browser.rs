@@ -2686,6 +2686,15 @@ impl MatrixPage {
         }
     }
 
+    fn focus_check(&self, element: &str) -> String {
+        let focused = format!("globalThis.__matrixHasFocus({element})");
+        if self.strict_forms {
+            format!("{focused} && globalThis.__matrixNativeSubmitGuard?.blocked === false")
+        } else {
+            focused
+        }
+    }
+
     fn check_editable_focus(
         &mut self,
         element: &str,
@@ -2693,9 +2702,8 @@ impl MatrixPage {
         approved: &Value,
         generated: bool,
     ) -> BrowserResult<()> {
-        let mut current = self.eval(&format!(
-            "(globalThis.__matrixHasFocus({element}) ? {geometry_expression} : null)"
-        ))?;
+        let focus_check = self.focus_check(element);
+        let mut current = self.eval(&format!("({focus_check} ? {geometry_expression} : null)"))?;
         // Native fields may move or resize on focus. The geometry helper
         // already hit-tested the new center.
         if approved["editable"] == false && current.is_object() {
@@ -3249,6 +3257,15 @@ impl MatrixPage {
             action_precondition.as_deref(),
             precondition,
         )?;
+        // A handler can attempt submission without changing geometry, form
+        // state or network activity. Fold that veto into every subsequent
+        // live check, leaving key/mouse release and guard cleanup unconditional.
+        if self.strict_forms && native_submit_guard {
+            let original = action_precondition.as_deref().unwrap_or("true");
+            action_precondition = Some(format!(
+                "(({original}) && globalThis.__matrixNativeSubmitGuard?.blocked === false)"
+            ));
+        }
         let result = (|| {
             match operation {
                 "wait" => {
@@ -3421,6 +3438,7 @@ impl MatrixPage {
                                 value.ok_or_else(|| failure("select value missing"))?,
                             )?;
                             let form_check = action_precondition.as_deref().unwrap_or("true");
+                            let strict = self.strict_forms;
                             let option_match = if precondition.is_some() {
                                 "o.value===v"
                             } else {
@@ -3444,6 +3462,8 @@ impl MatrixPage {
                                     e, [matches[0].value]
                                 );
                                 e.dispatchEvent(new Event('input', {{bubbles:true}}));
+                                // The value was already applied. Cleanup reports the veto.
+                                if ({strict} && globalThis.__matrixNativeSubmitGuard?.blocked !== false) return true;
                                 e.dispatchEvent(new Event('change', {{bubbles:true}}));
                                 return true;
                             }})()"#
@@ -3475,7 +3495,7 @@ impl MatrixPage {
                             )?;
                             if self.strict_forms {
                                 self.check_action_precondition(
-                                    Some(&format!("globalThis.__matrixHasFocus({element})")),
+                                    Some(&self.focus_check(&element)),
                                     Instant::now() + COMMAND_TIMEOUT,
                                     guard,
                                 )?;

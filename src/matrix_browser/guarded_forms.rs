@@ -643,4 +643,65 @@ mod tests {
             Ok(())
         })
     }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
+    fn action_batches_submit_veto_stops_optional_dispatches() -> BrowserResult<()> {
+        let fixture = crate::matrix_fixtures::start_product("select")?;
+        run_task_scenario(&fixture.url, Duration::from_secs(45), &|| Ok(()), |page| {
+            for (event, expected) in [
+                ("focus", "focus,blocked"),
+                ("keydown", "focus,keydown,blocked,keyup"),
+            ] {
+                let [first, last, save] = form(page)?;
+                let targets = [first, last];
+                page.cdp.evaluate(
+                    &format!(
+                        r#"(() => {{
+                    const other = document.body.appendChild(document.createElement('form'));
+                    const events = window.inputEvents = [];
+                    other.onsubmit = e => {{
+                        events.push(e.defaultPrevented ? 'blocked' : 'allowed');
+                        e.preventDefault();
+                    }};
+                    for (const kind of ['focus', 'keydown', 'keyup', 'input']) {{
+                        document.forms[0].addEventListener(kind, () => {{
+                            events.push(kind);
+                            if (kind === '{event}') other.requestSubmit();
+                        }}, true);
+                    }}
+                    return true;
+                }})()"#
+                    ),
+                    &page.session,
+                )?;
+                page.snapshot()?;
+                assert!(page.capture_batch(&targets, &save, &VALUES, &|| Ok(()))?);
+                let activity = page.batch_activity().unwrap();
+                let result = page.act_guarded_with_precondition(
+                    "fill",
+                    &targets[0],
+                    VALUES[0],
+                    None,
+                    Some(&ActionPrecondition::Batch { index: 0, activity }),
+                    &|| Ok(()),
+                );
+                assert!(result.is_err());
+                assert_eq!(
+                    page.cdp
+                        .evaluate("window.inputEvents.join(',')", &page.session)?,
+                    expected
+                );
+                assert_eq!(
+                    page.eval(
+                        "Array.from(document.querySelectorAll('[required]')).every(e => !e.value)"
+                    )?,
+                    true
+                );
+                assert_eq!(page.eval("!!globalThis.__matrixNativeSubmitGuard")?, false);
+                assert_eq!(page.batch_activity(), Some(activity));
+            }
+            Ok(())
+        })
+    }
 }

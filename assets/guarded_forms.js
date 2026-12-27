@@ -23,14 +23,39 @@
     const names = ['id','name','type','form','formaction','formmethod','formtarget','formenctype',
       'formnovalidate','action','method','target','enctype','novalidate','autocomplete','readonly',
       'disabled','required','min','max','step','pattern','minlength','maxlength','multiple',
-      'placeholder','aria-label','aria-labelledby','aria-required','aria-disabled','hidden','inert'];
-    const attributes = () => names.map(name => node.getAttribute(name));
+      'dirname','dir','placeholder','aria-label','aria-labelledby','aria-required','aria-disabled','hidden','inert'];
+    // A dirname contributes another name/value pair, including inherited or
+    // automatic directionality. Check HTML direction, not just the local dir.
+    const attributes = () => names.map(name => node.getAttribute(name)).concat(
+      node.hasAttribute('dirname') ? node.matches(':dir(rtl)') : null
+    );
     const initial = attributes();
     const indeterminate = node.indeterminate;
     const disabled = node.matches(':disabled');
     if (!path || initial.some(s => s && s.length > 4000)) return null;
     return () => node.isConnected && node.matches(':disabled') === disabled && node.indeterminate === indeterminate && path.every(([element, parent, slot]) =>
       element.parentNode === parent && element.assignedSlot === slot) && same(attributes(), initial);
+  };
+  // formState carries selectedness, value and the option's own disabled bit.
+  // Even a hidden select can submit a different payload after an optgroup
+  // change. Keep node identities and the remaining semantics in this world.
+  let optionBudget = 4096;
+  let optionTextBudget = 1000000;
+  const bindOptions = select => {
+    if ((optionBudget -= select.options.length) < 0) return null;
+    const entries = [];
+    for (const option of select.options) {
+      const path = lineage(option);
+      const group = option.closest('optgroup');
+      const content = () => [option.label, option.text, group?.label ?? ''];
+      const initial = content();
+      const disabled = option.matches(':disabled');
+      if (!path || initial.some(text => text.length > 4000 || (optionTextBudget -= text.length) < 0)) return null;
+      entries.push(index => select.options[index] === option
+        && path.every(([element, parent, slot]) => element.parentNode === parent && element.assignedSlot === slot)
+        && option.matches(':disabled') === disabled && same(content(), initial));
+    }
+    return () => select.options.length === entries.length && entries.every((check, i) => check(i));
   };
   // HTMLFormElement.elements excludes image submitters. Include them separately
   // when identifying the default button for Enter.
@@ -48,6 +73,9 @@
     if (imageButtons.length > 256) return null;
     const elements = [owner, ...controls, ...imageButtons];
     const bindings = elements.map(bind);
+    for (const element of controls) {
+      if (element.tagName === 'SELECT') bindings.push(bindOptions(element));
+    }
     if (bindings.includes(null)) return null;
     const invalid = controls.map(element => element.willValidate && !element.validity.valid);
     const visible = new Map();

@@ -158,6 +158,9 @@ export function checkArm(p, row, events) {
   assert(row.valid === true && row.oracle === true && row.cleanup === true, 'oracle, adapter or cleanup failure');
   assert(duration(row.elapsedMs) && row.elapsedMs > 0 && duration(row.totalMs) && row.totalMs >= row.elapsedMs);
   assert(duration(row.providerMs) && row.providerMs <= row.totalMs);
+  // Serial provider calls run inside the task. Allow 1 ms per arm for clock precision.
+  const clockToleranceMs = 1;
+  assert(row.providerMs <= row.elapsedMs + clockToleranceMs, 'elapsed time shorter than serial provider time');
   // Node timers can fire slightly early. Allow 1 ms per call, plus any real handling overhead.
   if (p.delayMs > 0) {
     assert(row.providerMs >= row.calls * (p.delayMs - 1), 'missing configured provider delay');
@@ -168,7 +171,7 @@ export function checkArm(p, row, events) {
   assert.equal(row.calls, row.usageCalls, 'usage disagrees with transport');
   assert(row.offered <= row.calls && row.selected <= row.offered && row.confirmed <= row.planned);
   assert(row.planned >= 2 * row.selected && row.planned <= 5 * row.selected && row.stopped <= row.selected);
-  let last = 0;
+  let last = 0, firstDecisionMs, lastDecisionMs;
   const log = [], actions = [];
   for (const [i, e] of events.entries()) {
     fields(e, 'id seq kind code index ms');
@@ -181,10 +184,16 @@ export function checkArm(p, row, events) {
       assert(!decisions.includes(e.code) && e.index === null, 'invalid effect');
     } else {
       assert(e.kind === 'decision' && decisions.includes(e.code) && count(e.index) && e.index < 26, 'invalid decision');
+      firstDecisionMs ??= e.ms;
+      lastDecisionMs = e.ms;
       actions.push(e.code);
     }
   }
   assert.equal(actions.length, row.calls, 'unknown or missing transport calls');
+  // Event timestamps start before start_task, so only their span is comparable.
+  if (actions.length > 1) {
+    assert(lastDecisionMs - firstDecisionMs <= row.elapsedMs + clockToleranceMs, 'elapsed time shorter than decision span');
+  }
   assert.equal(actions.filter(v => v === 'batch').length, row.selected, 'batch selections');
   assert.equal(row.forms, Number(id === 'C4'), 'unexpected admission count');
   assert.equal(row.offered, row.selected, 'unselected offer');
