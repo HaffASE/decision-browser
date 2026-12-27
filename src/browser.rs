@@ -13,6 +13,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::handshake::HandshakeError;
 use tungstenite::{Message, WebSocket};
 
+// Keep the production path unchanged until both paired campaigns qualify.
+// Exercise all four changes together in unit and instrumented test builds.
+const INPUT_READINESS_ENABLED: bool = cfg!(test);
+
 mod action_reads;
 use action_reads::{ActionReads, ReadTracker};
 #[path = "matrix_browser.rs"]
@@ -1615,7 +1619,7 @@ impl Cdp {
                     && url.origin().ascii_serialization() == *origin
             });
         let request = NetworkGuardRequest::from_paused(event, allow);
-        if self.track_announcements {
+        if INPUT_READINESS_ENABLED && self.track_announcements {
             self.read_tracker.observe(
                 self.action_reads.as_mut(),
                 "Fetch.requestPaused",
@@ -1829,7 +1833,8 @@ impl Cdp {
                     reads.invalid = true;
                 }
             }
-            if let Some(method) = event["method"].as_str()
+            if INPUT_READINESS_ENABLED
+                && let Some(method) = event["method"].as_str()
                 && method.starts_with("Network.")
             {
                 self.read_tracker.observe(

@@ -1,10 +1,8 @@
 //! One input, one optional quiet-window credit, one checked observation.
 //! Only the task runner can opt in after ordinary action admission.
-use super::super::{NETWORK_QUIET_WINDOW, NETWORK_SETTLE_TIMEOUT};
+use super::super::{INPUT_READINESS_ENABLED, NETWORK_QUIET_WINDOW, NETWORK_SETTLE_TIMEOUT};
 use super::*;
 
-// Build-time rollback for the whole path. No page, environment or MCP option.
-const ENABLED: bool = true;
 const WATCH: &str = include_str!("../assets/action_readiness.js");
 const READ_LIMIT: Duration = Duration::from_secs(1);
 const SAMPLE: &str = "globalThis.__matrixReadiness?.sample() ?? 'invalid'";
@@ -27,7 +25,7 @@ impl InputWindow {
 
 impl MatrixPage {
     pub(crate) fn watch_next_input(&mut self) {
-        self.watch_input = ENABLED;
+        self.watch_input = INPUT_READINESS_ENABLED;
     }
 
     pub(super) fn prepare_input_window(
