@@ -1,0 +1,44 @@
+{
+  "mode": "ab",
+  "cases": [
+    "F1",
+    "F2-0",
+    "F2-120",
+    "F3",
+    "G1",
+    "G2",
+    "G3",
+    "G3-reverse",
+    "G4",
+    "G5",
+    "G6",
+    "N1",
+    "N2",
+    "N3",
+    "C1",
+    "C2",
+    "C2-spa"
+  ],
+  "pairs": 20,
+  "platform": "linux",
+  "arch": "arm64",
+  "node": "v24.18.1",
+  "chrome": "Chromium 151.0.7922.34",
+  "rust": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "sha256": {
+    "A": "7e22a75a393936f3b61a2c4d7fbd4aea4ddc30f0706f8e56f53937b7217d2344",
+    "B": "b5f1c17855b727983a34a2c16c8d7d4a4471589e7361a1a54901bb9e95446cbc",
+    "driver": "c7341d0843f555a68bed5ffed44580674c3a3758a6e2fa7eb6a6e32e220a268d",
+    "fixtures": "3cb437c8c171db642b84c1112162aa6655d6031d03c4376903dc3050313df97d",
+    "verifier": "0300042c6748b52cbfd85ed1b2d117ed4fcf75724d846ce099bf0c85cb93793c",
+    "chrome": "f48b8e30d70593004542b4d5c16a8f2f8ec5d540111670ecc5f4715df8210eaa"
+  },
+  "limits": {
+    "max_provider_calls": 8,
+    "max_steps": 6
+  },
+  "source": {
+    "A": "34b1315430dcac6f2e4060bf8ddf06321b2eb8b7",
+    "B": "e8f4730b5d8fd1973a376066162240c5d2eda292"
+  }
+}

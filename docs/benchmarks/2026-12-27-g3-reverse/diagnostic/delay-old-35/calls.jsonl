@@ -1,0 +1,16 @@
+{"id":1,"kind":"decision","choice":"fill","useful":false,"requestMs":1484.6254999999999,"replyMs":1519.3308749999999}
+{"id":1,"kind":"decision","choice":"wait","useful":false,"requestMs":2050.368125,"replyMs":2050.704916}
+{"id":1,"kind":"decision","choice":"done","useful":true,"requestMs":2516.27925,"replyMs":2516.7625000000003}
+{"id":2,"kind":"decision","choice":"fill","useful":false,"requestMs":2156.5781670000006,"replyMs":2169.5247500000005}
+{"id":3,"kind":"decision","choice":"fill","useful":false,"requestMs":1149.3791669999991,"replyMs":1159.8396250000005}
+{"id":4,"kind":"decision","choice":"fill","useful":false,"requestMs":1484.5056249999998,"replyMs":1528.1385410000003}
+{"id":4,"kind":"decision","choice":"wait","useful":false,"requestMs":2070.720083,"replyMs":2071.1394999999993}
+{"id":4,"kind":"decision","choice":"done","useful":true,"requestMs":2533.126666,"replyMs":2533.5966659999995}
+{"id":5,"kind":"decision","choice":"fill","useful":false,"requestMs":1350.884666,"replyMs":1360.1569999999992}
+{"id":5,"kind":"decision","choice":"wait","useful":false,"requestMs":1893.6043329999993,"replyMs":1894.1099159999994}
+{"id":5,"kind":"decision","choice":"done","useful":true,"requestMs":2351.6509160000005,"replyMs":2352.026040999999}
+{"id":6,"kind":"decision","choice":"fill","useful":false,"requestMs":1215.4591659999987,"replyMs":1223.6782909999984}
+{"id":7,"kind":"decision","choice":"fill","useful":false,"requestMs":1120.5297499999997,"replyMs":1142.4825}
+{"id":8,"kind":"decision","choice":"fill","useful":false,"requestMs":1399.263500000001,"replyMs":1412.080833}
+{"id":8,"kind":"decision","choice":"wait","useful":false,"requestMs":1954.715500000002,"replyMs":1955.1911250000012}
+{"id":8,"kind":"decision","choice":"done","useful":true,"requestMs":2411.9744170000013,"replyMs":2412.163542000002}

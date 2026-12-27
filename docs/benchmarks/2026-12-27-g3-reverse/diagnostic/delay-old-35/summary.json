@@ -1,0 +1,42 @@
+{
+  "mode": "smoke",
+  "attempts": 8,
+  "passed": false,
+  "failures": [
+    "2:outcome",
+    "2:decision sequence",
+    "2:provider accounting",
+    "2:observation timing",
+    "3:outcome",
+    "3:decision sequence",
+    "3:provider accounting",
+    "3:observation timing",
+    "6:outcome",
+    "6:decision sequence",
+    "6:provider accounting",
+    "6:observation timing",
+    "7:outcome",
+    "7:decision sequence",
+    "7:provider accounting",
+    "7:observation timing"
+  ],
+  "byCase": {
+    "G3-reverse": {
+      "n": 0,
+      "A": {
+        "firstUseful": 0,
+        "decisions": 12,
+        "text": 0,
+        "http": 12,
+        "usage": 12
+      },
+      "B": {
+        "firstUseful": 0,
+        "decisions": 4,
+        "text": 0,
+        "http": 4,
+        "usage": 4
+      }
+    }
+  }
+}

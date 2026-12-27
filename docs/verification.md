@@ -177,11 +177,11 @@ live-model matrix.
 
 ## Action readiness acceptance
 
-The archived comparison candidate is `301881bb4b8a8c635380d696ec408fb9f0e4b43d`.
-It failed qualification. Later ordinary builds keep the original behavior.
-For a reproduction, use that exact candidate checkout for both release
-comparisons. A unit test build exercises the internal path regardless of
-the production switch. A new release candidate must pass a fresh full run.
+The [qualified candidate](benchmarks/2026-12-27-g3-reverse/README.md)
+is `e8f4730b5d8fd1973a376066162240c5d2eda292`. Use that exact checkout
+for both release comparisons to reproduce the measurements. Each new
+candidate needs a fresh full run. The earlier rejected comparison used
+`301881bb4b8a8c635380d696ec408fb9f0e4b43d`.
 
 Run the [17 variants](browser-scenarios.md#action-readiness-ab) separately
 on Linux and macOS with Rust 1.100.0, a sandboxed Chrome and Node.js with
@@ -273,14 +273,21 @@ m.source.B = revision;
 m.sha256.B = createHash('sha256').update(readFileSync(binary)).digest('hex');
 console.log(JSON.stringify(m, null, 2));
 JS
+node scripts/action-readiness-ab.mjs --mode smoke --cases G3-reverse --pairs 20 \
+  --baseline "$a/decision-browser" --candidate "$b/decision-browser" \
+  --revision "$candidate_ref" --out "$results/g3"
+node scripts/verify-action-readiness.mjs "$results/g3"
 node scripts/action-readiness-ab.mjs --manifest "$manifest" \
   --baseline "$a/decision-browser" --candidate "$b/decision-browser" \
   --out "$results/ab"
 node scripts/verify-action-readiness.mjs "$results/ab" --manifest "$manifest"
 ```
 
-Keep `manifest.json`, `attempts.jsonl`, `calls.jsonl`, `events.jsonl`,
-`summary.json`, `report.md` and `SHA256SUMS`. The verifier checks hashes,
+Keep the dedicated G3-reverse sample separate from the full schedule.
+Check that B returned the latest result on its first observation in
+all 20 pairs. For each run keep `manifest.json`, `attempts.jsonl`,
+`calls.jsonl`, `events.jsonl`, `summary.json`, `report.md` and
+`SHA256SUMS`. The verifier checks hashes,
 schedule, outcomes, event sequences and per-pair accounting, including
 failed attempts. Every candidate attempt must pass. In every pair, HTTP
 requests, decisions, text calls and `usage.calls` must each stay at or
@@ -307,8 +314,14 @@ Check source revisions and executable hashes against both UI builds.
 node scripts/verify-action-readiness.mjs --ui "$results/ui/report.json"
 ```
 
-To recompute the [archived comparison](benchmarks/2026-12-27-action-readiness-p1/README.md)
-from its recorded inputs, run the following from the repository root.
+Recompute the current comparison from the repository root with
+
+```bash
+node docs/benchmarks/2026-12-27-g3-reverse/verify.mjs
+```
+
+The [original rejection](benchmarks/2026-12-27-action-readiness-p1/README.md)
+has a separate verifier below.
 This checks the frozen driver and verifier digests. Use the source revision
 that contains the report if either script has since changed.
 The recorded macOS observation failure produces exit code 1 after the

@@ -105,10 +105,9 @@ transport and accounts for its response.
 
 ### Readiness after fill and select
 
-This candidate is enabled only in internal Rust test builds.
-[The release comparison](benchmarks/2026-12-27-action-readiness-p1/README.md)
-found a missing result on macOS. Ordinary builds retain the previous UI
-and network waits. No task, page or environment option enables the candidate.
+The [paired comparison](benchmarks/2026-12-27-g3-reverse/README.md)
+qualified this path on macOS and Linux after a repair to optional UI
+probes. There is no task, page or environment switch for this behavior.
 
 In simple navigation, an ordinary native `fill` or `select` without an
 action approval can reuse one quiet interval for its next snapshot. The
@@ -137,6 +136,11 @@ a stable result can be read while a GET is still open. The browser tracks at mos
 64 read chains per action. Overflow disables acceleration. The soft limit
 never extends the three-second settlement budget or the task deadline.
 Mandatory writes, origin filtering and document checks still apply.
+
+The client attempts to flush an optional UI probe immediately. If a fully
+sent probe times out, the next command ignores the late reply by ID.
+An incomplete write at the deadline still stops the task. The client
+never replays the input to recover a missing observation.
 
 Before exposing the observation, the runner checks the document, network
 activity and public snapshot again. A race can cause one full local reread

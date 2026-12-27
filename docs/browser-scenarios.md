@@ -75,8 +75,10 @@ operating systems. See [the A/B build and verification procedure](verification.m
 
 ## Action readiness A/B
 
-The [recorded candidate](benchmarks/2026-12-27-action-readiness-p1/README.md)
-did not qualify for release. Production builds use the previous wait strategy.
+The [current comparison](benchmarks/2026-12-27-g3-reverse/README.md)
+includes a separate G3-reverse run on each platform. It also retains the
+[controlled reproduction](benchmarks/2026-12-27-g3-reverse/diagnostic/README.md)
+of a UI probe expiring during the original wait.
 
 The [loopback fixtures](../scripts/action-readiness-fixtures.mjs) exercise
 the [simple isolated path](browser-control-stage-one.md#readiness-after-fill-and-select)
