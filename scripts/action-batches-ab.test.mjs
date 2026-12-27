@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cancelActiveTask, decide } from './action-batches-ab.mjs';
+import { cancelActiveTask, decide, runPlan } from './action-batches-ab.mjs';
 import { buildPlan, startFixture } from './action-batches-fixtures.mjs';
 
 test('fixed coverage, balanced measured arms and independent fault trials', () => {
@@ -104,5 +104,37 @@ test('D3 journals an acknowledgement only for the matching active cancellation',
     else await pending;
     assert.deepEqual(events,change ? [['rpc','cancel_task',null]] :
       [['rpc','cancel_task',null],['rpc','cancel_ack',null]]);
+  }
+});
+
+test('replay each journaled arm before starting the next input',async()=>{
+  const plan=buildPlan('smoke',27122026);
+  for (const issue of ['sequence','steps','unexpected success',null]) {
+    const fault=issue==='unexpected success';
+    const pair=plan.find(p=>p.case===(fault?'D1':'C2'));
+    const journal={starts:[],events:[],attempts:[]};
+    const append=(name,entry)=>journal[name].push(entry);
+    const inputs=[];
+    const pending=runPlan({},[pair],append,async(_,p,arm,id,ports,write)=>{
+      inputs.push(arm);
+      const keys={id,pair_id:p.pair_id,arm,mode:arm==='A'?p.a:p.b,case:p.case};
+      write('starts',{...keys,started_at:new Date().toISOString()});
+      const selected=Number(fault && arm==='B');
+      const codes=fault ? (selected?['batch']:['fill','unable']) : [issue==='sequence'?'click':'fill'];
+      codes.forEach((code,i)=>write('events',{id,seq:i+1,kind:'decision',code,index:0,ms:i+1}));
+      const row={...keys,elapsedMs:5,totalMs:7,artifactMs:fault?null:1,providerMs:1,
+        calls:codes.length,steps:issue==='steps'?2:1,input_bytes:10,output_bytes:10,
+        usageCalls:codes.length,forms:0,terminal:'verified',reason:null,cleanup:true,artifact:!fault,
+        oracle:true,offered:selected,selected,planned:2*selected,confirmed:0,stopped:selected,valid:true};
+      write('attempts',row);
+      return row;
+    });
+    if (issue) {
+      await assert.rejects(pending,{message:'invalid arm 1 ('+pair.case+'/'+pair.order[0]+'), stopping before next input'});
+    } else await pending;
+    const expected=issue?[pair.order[0]]:[...pair.order];
+    assert.deepEqual(inputs,expected);
+    for (const name of ['starts','attempts']) assert.deepEqual(journal[name].map(r=>r.arm),expected);
+    assert.deepEqual(journal.events.map(e=>e.id),journal.attempts.flatMap(r=>Array(r.calls).fill(r.id)));
   }
 });

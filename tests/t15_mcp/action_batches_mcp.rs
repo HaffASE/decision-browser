@@ -270,6 +270,34 @@ fn an_observed_request_stops_the_batch_before_reporting_success() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn native_change_post_stops_the_batch_before_the_next_input() {
+    let (page, task) = fields(
+        2,
+        r#"
+        f0.onchange=e=>{
+            if (e.isTrusted) fetch('/change', {method:'POST', body:f0.value});
+        };
+        f1.oninput=()=>fetch('/unexpected', {method:'POST', body:f1.value});"#,
+    );
+    let adapter = prefer_batch();
+    let result = run(&mut client(&adapter, "fields"), task, &[]).result;
+    let decisions = selected(&adapter);
+    assert_eq!(decisions.len(), 1, "{decisions:?} {result}");
+    assert!(decisions[0].starts_with("Batch "), "{decisions:?}");
+    assert_eq!(
+        *page.events.lock().unwrap(),
+        [json!(["/change", "privateMarker0"])],
+        "{result}"
+    );
+    assert_eq!(result["terminal"], "outcome_unknown", "{result}");
+    assert_eq!(result["reason"], "action_outcome_unknown");
+    assert_eq!(result["usage"]["calls"], 1);
+    assert_eq!(result["recovery"]["action_ordinal"], 2, "{result}");
+    assert_eq!(result["usage"]["steps"], 2, "{result}");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn unsupported_contexts_and_insufficient_budgets_keep_single_choices() {
     for restriction in ["calls", "steps", "privacy", "checks"] {
         let (page, mut task) = fields(2, "");

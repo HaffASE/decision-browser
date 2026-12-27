@@ -144,7 +144,7 @@ const decisions = ['fill', 'batch', 'check', 'select', 'click', 'submit', 'done'
 
 const cancellation = ['cancel_task','cancel_ack','terminal_snapshot'];
 
-function checkArm(p, row, events) {
+export function checkArm(p, row, events) {
   const id = p.case;
   const fault = p.stage === 'fault';
   const fieldsCase = id.startsWith('F');

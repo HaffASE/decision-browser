@@ -12,7 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildPlan, limits, startFixture } from './action-batches-fixtures.mjs';
-import { finalize } from './verify-action-batches-ab.mjs';
+import { checkArm, finalize } from './verify-action-batches-ab.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = path => hash(readFileSync(path));
@@ -226,6 +226,27 @@ export async function attempt(config, pair, arm, id, ports, append) {
   return row;
 }
 
+export async function runPlan(config, plan, append, runAttempt=attempt) {
+  let id=0;
+  for (const pair of plan) {
+    const ports={};
+    for (const arm of pair.order) {
+      const events=[];
+      const row=await runAttempt(config,pair,arm,++id,ports,(name,entry)=>{
+        append(name,entry);
+        if (name==='events') events.push(entry);
+      });
+      // Validate after timing and journaling. Assertion diffs can include event codes.
+      try {
+        checkArm(pair,row,events);
+      } catch {
+        throw new Error('invalid arm '+id+' ('+pair.case+'/'+arm+'), stopping before next input');
+      }
+      console.log(id,row.case,row.mode,row.terminal,row.calls,Math.round(row.elapsedMs));
+    }
+  }
+}
+
 async function main() {
   const options=Object.fromEntries(['binary','phase','seed','out','archive-revision'].map(key=>[key,{type:'string'}]));
   const {values:args}=parseArgs({options});
@@ -251,15 +272,7 @@ async function main() {
   mkdirSync(args.out);
   writeFileSync(join(args.out,'manifest.json'),JSON.stringify(manifest,null,2)+'\n');
   const append=(name,row)=>appendFileSync(join(args.out,name+'.jsonl'),JSON.stringify(row)+'\n');
-  let id=0;
-  for (const pair of manifest.plan) {
-    const ports={};
-    for (const arm of pair.order) {
-      const row=await attempt(config,pair,arm,++id,ports,append);
-      console.log(id,row.case,row.mode,row.terminal,row.calls,Math.round(row.elapsedMs));
-      assert(row.valid && row.oracle && row.cleanup,'invalid arm, stopping before next input');
-    }
-  }
+  await runPlan(config,manifest.plan,append);
   if (!(await finalize(args.out)).passed) process.exitCode=1;
 }
 
