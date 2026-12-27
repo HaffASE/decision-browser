@@ -168,13 +168,19 @@
     const names = new Map(snapshot.choices.map(c => [c.id, [c.label, c.aliases]]));
     const namesMatch = () => {
       const live = inspect();
-      return !live.oversized && !live.depthTruncated && live.choices.length === names.size
+      return !live.oversized && !live.depthTruncated && !live.textTruncated && live.choices.length === names.size
         && live.choices.every(c => same(names.get(c.id), [c.label, c.aliases]));
     };
     const check = changes => form.check(changes) && namesMatch() && targets.every((id, i) => {
       const {element, choice} = form.visible.get(id);
-      return publicLabel(element, choice.label)
-        && (choice.operation !== 'fill' || accepts(element, values[i]));
+      if (!publicLabel(element, choice.label)) return false;
+      if (choice.operation === 'fill') return accepts(element, values[i]);
+      // form.check already requires the completed prefix to be valid. Only
+      // pending checkboxes should be evaluated in their toggled state.
+      if (i < changes.length) return true;
+      if (!element.willValidate || element.validity.customError) return false;
+      if (choice.operation === 'click') return !element.required || !element.checked;
+      return !!values[i] && choice.options.filter(o => o.value === values[i] && !o.disabled).length === 1;
     });
     if (!check([])) return false;
     const changes = [];

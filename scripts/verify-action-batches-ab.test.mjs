@@ -54,7 +54,7 @@ function sample(phase = 'smoke') {
     const steps = {C1:2,C2:1,C3:10,C4:5,C5:4,C6:3,C7:1}[name] ?? (fault?1:n+Number(name[0]==='F'));
     const elapsedMs = 500 + p.delayMs * calls;
     rows.push({...base,selected,offered:selected,planned,confirmed:fault?0:planned,stopped:fault?selected:0,elapsedMs,totalMs:elapsedMs+10,
-      artifactMs:fault?null:1,providerMs:calls*p.delayMs,calls,steps,
+      artifactMs:fault?null:1,providerMs:calls*(p.delayMs+0.4),calls,steps,
       usageCalls:calls,forms:Number(name==='C4'),input_bytes:123*calls,output_bytes:45*calls,terminal:unknown?'outcome_unknown':fault?'verification_failed':'verified',
       reason:unknown?'action_outcome_unknown':fault?'verification_failed':null,cleanup:true,artifact:!fault,oracle:true,valid:true});
     for (const [i,code] of log.entries()) {
@@ -75,6 +75,19 @@ test('full matrix uses measured pairs, with separate controls and scenario-strat
   assert(fields.ci[1] < 0);
   assert.equal(fields.A.elapsedMs.p95, 2600);
   assert.equal(fields.B.elapsedMs.p95, 1400);
+});
+
+test('full delayed arms require the configured cumulative wait for every call', () => {
+  const data=sample('full');
+  const [m,,rows]=data;
+  const row=rows.find(r=>m.plan[r.pair_id-1].delayMs===300 && r.calls>1);
+  for (const ms of [0,300*(row.calls-1),298*row.calls]) {
+    row.providerMs=ms;
+    assert.throws(()=>summarize(...data),/missing configured provider delay/);
+  }
+  row.providerMs=299.5*row.calls;
+  assert(rows.some(r=>m.plan[r.pair_id-1].delayMs===300 && r.mode==='off' && !r.calls && !r.providerMs));
+  assert(summarize(...data).summary.passed);
 });
 
 test('smoke never claims a confidence interval', () => {
@@ -121,6 +134,7 @@ test('reject incomplete, duplicated, rearranged, unsafe or malformed journals', 
       const i=e.findIndex(x=>x.code==='cancel_task');
       [e[i].code,e[i+1].code]=[e[i+1].code,e[i].code];
     },
+    'out-of-range local index': (_,s,r,e) => {e.find(x=>x.kind==='decision').index=26;},
     'unknown count': (_,s,r) => {r[0].calls = null;},
     'missing oracle': (_,s,r) => {delete r[0].oracle;},
     'false success': (_,s,r) => {r[0].oracle = false;},

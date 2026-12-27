@@ -2637,6 +2637,10 @@ pub(crate) fn execute_with_policy(
                             settlement_route = Some(LinkWait::Navigation(destination));
                         }
                     }
+                    #[cfg(test)]
+                    if let Some(traffic) = batch_execution::AFTER_ADMISSION_TRAFFIC.take() {
+                        page.inject_batch_prefix_change(traffic)?;
+                    }
                     budget.steps += 1;
                     unobserved_input = !matches!(selected.operation.as_str(), "wait" | "scroll");
                     if let Some(trace) = &action_trace {
@@ -2722,9 +2726,16 @@ pub(crate) fn execute_with_policy(
                             if mode == "isolated"
                                 && reobserve_available
                                 && recoverable_undispatched_target(error.as_ref())
-                                && batches.abandon_before_input()
                             {
                                 action_guard()?;
+                                if !batches.abandon_before_input() {
+                                    // The next attempt never dispatched, but its
+                                    // guard can also signal activity after a
+                                    // confirmed edit. Preserve this attempt's proof.
+                                    batches.check_prefix_activity(page)?;
+                                    finish(&mut outcome, true, false);
+                                    return Ok(());
+                                }
                                 outcome
                                     .evidence
                                     .push("recovery:observe_and_repropose".to_owned());

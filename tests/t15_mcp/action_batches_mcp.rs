@@ -383,6 +383,114 @@ fn mixed_filters_skip_matching_settings_and_stop_on_changed_options() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn mixed_filters_preflight_the_last_edit_before_any_input() {
+    for (last, constraint, goal, ordinary, valid) in [
+        (
+            r#"<input type="checkbox" id="local" checked>"#,
+            "local.required=true",
+            "off",
+            "Uncheck",
+            false,
+        ),
+        (
+            r#"<input type="checkbox" id="local" checked>"#,
+            "",
+            "off",
+            "Uncheck",
+            true,
+        ),
+        (
+            r#"<select id="local" required><option value="">Pick</option><option value="express">Express</option></select>"#,
+            "local.setCustomValidity('blocked')",
+            "Express",
+            "Select",
+            false,
+        ),
+        (
+            r#"<select id="local" required><option value="">Pick</option><option value="express">Express</option></select>"#,
+            "",
+            "Express",
+            "Select",
+            true,
+        ),
+    ] {
+        let script = if valid {
+            String::new()
+        } else {
+            format!("{constraint}; document.oninput=()=>fetch('/unexpected')")
+        };
+        let page = form(
+            &format!(
+                r#"<label>In stock<input type="checkbox" required id="stock"></label><label>Local{last}</label>"#
+            ),
+            &script,
+        );
+        let mut task = page.request(
+            &format!("Set filters: In stock=on, Local={goal}"),
+            json!({}),
+        );
+        let last_check = if goal == "off" {
+            json!({"kind":"count","target":"#local:not(:checked)","expected":1})
+        } else {
+            json!({"kind":"value","target":"#local","expected":"express"})
+        };
+        task["checks"] =
+            json!([{"kind":"count","target":"#stock:checked","expected":1},last_check]);
+        let adapter = Adapter::priorities(vec!["Batch ", "UNABLE"]);
+        let mut client = client(&adapter, "mixed");
+        let result = run(&mut client, task, &[]);
+        let decisions = adapter.decisions.lock().unwrap();
+        assert!(!decisions.is_empty(), "{}", result.result);
+        let labels = decisions[0]["request"]["questions"]["action"]["criteria"]
+            .as_object()
+            .unwrap();
+        for prefix in ["Check ", ordinary] {
+            assert!(
+                labels
+                    .values()
+                    .any(|v| v.as_str().unwrap().starts_with(prefix)),
+                "{labels:?}"
+            );
+        }
+        assert_eq!(
+            labels
+                .values()
+                .any(|v| v.as_str().unwrap().starts_with("Batch ")),
+            valid,
+            "{constraint}: {labels:?}"
+        );
+        if valid {
+            assert_eq!(decisions.len(), 1);
+            assert_verified(&mut client, &result);
+            assert_eq!(result.result["usage"]["steps"], 2);
+        } else {
+            assert_eq!(result.result["usage"]["steps"], 0, "{}", result.result);
+        }
+        assert!(page.events.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn truncated_text_on_focus_prevents_insertion_and_replay() {
+    let (page, task) = fields(
+        2,
+        r#"
+        f0.onfocus=()=>document.body.append('x'.repeat(262145));
+        document.onkeydown=document.oninput=()=>fetch('/unexpected');"#,
+    );
+    let adapter = prefer_batch();
+    let result = run(&mut client(&adapter, "fields"), task, &[]).result;
+    assert!(selected(&adapter)[0].starts_with("Batch "), "{result}");
+    assert_eq!(result["reason"], "action_outcome_unknown", "{result}");
+    assert_eq!(result["recovery"]["proof"]["input_phase"], "before_focus");
+    assert_eq!(result["usage"]["steps"], 1);
+    assert_eq!(result["usage"]["calls"], 1);
+    assert!(page.events.lock().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn only_a_fresh_model_choice_can_submit_after_done() {
     let fixture = matrix_fixtures::start("profile_form").unwrap();
     let adapter = Adapter::priorities(vec![
@@ -498,9 +606,24 @@ fn choosing_an_individual_field_does_not_activate_an_offered_group() {
 fn stale_group_during_provider_call_reproposes_without_admission_or_input() {
     for (kind, mutation) in [
         ("dom", "f1.replaceWith(f1.cloneNode());"),
+        ("text", "document.body.append('x'.repeat(262145));"),
+        ("select", "delivery.setCustomValidity('blocked');"),
         ("network", "fetch('/background');"),
     ] {
-        let (page, task) = fields(2, "f0.onfocus=()=>fetch('/unexpected')");
+        let (page, task, mode) = if kind == "select" {
+            // The placeholder already makes the select invalid. Checking its
+            // current validity bit alone cannot see the new persistent error.
+            let page = form(
+                r#"<label>In stock<input type="checkbox" id="stock"></label>
+                <label>Delivery<select id="delivery" required><option value="">Pick</option><option value="express">Express</option></select></label>"#,
+                "document.oninput=()=>fetch('/unexpected')",
+            );
+            let task = page.request("Set filters: In stock=on, Delivery=Express", json!({}));
+            (page, task, "mixed")
+        } else {
+            let (page, task) = fields(2, "f0.onfocus=()=>fetch('/unexpected')");
+            (page, task, "fields")
+        };
         let temporary = std::env::temp_dir().join(format!(
             "batch-provider-change-{kind}-{}",
             std::process::id()
@@ -526,7 +649,7 @@ fn stale_group_during_provider_call_reproposes_without_admission_or_input() {
                 .position(|(_, label)| label.starts_with(prefix))
                 .unwrap()
         });
-        let mut client = adapter.configured_client(Some(&temporary), None, Some("fields"));
+        let mut client = adapter.configured_client(Some(&temporary), None, Some(mode));
         let result = run(&mut client, task, &[]).result;
         drop(client);
         std::fs::remove_dir_all(temporary).unwrap();

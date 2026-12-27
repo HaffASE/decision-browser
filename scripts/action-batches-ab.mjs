@@ -21,6 +21,9 @@ const pollMs = 25;
 
 export function decide(task, payload, doneBefore) {
   const choices = Object.entries(payload.questions.action.criteria);
+  assert(choices.length >= 1 && choices.length <= 26, 'invalid local choice count');
+  assert(choices.every(([key])=>/^c(0|[1-9][0-9]?)$/.test(key) && Number(key.slice(1)) < choices.length),
+    'invalid local choice key');
   const labels = choices.map(([,s])=>s);
   const has = prefix => labels.some(label=>label.startsWith(prefix));
   let order;
@@ -44,13 +47,14 @@ export function decide(task, payload, doneBefore) {
     'Submit "Save"', 'Click "Save"'];
   const prefix = order.find(has);
   assert(prefix, 'adapter found no matching choice');
-  const index = labels.findIndex(s=>s.startsWith(prefix));
+  const position = labels.findIndex(s=>s.startsWith(prefix));
   if (prefix==='Batch ') {
     const steps=order.filter(s=>/^(Fill|Check|Select) /.test(s) && has(s)).slice(0,5);
     assert(steps.length>=2);
-    assert.equal(labels[index], 'Batch '+steps.length+' without submitting: '+steps.join('; '));
+    assert.equal(labels[position], 'Batch '+steps.length+' without submitting: '+steps.join('; '));
   }
-  const key = choices[index][0];
+  const key = choices[position][0];
+  const index = Number(key.slice(1));
   // The existing menu names some native submits "Click" when no caption is added.
   const code = prefix.startsWith('Click ') && !['Click "Express 09:20"','Click "Casa Flora"','Click "Find stays"'].includes(prefix)
     ? 'submit' : prefix.split(' ')[0].toLowerCase();

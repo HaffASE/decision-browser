@@ -158,6 +158,11 @@ export function checkArm(p, row, events) {
   assert(row.valid === true && row.oracle === true && row.cleanup === true, 'oracle, adapter or cleanup failure');
   assert(duration(row.elapsedMs) && row.elapsedMs > 0 && duration(row.totalMs) && row.totalMs >= row.elapsedMs);
   assert(duration(row.providerMs) && row.providerMs <= row.totalMs);
+  // Node timers can fire slightly early. Allow 1 ms per call, plus any real handling overhead.
+  if (p.delayMs > 0) {
+    assert(row.providerMs >= row.calls * (p.delayMs - 1), 'missing configured provider delay');
+  }
+  if (!row.calls) assert.equal(row.providerMs, 0, 'provider time without calls');
   assert(duration(row.artifactMs) || (row.artifact === false && row.artifactMs === null));
   if (row.calls > 0 && !fault) assert(row.input_bytes > 0 && row.output_bytes > 0);
   assert.equal(row.calls, row.usageCalls, 'usage disagrees with transport');
@@ -175,7 +180,7 @@ export function checkArm(p, row, events) {
     } else if (e.kind === 'effect') {
       assert(!decisions.includes(e.code) && e.index === null, 'invalid effect');
     } else {
-      assert(e.kind === 'decision' && decisions.includes(e.code) && count(e.index) && e.index < 255, 'invalid decision');
+      assert(e.kind === 'decision' && decisions.includes(e.code) && count(e.index) && e.index < 26, 'invalid decision');
       actions.push(e.code);
     }
   }

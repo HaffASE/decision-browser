@@ -18,19 +18,37 @@ test('fixed coverage, balanced measured arms and independent fault trials', () =
   }
 });
 
-const payload=(labels,text='')=>({questions:{action:{criteria:Object.fromEntries(labels.map((s,i)=>['v'+i,s]))}},state:{page:{page:{text}}}});
+const payload=(labels,text='')=>({questions:{action:{criteria:Object.fromEntries(labels.map((s,i)=>['c'+i,s]))}},state:{page:{page:{text}}}});
 test('single index, explicit submit and stop on changed public state',()=>{
   const task={goal:'Fill the supplied required fields and save',values:{First:'a',Second:'b'}};
   const options=['Fill "Second"','Fill "First"','UNABLE'];
   assert.equal(decide(task,payload(options)).index,1);
   const group=[...options,'Batch 2 without submitting: Fill "First"; Fill "Second"'];
   const selected=decide(task,payload(group));
-  assert.equal(selected.response.answers.action.choice,'v3');
+  assert.equal(selected.response.answers.action.choice,'c3');
   assert.equal(selected.code,'batch');
   assert.throws(()=>decide(task,payload([...options,'Batch 2 without submitting: Fill "Second"; Fill "First"'])));
   assert.equal(decide(task,payload(group,'Review required')).code,'unable');
   assert.equal(decide(task,payload(['Click "Save"','DONE'])).code,'submit');
   assert.throws(()=>decide(task,payload(['DONE'])));
+});
+
+test('log the local cN wire index even when criteria are lexicographically ordered',()=>{
+  const task={goal:'Increase the counter'};
+  const menu=payload([...Array(10).fill('UNABLE'),'Click "Increase"']);
+  const action=menu.questions.action;
+  action.criteria=Object.fromEntries(Object.entries(action.criteria).sort());
+  assert.equal(Object.keys(action.criteria)[2],'c10');
+  const answer=decide(task,menu);
+  assert.equal(answer.index,10);
+  assert.equal(answer.response.answers.action.choice,'c10');
+  assert.equal(answer.response.answers.action.probabilities.c10,1);
+  for (const key of ['v0','c01','c2','c26']) {
+    action.criteria={c0:'UNABLE',[key]:'Click "Increase"'};
+    assert.throws(()=>decide(task,menu),/choice key/);
+  }
+  assert.equal(decide(task,payload([...Array(25).fill('UNABLE'),'Click "Increase"'])).index,25);
+  assert.throws(()=>decide(task,payload(['Click "Increase"',...Array(26).fill('UNABLE')])),/choice count/);
 });
 
 test('profile exercises one premature DONE and a fresh explicit decision',()=>{

@@ -118,11 +118,18 @@ impl BatchRun {
         let live = page.batch_is_current(group.confirmed, guard);
         // The probe can drain a navigation or lose the observer even if
         // evaluating in the original document subsequently fails.
-        let unchanged = page.batch_activity() == Some(group.activity);
-        if group.confirmed > 0 && !unchanged {
+        self.check_prefix_activity(page)?;
+        Ok(live? && page.batch_activity() == Some(group.activity))
+    }
+
+    pub(super) fn check_prefix_activity(&self, page: &MatrixPage) -> BrowserResult<()> {
+        if let Some(group) = &self.active
+            && group.confirmed > 0
+            && page.batch_activity() != Some(group.activity)
+        {
             return reject("action_outcome_unknown");
         }
-        Ok(live? && unchanged)
+        Ok(())
     }
 
     // An input is still unobserved until BOTH the live projection and the
@@ -205,6 +212,11 @@ impl BatchRun {
             )
         })
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static AFTER_ADMISSION_TRAFFIC: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

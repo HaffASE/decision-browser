@@ -35,6 +35,8 @@ enum Stop {
     Drift,
     Traffic,
     Conflict,
+    AdmittedDrift,
+    AdmittedTraffic,
 }
 
 thread_local! {
@@ -85,6 +87,8 @@ impl RunControl for Control {
                 Stop::Expire => return Ok(Some(Instant::now())),
                 Stop::LoseInsertAck => crate::browser::LOSE_FIRST_INSERT_ACK.set(Some(0)),
                 Stop::Drift | Stop::Traffic | Stop::Conflict => AFTER_PREFIX.set(Some(stop)),
+                Stop::AdmittedDrift => AFTER_ADMISSION_TRAFFIC.set(Some(false)),
+                Stop::AdmittedTraffic => AFTER_ADMISSION_TRAFFIC.set(Some(true)),
             }
         }
         Ok(None)
@@ -363,6 +367,43 @@ fn action_batches_stale_suffix_keeps_the_last_confirmed_proof() {
             assert_eq!(proof["operation"], "fill");
             assert_eq!(proof["input_phase"], "completed");
             assert_eq!(proof["input_completion"], "acknowledged");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn action_batches_stale_after_second_admission_keeps_undispatched_proof() {
+    with_form(2, |url| {
+        for (stop, terminal, reason) in [
+            (
+                Stop::AdmittedDrift,
+                "verification_failed",
+                "verification_failed",
+            ),
+            (
+                Stop::AdmittedTraffic,
+                "outcome_unknown",
+                "action_outcome_unknown",
+            ),
+        ] {
+            let result = run(url, Some((2, stop)), 262144);
+            assert!(AFTER_ADMISSION_TRAFFIC.take().is_none());
+            assert_eq!(result.terminal, terminal, "{:?}", result.evidence);
+            assert_eq!(result.reason.as_deref(), Some(reason));
+            assert_eq!(result.usage["steps"], 1);
+            assert!(
+                result.evidence.iter().any(|record| record
+                    == "batches:offered=1 selected=1 planned=2 confirmed=1 stopped=1")
+            );
+            let recovery = result.recovery.unwrap();
+            assert_eq!(recovery.action_ordinal, Some(2));
+            assert_eq!(recovery.dispatch, RecoveryDispatch::NotDispatched);
+            assert!(!recovery.continuation_available);
+            let proof = &recovery.to_value()["proof"];
+            assert_eq!(proof["operation"], "fill");
+            assert_eq!(proof["input_phase"], "before_input");
+            assert_eq!(proof["input_completion"], "not_dispatched");
         }
     });
 }
