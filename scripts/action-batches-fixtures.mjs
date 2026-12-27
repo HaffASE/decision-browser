@@ -47,7 +47,7 @@ export function buildPlan(phase, seed) {
   return plan;
 }
 
-const page = html => '<!doctype html><meta charset=utf-8><title>Local form</title>' + html;
+const page = html => '<!doctype html><meta charset=utf-8><link rel="icon" href="data:,"><title>Local form</title>' + html;
 const value = (target,expected) => ({kind:'value',target,expected});
 const text = expected => ({kind:'text',target:'#status',expected});
 const faultScript = {

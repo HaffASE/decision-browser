@@ -212,7 +212,7 @@ fn with_form(expected_calls: usize, test: impl FnOnce(&str)) {
             assert!(line.starts_with("GET / ") || line.starts_with("GET /favicon.ico"));
             (
                 "text/html",
-                r#"<!doctype html><form method="post" action="/save">
+                r#"<!doctype html><link rel="icon" href="data:,"><form method="post" action="/save">
                 <label>First name<input id="first" name="first" required></label>
                 <label>City<input id="city" name="city" required></label>
                 <button>Save</button></form>"#

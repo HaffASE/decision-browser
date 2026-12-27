@@ -8,7 +8,7 @@ fn client(adapter: &Adapter, mode: &str) -> Client {
 // receives the response. Inputs do not generate extra traffic on a clean run.
 fn form(contents: &str, script: &str) -> Page {
     let html = format!(
-        r#"<!doctype html><form method="post" action="/save">{contents}
+        r#"<!doctype html><link rel="icon" href="data:,"><form method="post" action="/save">{contents}
         <button id="save">Save</button></form><p id="status">Pending</p>
         <script>{script}</script>"#
     );
