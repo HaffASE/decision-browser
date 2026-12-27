@@ -1,8 +1,8 @@
 use crate::browser::{
     ActionPrecondition, BrowserResult, ExistingTabPresentation, LinkWait, MatrixPage,
-    NetworkGuardCommandError, RecoveryEvidence, RouteReconciliation, browser_diagnostics,
-    run_existing_task_scenario_with_presentation, run_extraction_scenario, run_navigation_scenario,
-    run_task_scenario,
+    NetworkGuardCommandError, PageGrant, RecoveryEvidence, RouteReconciliation,
+    browser_diagnostics, run_existing_task_scenario_with_presentation, run_extraction_scenario,
+    run_navigation_scenario, run_task_scenario,
 };
 use crate::native_policy::{Classification, classify, validate_url};
 use crate::provider::Provider;
@@ -73,8 +73,8 @@ impl ActionTrace {
 }
 
 pub(crate) enum TaskExecution {
-    Model(Provider),
-    Extract,
+    Model(Provider, Option<String>),
+    Extract(Option<PageGrant>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1410,7 +1410,7 @@ fn decision_with_service<T: Send>(
 pub fn execute(request: &Value, provider: Provider, control: &dyn RunControl) -> TaskOutcome {
     execute_with_existing_tab(
         request,
-        TaskExecution::Model(provider),
+        TaskExecution::Model(provider, None),
         control,
         ExistingTabPresentation::Foreground,
         ActionMenu::All,
@@ -1550,16 +1550,20 @@ pub(crate) fn execute_with_existing_tab(
             max_stored: bounded(request, "max_stored_bytes", 10485760, 104857600)? as usize,
         };
         let (provider_name, operations): (_, &[&str]) = match &execution {
-            TaskExecution::Model(provider) => (
+            TaskExecution::Model(provider, _) => (
                 provider.name(),
                 &[
                     "navigate", "click", "fill", "select", "enter", "submit", "scroll", "wait",
                 ],
             ),
-            TaskExecution::Extract => ("none", &["navigate", "read"]),
+            TaskExecution::Extract(None) => ("none", &["navigate", "read"]),
+            TaskExecution::Extract(Some(PageGrant::WebSocket(_))) => {
+                ("none", &["navigate", "read", "websocket"])
+            }
+            TaskExecution::Extract(Some(_)) => ("none", &["navigate", "read", "redirect"]),
         };
         alive(budget.deadline)?;
-        control.approve(json!({
+        let mut initial_scope = json!({
             "kind": "alpha",
             "mode": mode,
             "goal": goal,
@@ -1575,11 +1579,36 @@ pub(crate) fn execute_with_existing_tab(
                 "max_output_bytes": budget.max_output,
                 "max_stored_bytes": budget.max_stored
             }
-        }))?;
+        });
+        let permission = match &execution {
+            TaskExecution::Extract(Some(PageGrant::WebSocket(endpoint))) => {
+                Some(("websocket", endpoint))
+            }
+            TaskExecution::Extract(Some(PageGrant::AppendQuery(key))) => {
+                Some(("append_query", key))
+            }
+            TaskExecution::Extract(Some(PageGrant::Redirect(url)))
+            | TaskExecution::Model(_, Some(url)) => Some(("redirect", url)),
+            _ => None,
+        };
+        if let Some((field, permission)) = permission {
+            if mode != "isolated" {
+                return reject("invalid_request");
+            }
+            private_text(&json!(permission), &blocked)?;
+            if field == "redirect"
+                && (validate_url(permission)?.origin() != parsed.origin()
+                    || classify(permission, &[], false) != Classification::Ordinary)
+            {
+                return reject("consequential_action_blocked");
+            }
+            initial_scope[field] = json!(permission);
+        }
+        control.approve(initial_scope)?;
         alive(budget.deadline)?;
-        let provider = match execution {
-            TaskExecution::Model(provider) => provider,
-            TaskExecution::Extract => {
+        let (provider, initial_redirect) = match execution {
+            TaskExecution::Model(provider, redirect) => (provider, redirect),
+            TaskExecution::Extract(grant) => {
                 let extract_mode = request["extract"]["mode"]
                     .as_str()
                     .ok_or("invalid_request")?;
@@ -1596,6 +1625,7 @@ pub(crate) fn execute_with_existing_tab(
                     deadline.saturating_duration_since(Instant::now()),
                     &guard,
                     existing,
+                    grant.as_ref(),
                     |page| {
                         let raw = page.capture_extraction(extract_mode, &guard)?;
                         private_text(&raw, &blocked)?;
@@ -1608,6 +1638,18 @@ pub(crate) fn execute_with_existing_tab(
                             crate::page_extraction::encode(&raw, extract_mode, max_bytes)?;
                         let published: Value = serde_json::from_slice(&artifact)?;
                         private_text(&published, &blocked)?;
+                        // URL cleanup removes the appended value from links and
+                        // the document URL. Also reject a reflection in the DOM.
+                        if let Some(PageGrant::AppendQuery(key)) = &grant
+                            && raw["url"] != parsed.as_str()
+                        {
+                            let token = raw["url"]
+                                .as_str()
+                                .and_then(|url| url.strip_prefix(parsed.as_str()))
+                                .and_then(|suffix| suffix.strip_prefix(&format!("&{key}=")))
+                                .ok_or("document_changed")?;
+                            private_text(&published, &[token.to_owned()])?;
+                        }
                         let exported_url = published["url"].as_str().ok_or("observation_failed")?;
                         page.check_extraction_document(&guard)?;
                         Ok(Some((artifact, exported_url.to_owned(), verified)))
@@ -1710,6 +1752,16 @@ pub(crate) fn execute_with_existing_tab(
                     preparation.observe(&snapshot, page.observation_context());
                     let observed =
                         validate_url(snapshot["url"].as_str().ok_or("observation_failed")?)?;
+                    if snapshot_sequence == 1
+                        && mode == "isolated"
+                        && page.observed_initial_redirect(
+                            parsed.as_str(),
+                            observed.as_str(),
+                            initial_redirect.as_deref(),
+                        )
+                    {
+                        approved_destination = (observed.clone(), false);
+                    }
                     let destination = &approved_destination.0;
                     // A route check needs the live URL, even when the new page
                     // cannot fit in a snapshot for model decisions.

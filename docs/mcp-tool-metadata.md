@@ -91,7 +91,9 @@ is needed.
 `start_task` accepts an optional `request.extract` object. It runs the existing
 admission flow and reads one requested HTTP(S) page without creating a model
 provider session. Provider readiness is reported separately by `capabilities`.
-Omit `extract` for the existing model-driven task behavior.
+Omit `extract` for the existing model-driven task behavior. By default a single
+initial 301 or 308 may remove the final slash from a non-root path without a query
+or fragment. The resulting URL identifies the captured document.
 
 `extract.mode` is required and accepts `main`, `text`, `links` or `tables`.
 `extract.max_bytes` is optional: it defaults to 64,000 bytes and cannot exceed
@@ -114,6 +116,21 @@ The version 1 artifact has the fields `version`, `kind`, `mode`, `url`,
 
 Relative links, including an empty `href`, resolve against the validated
 document URL.
+
+All four modes include page-provided image descriptions in reading order,
+for example `[image: Wind speed by month]`. For an HTML image, extraction
+uses `alt`, falling back to `aria-label` only when `alt` is absent. For inline
+SVG it uses `aria-label` or a direct plain-text `<title>`. Extraction skips
+hidden images, empty descriptions, explicit `role="none"` or
+`role="presentation"`, and images narrower or shorter than four CSS pixels.
+It ignores the exact placeholder labels `image unavailable`, `spacer` and
+`tracking pixel` regardless of case.
+It does not read pixels or request a generated description.
+
+Identical descriptions after whitespace normalization appear once per
+selected text region, link or table cell. A matching visible figure caption,
+link label, cell text or SVG text takes precedence over the image marker.
+Ordinary repeated text, separate links and table cells are preserved.
 
 Extraction reads the main document's light DOM. It does not traverse frames or
 Shadow DOM. A truncated artifact names its limits in `truncation_reasons`;
@@ -153,6 +170,54 @@ results and artifacts.
 The six checked-in definitions include the current request and result schemas.
 `tools/list` adds the derived `browser_run` definition.
 [Discovery](../contracts/generated-tools.json) · [Native validator](../src/tool_contracts.rs)
+
+### Extraction network rules
+
+For sites that move a section, append a temporary search parameter or
+stream results over a socket, the MCP server operator can set
+`DECISION_BROWSER_PAGE_RULES` at startup. Include only the lines needed.
+Each line has an exact HTTPS page, one space and one permission.
+
+```sh
+DECISION_BROWSER_PAGE_RULES='https://www.bbc.com/news/business https://www.bbc.com/business
+https://www.bbc.com/search +edgeauth
+https://www.wolframalpha.com/input wss://gateway.wolframalpha.com/gateway' \
+  decision-browser serve --admission standard_form
+```
+
+| Permission | Scope |
+| --- | --- |
+| HTTPS URL | The initial GET may redirect to this exact same-origin URL. Neither URL may have a query. |
+| `+name` | The initial GET must already have a nonempty query without this parameter. A redirect can append only `&name=value` to the original URL. The value must be 1–4096 ASCII letters, digits or `-._~`. |
+| WSS URL | Allow this WebSocket endpoint on the exact page, including page requests with a query. |
+
+Use canonical URLs with DNS names and explicit non-root paths. Omit
+credentials, ports, wildcards, query strings, fragments and trailing slashes
+from the rules. Parameter names allow ASCII letters, digits, underscores and
+hyphens. Invalid rules and duplicate pages prevent server startup.
+Only isolated requests without a fragment can match a rule. WebSocket
+and `+name` permissions apply exclusively to `extract`. An exact HTTPS
+redirect can also authorize the first observation in a model-driven task.
+Isolated model-driven tasks also accept the default permanent trailing
+slash removal. In both cases Chrome must report a single HTTP redirect
+from the starting URL to the expected destination on the observed loader.
+The interactive browser can issue same-origin requests before this check.
+Later actions still require their own destination checks.
+The standard form displays the permission. In `task_scope` the operator
+grants it at startup. Task arguments cannot change the rules.
+
+A redirect must be a single HTTP 301, 302, 303, 307 or 308 before document
+commit. Extraction checks the Location header and the actual next request,
+then pins the document to its new URL. Further redirects are blocked.
+The [privacy checks](context-evidence-privacy.md#model-free-page-extraction)
+apply to captured data before URL cleanup.
+
+The browser adds the WSS destination to its `connect-src` policy. Scripts can
+exchange arbitrary messages and include query parameters on that path.
+Existing site policies still apply. HTTP requests remain limited to GET and
+HEAD on the starting origin. Within the task budget, capture waits up to
+10 seconds for socket data and a 1.8-second quiet period. A quiet page
+can still be incomplete. Use checks or inspect the captured evidence.
 
 ## Verification
 

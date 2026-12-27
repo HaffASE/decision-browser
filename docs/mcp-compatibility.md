@@ -216,16 +216,21 @@ and 154 bytes, respectively.
 
 Set `values` to `{}` and leave `visual` false (or omit it). Keep the required
 `checks`, `limits` and `privacy` fields. The selected admission mode applies.
-Under `standard_form`, the extraction proposal lists only `navigate` and `read`.
-A rejected or expired
-admission does not start page capture. Extraction does not call a configured
-provider and works when no provider is ready. Model-driven tasks still
-require a ready provider.
+Under `standard_form`, the extraction proposal lists `navigate` and `read`.
+A matching [network rule](mcp-tool-metadata.md#extraction-network-rules)
+adds either the `websocket` operation and endpoint or the `redirect` operation
+with the destination in `redirect` or the parameter name in `append_query`.
+A rejected or expired admission does not start page capture. Extraction
+does not call a configured provider and works when no provider is ready.
+Model-driven tasks still require a ready provider. In isolated mode their
+initial proposal can also include an exact `redirect` destination.
 
-The initial requested HTTP(S) URL identifies the document to read. A redirect,
-history URL change or document replacement invalidates capture, including a
-same-origin redirect. Extraction does not follow links or inspect frames or
-Shadow DOM. It captures only the page's main-document light DOM and returns a
+By default the initial HTTP(S) GET may follow one 301 or 308 that only
+removes a single trailing slash from a non-root path without a query or
+fragment. Route checks and the artifact use the resulting URL. Redirects
+outside the permitted scope, history URL changes and document replacements
+invalidate capture. Extraction does not follow links or inspect frames or
+Shadow DOM. It captures only the main document's light DOM and returns a
 version 1 `page_extract` JSON artifact through the existing artifact channels.
 Use `capabilities` to discover the advertised extraction modes and limits.
 

@@ -1,6 +1,6 @@
 //! Retained MCP lifecycle with bounded goal calls and request-bound form admission.
 use crate::{
-    browser::{ExistingTabPresentation, explicit_existing_chrome_available},
+    browser::{ExistingTabPresentation, PageGrant, explicit_existing_chrome_available},
     provider::Provider,
     sha256_hex as sha,
     task_runner::{self, ActionMenu, RunControl, TaskExecution, TaskOutcome},
@@ -232,11 +232,98 @@ impl Run {
         )
     }
 }
+// Only the operator can grant an isolated task one extra capability per page.
+#[derive(Default)]
+struct PageRules(BTreeMap<String, PageGrant>);
+
+impl PageRules {
+    fn exact_url(value: &str, prefix: &str) -> Option<reqwest::Url> {
+        // A trailing slash in CSP would grant an entire path prefix.
+        let rest = value.strip_prefix(prefix)?;
+        if !rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_/~".contains(&b))
+            || rest.contains("//")
+            || rest.ends_with('/')
+        {
+            return None;
+        }
+        let url = reqwest::Url::parse(value).ok()?;
+        if url.as_str() != value
+            || url.domain()?.split('.').any(|label| {
+                label.is_empty()
+                    || label.contains('_')
+                    || label.contains('~')
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+            })
+        {
+            return None;
+        }
+        Some(url)
+    }
+
+    fn parse(config: &str) -> Option<Self> {
+        let mut rules = BTreeMap::new();
+        for line in config.lines() {
+            let (page, target) = line.split_once(' ')?;
+            let source = Self::exact_url(page, "https://")?;
+            let grant = if let Some(key) = target.strip_prefix('+') {
+                if key.is_empty()
+                    || !key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                {
+                    return None;
+                }
+                PageGrant::AppendQuery(key.to_owned())
+            } else if target.starts_with("wss://") {
+                Self::exact_url(target, "wss://")?;
+                PageGrant::WebSocket(target.to_owned())
+            } else {
+                let destination = Self::exact_url(target, "https://")?;
+                if destination.origin() != source.origin() || target == page {
+                    return None;
+                }
+                PageGrant::Redirect(target.to_owned())
+            };
+            if rules.insert(page.to_owned(), grant).is_some() {
+                return None;
+            }
+        }
+        (!rules.is_empty()).then_some(Self(rules))
+    }
+
+    fn grant_for(&self, request: &Value) -> Option<PageGrant> {
+        let url = request["start_url"].as_str()?;
+        if request.get("mode").is_some_and(|mode| mode != "isolated") || url.contains('#') {
+            return None;
+        }
+        let grant = self.0.get(url.split('?').next()?)?;
+        match grant {
+            PageGrant::Redirect(_) if url.contains('?') => return None,
+            PageGrant::Redirect(_) => {}
+            _ if !request["extract"].is_object() => return None,
+            PageGrant::AppendQuery(key) => {
+                let parsed = reqwest::Url::parse(url).ok()?;
+                if parsed.query()?.is_empty()
+                    || parsed.query_pairs().any(|(name, _)| name == key.as_str())
+                {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        Some(grant.clone())
+    }
+}
+
 struct Server {
     initialized: bool,
     received_initialize: bool,
     form: bool,
     provider: Option<Provider>,
+    page_rules: PageRules,
     mode: String,
     run: Option<Run>,
     retained: BTreeMap<String, Run>,
@@ -255,6 +342,7 @@ impl Server {
             received_initialize: false,
             form: false,
             provider: Provider::from_production_environment().ok(),
+            page_rules: PageRules::default(),
             mode: mode.to_owned(),
             run: None,
             retained: BTreeMap::new(),
@@ -488,8 +576,14 @@ impl Server {
         }
         let extraction = request.get("extract").is_some();
         let execution = match (extraction, self.provider) {
-            (true, _) => TaskExecution::Extract,
-            (false, Some(provider)) => TaskExecution::Model(provider),
+            (true, _) => TaskExecution::Extract(self.page_rules.grant_for(request)),
+            (false, Some(provider)) => {
+                let redirect = match self.page_rules.grant_for(request) {
+                    Some(PageGrant::Redirect(target)) => Some(target),
+                    _ => None,
+                };
+                TaskExecution::Model(provider, redirect)
+            }
             (false, None) => return domain("provider_unavailable"),
         };
         let mut max_stored = request["limits"]["max_stored_bytes"]
@@ -763,7 +857,15 @@ impl Server {
         let form_id = json!(new_id("form"));
         pending.presentation = Some((id.clone(), form_id.clone()));
         let action_confirmation = self.mode == "task_scope" && pending.scope["kind"] == "beta";
-        let description = if action_confirmation {
+        let description = if pending.scope["websocket"].is_string() {
+            "The isolated page can send and receive messages through the listed WebSocket endpoint. Its server may receive the page query and other data. Review both destinations before allowing access."
+        } else if pending.scope["redirect"].is_string() && pending.scope["provider"] != "none" {
+            "Accept the listed destination after one initial HTTP redirect. The browser can make same-origin requests before checking the first page. This scope allows ordinary actions at this origin within the displayed limits. Page handlers can cause external effects."
+        } else if pending.scope["redirect"].is_string() {
+            "Allow one same-origin redirect to the listed destination before the browser binds the document for extraction."
+        } else if pending.scope["append_query"].is_string() {
+            "Allow one same-origin redirect that only appends the named query parameter before the browser binds the document for extraction."
+        } else if action_confirmation {
             "This confirmation allows one browser input operation on the displayed target. The page-defined handler can cause external effects whose outcome remains unknown until independently verified. The document and target are checked again before input."
         } else if pending.scope["kind"] == "alpha"
             && pending.scope["mode"] == "existing_chrome"
@@ -1081,6 +1183,16 @@ pub fn serve(admission_mode: &str) -> io::Result<()> {
             "invalid admission mode",
         ));
     }
+    let page_rules = std::env::var_os("DECISION_BROWSER_PAGE_RULES")
+        .map(|raw| {
+            raw.to_str().and_then(PageRules::parse).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid DECISION_BROWSER_PAGE_RULES",
+                )
+            })
+        })
+        .transpose()?;
     let (sender, receiver) = mpsc::channel();
     let reader = sender.clone();
     thread::spawn(move || {
@@ -1092,6 +1204,7 @@ pub fn serve(admission_mode: &str) -> io::Result<()> {
         let _ = reader.send(Event::Closed);
     });
     let mut server = Server::new(admission_mode, sender);
+    server.page_rules = page_rules.unwrap_or_default();
     let mut output = io::stdout().lock();
     let mut connected = true;
     loop {
@@ -2380,6 +2493,123 @@ mod tests {
 
     fn extraction_request() -> Value {
         json!({"goal":"Read this page", "start_url":"https://example.test/", "values":{}, "checks":[], "limits":{}, "privacy":{}, "extract":{"mode":"main"}})
+    }
+
+    #[test]
+    fn page_rules_match_only_the_configured_isolated_page() {
+        let page = "https://example.test/input";
+        let endpoint = "wss://gateway.example.test/v1/results";
+        let rule = PageRules::parse(&format!("{page} {endpoint}")).unwrap();
+        let mut request = extraction_request();
+        assert!(server().page_rules.0.is_empty());
+        request["start_url"] = json!(page);
+        assert_eq!(
+            rule.grant_for(&request),
+            Some(PageGrant::WebSocket(endpoint.to_owned()))
+        );
+        request["mode"] = json!("isolated");
+        request["start_url"] = json!(format!("{page}?q=1%20%2B%202"));
+        assert_eq!(
+            rule.grant_for(&request),
+            Some(PageGrant::WebSocket(endpoint.to_owned()))
+        );
+        for other in [
+            "http://example.test/input",
+            "https://other.example.test/input",
+            "https://example.test:443/input",
+            "https://example.test/input/",
+            "https://example.test/input/subpage",
+            "https://example.test/other/../input",
+            "https://example.test/in%70ut",
+            "https://example.test/input?q=1#result",
+        ] {
+            request["start_url"] = json!(other);
+            assert!(rule.grant_for(&request).is_none(), "{other}");
+        }
+        request["start_url"] = json!(page);
+        request["mode"] = json!("existing_chrome");
+        assert!(rule.grant_for(&request).is_none());
+        request["mode"] = json!("isolated");
+        request.as_object_mut().unwrap().remove("extract");
+        assert!(rule.grant_for(&request).is_none());
+    }
+
+    #[test]
+    fn page_rules_bind_redirects_to_the_expected_query() {
+        let rules = PageRules::parse(
+            "https://example.test/news/business https://example.test/business\nhttps://example.test/search +edge_auth-1",
+        ).unwrap();
+        let mut request = extraction_request();
+        for (path, expected) in [
+            (
+                "news/business",
+                Some(PageGrant::Redirect("https://example.test/business".into())),
+            ),
+            ("news/business?", None),
+            ("news/business?q=1", None),
+            ("search", None),
+            ("search?", None),
+            ("search?q=1#result", None),
+            ("search?q=1&edge_auth-1", None),
+            ("search?%65dge_auth-1=value&q=1", None),
+            (
+                "search?q=edge_auth-1",
+                Some(PageGrant::AppendQuery("edge_auth-1".into())),
+            ),
+        ] {
+            request["start_url"] = json!(format!("https://example.test/{path}"));
+            assert_eq!(rules.grant_for(&request), expected, "{path}");
+            request["mode"] = json!("existing_chrome");
+            assert!(rules.grant_for(&request).is_none());
+            request["mode"] = json!("isolated");
+        }
+    }
+
+    #[test]
+    fn page_rules_reject_ambiguous_or_overbroad_permissions() {
+        for invalid in [
+            "example.test",
+            "example.test/",
+            "example.test/path/",
+            "example.test/a//b",
+            "example.test/../b",
+            "example.test/%2e%2e/b",
+            "example.test/a?b",
+            "example.test/a#fragment",
+            "user:password@example.test/path",
+            "@example.test/path",
+            "example.test:443/path",
+            "example.test:8080/path",
+            "*.example.test/path",
+            "example.test/path;script-src",
+            "example.test/path,other",
+            "example.test/path https://other.test",
+            "example.test/a\nb",
+            "example.test/a\\b",
+        ] {
+            for config in [
+                format!("https://{invalid} wss://chat.test/feed"),
+                format!("https://example.test/page wss://{invalid}"),
+            ] {
+                assert!(PageRules::parse(&config).is_none(), "{config}");
+            }
+        }
+        for config in [
+            "",
+            "https://example.test/page",
+            "https://example.test/page  wss://chat.test/feed",
+            "http://example.test/page wss://chat.test/feed",
+            "https://example.test/page ws://chat.test/feed",
+            "https://example.test/page https://other.test/next",
+            "https://example.test/page https://example.test/page",
+            "https://example.test/page https://example.test/next?q=1",
+            "https://example.test/page +",
+            "https://example.test/page +q=1",
+            "https://example.test/page +%71",
+            "https://example.test/page +q\nhttps://example.test/page wss://chat.test/feed",
+        ] {
+            assert!(PageRules::parse(config).is_none(), "{config}");
+        }
     }
 
     fn keyed_request(server: &Server, key: &str) -> Value {

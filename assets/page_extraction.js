@@ -15,8 +15,21 @@
     return text;
   };
   const inline = text => text.replace(whitespace, ' ');
-  const normalized = parts => parts.join('').split('\n').map(line => line.trim())
-    .filter(Boolean).join('\n');
+  const lines = text => text.split('\n').map(line => line.trim()).filter(Boolean).join('\n');
+  const normalized = parts => {
+    if (parts.every(part => typeof part === 'string')) return lines(parts.join(''));
+    // Resolve images after their captions, separately for each selected
+    // document region, link or cell. Never deduplicate ordinary page text.
+    const seen = new Set();
+    const text = parts.map(part => {
+      if (typeof part === 'string') return part;
+      const {label, owners} = part;
+      if (seen.has(label) || owners.some(owner => owner.text === label)) return ' ';
+      seen.add(label);
+      return part.text;
+    }).join('');
+    return lines(text.replace(/ {2,}/g, ' '));
+  };
   account(url);
   const title = inline(account(document.title)).trim();
   let visited = 0;
@@ -36,9 +49,11 @@
   const privateElement = element => ['password', 'file', 'hidden'].includes(element.type)
     || /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[\w-]+)(?:\s|$)/i
       .test(element.autocomplete || element.getAttribute('autocomplete') || '');
+  const excludedElement = element => element.hasAttribute('hidden') || element.hasAttribute('inert')
+    || privateElement(element) || element.getAttribute('aria-hidden')?.toLowerCase() === 'true'
+    || excluded.has(element.tagName);
   const publicStyle = (element, state) => {
-    if (!state.public || element.hidden || element.inert || privateElement(element)
-      || element.getAttribute('aria-hidden') === 'true' || excluded.has(element.tagName)) return null;
+    if (!state.public || excludedElement(element)) return null;
     if (state.details && element !== state.details) return null;
     const style = getComputedStyle(element);
     return style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0
@@ -59,7 +74,35 @@
     return state.cell ? [state.cell.parts] : [];
   };
   const append = (state, text) => {
-    for (const parts of textBuffers(state)) parts.push(account(text));
+    const buffers = textBuffers(state);
+    for (const parts of buffers) parts.push(account(text));
+    if (buffers.length && state.labels)
+      for (const owner of Object.values(state.labels)) owner.parts.push(text);
+  };
+  const appendImage = (state, value) => {
+    if (!value) return;
+    if (value.length > MAX_CAPTURE - captured) throw new Error('extract_capture_limit');
+    const label = inline(value).trim();
+    if (!label || /^(image unavailable|spacer|tracking pixel)$/i.test(label)) return;
+    const owners = Object.values(state.labels || {});
+    if (state.figure) owners.push(state.figure);
+    for (const parts of textBuffers(state)) {
+      const text = account(` [image: ${label}] `);
+      parts.push({label, text, owners});
+    }
+  };
+  const describeImage = (node, state) => {
+    if (!textBuffers(state).length || /^(none|presentation)$/i.test(node.getAttribute('role')?.trim())) return;
+    const rect = node.getBoundingClientRect();
+    if (rect.width < 4 || rect.height < 4) return;
+    if (node instanceof HTMLImageElement) {
+      // An explicit empty alt marks decoration, even with other metadata.
+      appendImage(state, node.getAttribute('alt') ?? node.getAttribute('aria-label'));
+    } else {
+      const label = node.getAttribute('aria-label');
+      if (label?.trim()) appendImage(state, label);
+      else state.svgForTitle = node;
+    }
   };
 
   const stack = document.documentElement
@@ -70,6 +113,7 @@
       const node = entry.node;
       if (entry.exit) {
         if (entry.block) append(entry.state, '\n');
+        if (entry.labelTarget) entry.labelTarget.text = inline(entry.labelTarget.parts.join('')).trim();
         if (entry.link) entry.link.complete = true;
         if (entry.row) entry.state.table.rows.push(entry.row);
         if (entry.group) entry.group.complete = true;
@@ -98,6 +142,14 @@
         continue;
       }
       if (!(node instanceof Element)) continue;
+      // SVG titles are metadata, normally display:none. Read only a direct
+      // plain-text title of a visible SVG within this bounded traversal.
+      if (node instanceof SVGTitleElement && node.parentNode === parent.svgForTitle) {
+        parent.svgForTitle = null;
+        if (!excludedElement(node) && node.childNodes.length === 1 && node.firstChild.nodeType === Node.TEXT_NODE)
+          appendImage(parent, node.firstChild.data);
+        continue;
+      }
       let group = parent.group;
       let rowOrdinal;
       if (mode === 'tables' && parent.table && node.tagName === 'TR') {
@@ -123,6 +175,21 @@
         inMain: parent.inMain || node === main,
         inArticle: parent.inArticle || node === article};
       const exit = {node, state, exit: true, block: isBlock(style)};
+      // Compare with the same visible text we already capture. Reading
+      // textContent here would also include hidden and private descendants.
+      if (node.tagName === 'FIGURE' && (mode === 'main' || mode === 'text')) state.figure = {};
+      if (node.tagName === 'FIGCAPTION' && state.figure) {
+        exit.labelTarget = state.figure;
+      } else if (node.tagName === 'A' || node instanceof SVGSVGElement
+        || (mode !== 'links' && ['TD', 'TH'].includes(node.tagName))) {
+        exit.labelTarget = {};
+      }
+      if (exit.labelTarget) {
+        // Keep the enclosing link when entering an SVG, and the enclosing
+        // caption when entering a link. At most one owner per element type.
+        exit.labelTarget.parts = [];
+        state.labels = {...parent.labels, [node.localName]: exit.labelTarget};
+      }
       if (node.tagName === 'DETAILS' && !node.open) {
         state.details = Array.from(node.children).find(child => child.tagName === 'SUMMARY') || true;
       }
@@ -162,6 +229,8 @@
       }
       if (exit.block) append(state, '\n');
       if (node.tagName === 'BR') append(state, '\n');
+      if (layout && (node instanceof HTMLImageElement || node instanceof SVGSVGElement))
+        describeImage(node, state);
       stack.push(exit);
       if (node.firstChild) stack.push({node: node.firstChild, state, siblings: true, exit: false});
     }

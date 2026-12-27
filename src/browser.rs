@@ -496,8 +496,61 @@ struct Cdp {
     // An early read may overlap the next decision, never its execution.
     confirm_snapshot_after: Option<Instant>,
     initial_navigation: Option<InitialNavigation>,
+    initial_route: InitialRoute,
     extraction: Option<ExtractionDocument>,
     route_navigation: Option<RouteNavigation>,
+}
+
+// A first snapshot at a different URL is insufficient proof of a server
+// redirect. Bind the HTTP hop to Chrome's initial document loader. Never
+// retain query-bearing URLs here or accept a second redirect.
+#[derive(Default)]
+struct InitialRoute {
+    requests: usize,
+    redirect: Option<InitialHop>,
+}
+
+struct InitialHop {
+    from: String,
+    to: String,
+    loader: String,
+    status: u64,
+}
+
+fn permanent_slash_removal(from: &str, to: &str, status: u64) -> bool {
+    matches!(status, 301 | 308)
+        && !from.contains(['?', '#'])
+        && !from.ends_with("//")
+        && from.strip_suffix('/') == Some(to)
+}
+
+impl InitialRoute {
+    fn observe(&mut self, params: &Value) {
+        self.requests += 1;
+        self.redirect = None;
+        let response = &params["redirectResponse"];
+        let Some(status @ (301 | 302 | 303 | 307 | 308)) = response["status"].as_u64() else {
+            return;
+        };
+        if self.requests != 2 || params["request"]["method"] != "GET" {
+            return;
+        }
+        if let (Some(from), Some(to), Some(loader)) = (
+            response["url"].as_str(),
+            params["request"]["url"].as_str(),
+            params["loaderId"].as_str(),
+        ) && !from.contains(['?', '#'])
+            && !to.contains(['?', '#'])
+            && !loader.is_empty()
+        {
+            self.redirect = Some(InitialHop {
+                from: from.to_owned(),
+                to: to.to_owned(),
+                loader: loader.to_owned(),
+                status,
+            });
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1118,6 +1171,19 @@ impl PendingNetwork {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum PageGrant {
+    WebSocket(String),
+    Redirect(String),
+    AppendQuery(String),
+}
+
+enum ExtractionRedirect {
+    Initial,
+    Pending(String),
+    Followed,
+}
+
 struct ExtractionDocument {
     session: String,
     expected_url: String,
@@ -1126,9 +1192,112 @@ struct ExtractionDocument {
     generation: u64,
     invalidated: bool,
     initial_request: Option<String>,
+    redirect: ExtractionRedirect,
+    grant: Option<PageGrant>,
+    last_socket_data: Option<Instant>,
     navigation: Option<(String, String)>,
     committed_loader: Option<String>,
     loading_started: bool,
+}
+
+impl ExtractionDocument {
+    fn has_socket(&self) -> bool {
+        matches!(self.grant, Some(PageGrant::WebSocket(_)))
+    }
+
+    fn redirect_location(&self, params: &Value) -> Option<String> {
+        use crate::native_policy::{Classification, classify};
+        let status = params["responseStatusCode"].as_u64()?;
+        if !matches!(self.redirect, ExtractionRedirect::Initial)
+            || !matches!(status, 301 | 302 | 303 | 307 | 308)
+            || self.expected_url.contains('#')
+        {
+            return None;
+        }
+        let mut locations = params["responseHeaders"].as_array()?.iter().filter(|h| {
+            h["name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("location"))
+        });
+        let location = locations.next()?["value"].as_str()?;
+        let source = reqwest::Url::parse(&self.expected_url).ok()?;
+        let target = source.join(location).ok()?;
+        if locations.next().is_some()
+            || source.origin() != target.origin()
+            || target.fragment().is_some()
+            || !target.username().is_empty()
+            || target.password().is_some()
+        {
+            return None;
+        }
+        let allowed = match &self.grant {
+            Some(PageGrant::Redirect(exact)) => {
+                source.query().is_none() && target.as_str() == exact
+            }
+            Some(PageGrant::AppendQuery(key)) => {
+                // The site can append only the declared opaque value. Keep
+                // the original path and query byte-for-byte, including order.
+                let token = target
+                    .as_str()
+                    .strip_prefix(source.as_str())?
+                    .strip_prefix('&')?
+                    .strip_prefix(key)?
+                    .strip_prefix('=')?;
+                source.query().is_some_and(|q| !q.is_empty())
+                    && !source.query_pairs().any(|(name, _)| name == key.as_str())
+                    && (1..=4096).contains(&token.len())
+                    && token
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+            }
+            // By default permit only a strict prefix of the checked URL.
+            None => permanent_slash_removal(source.as_str(), target.as_str(), status),
+            Some(PageGrant::WebSocket(_)) => false,
+        };
+        (allowed && classify(target.as_str(), &[], false) == Classification::Ordinary)
+            .then(|| target.into())
+    }
+
+    fn admit_document(&mut self, params: &Value, id: &str, url: &str, response: bool) -> bool {
+        if self.invalidated
+            || params["frameId"] != self.main_frame
+            || params["request"]["method"] != "GET"
+            || id.is_empty()
+            || self.committed_loader.is_some()
+            || self.navigation.is_some()
+        {
+            return false;
+        }
+        if response {
+            if url != self.network_url || self.initial_request.as_deref() != Some(id) {
+                return false;
+            }
+            // Only a proven redirect may skip CSP injection. Other 3xx
+            // responses can carry a renderable body, e.g. 300 without Location.
+            if matches!(params["responseStatusCode"].as_u64(), Some(300..=399)) {
+                let Some(target) = self.redirect_location(params) else {
+                    return false;
+                };
+                self.redirect = ExtractionRedirect::Pending(target);
+            }
+            return true;
+        }
+        if let Some(previous) = &self.initial_request {
+            if params["redirectedRequestId"] != *previous
+                || id == previous
+                || !matches!(&self.redirect, ExtractionRedirect::Pending(target) if target == url)
+            {
+                return false;
+            }
+            self.redirect = ExtractionRedirect::Followed;
+            self.expected_url = url.to_owned();
+            self.network_url = url.to_owned();
+        } else if url != self.network_url || params.get("redirectedRequestId").is_some() {
+            return false;
+        }
+        self.initial_request = Some(id.to_owned());
+        true
+    }
 }
 
 impl Cdp {
@@ -1192,6 +1361,7 @@ impl Cdp {
             settled_activity: 0,
             confirm_snapshot_after: None,
             initial_navigation: None,
+            initial_route: InitialRoute::default(),
             extraction: None,
             route_navigation: None,
         })
@@ -1210,6 +1380,7 @@ impl Cdp {
         &mut self,
         session: &str,
         url: &reqwest::Url,
+        grant: Option<&PageGrant>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         let tree =
@@ -1229,6 +1400,9 @@ impl Cdp {
             generation: 0,
             invalidated: false,
             initial_request: None,
+            redirect: ExtractionRedirect::Initial,
+            grant: grant.cloned(),
+            last_socket_data: None,
             navigation: None,
             committed_loader: None,
             loading_started: false,
@@ -1273,6 +1447,7 @@ impl Cdp {
             .filter(|loader| !loader.is_empty())
             .ok_or_else(|| failure("document_changed"))?;
         if document.invalidated
+            || matches!(document.redirect, ExtractionRedirect::Pending(_))
             || frame != document.main_frame
             || document.navigation.is_some()
             || document.initial_request.is_none()
@@ -1393,17 +1568,8 @@ impl Cdp {
         if let Some(document) = self.extraction.as_mut()
             && document_request
         {
-            let same_request = document.initial_request.as_deref() == Some(request_id);
-            extraction_request_allowed = event["params"]["frameId"] == document.main_frame
-                && url == document.network_url
-                && if document_response {
-                    same_request
-                } else {
-                    document.initial_request.is_none()
-                };
-            if extraction_request_allowed && !document_response {
-                document.initial_request = Some(request_id.to_owned());
-            }
+            extraction_request_allowed =
+                document.admit_document(&event["params"], request_id, url, document_response);
             if !extraction_request_allowed {
                 document.invalidated = true;
             }
@@ -1522,10 +1688,17 @@ impl Cdp {
                 .ok_or_else(|| failure("document response headers missing"))?;
             // A response policy applies before any page script runs. Limit
             // unsupported browsing contexts and transports to the owned page.
-            let policy = if self.extraction.is_some() {
-                format!(
+            let policy = if let Some(document) = &self.extraction {
+                let mut policy = format!(
                     "sandbox allow-scripts allow-same-origin; base-uri 'self'; form-action 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; connect-src {origin}"
-                )
+                );
+                // Only operator configuration can add a validated WSS source.
+                // Fetch interception still denies cross-origin HTTP requests.
+                if let Some(PageGrant::WebSocket(endpoint)) = &document.grant {
+                    policy.push(' ');
+                    policy.push_str(endpoint);
+                }
+                policy
             } else {
                 format!(
                     "sandbox allow-scripts allow-same-origin allow-forms; base-uri 'self'; form-action {origin}; frame-src 'none'; worker-src 'none'; object-src 'none'; connect-src {origin}"
@@ -1593,6 +1766,16 @@ impl Cdp {
         event: &Value,
         limits: Option<ProbeLimits<'_>>,
     ) -> BrowserResult<bool> {
+        if self.initial_navigation.is_some()
+            && event["method"] == "Network.requestWillBeSent"
+            && event["params"]["type"] == "Document"
+            && self
+                .origin_filter
+                .as_ref()
+                .is_some_and(|(session, _)| event["sessionId"] == *session)
+        {
+            self.initial_route.observe(&event["params"]);
+        }
         // Keep evidence even when a write starts and finishes inside one
         // observation or a Fetch pause has no Network ID.
         if self.track_announcements
@@ -1636,6 +1819,10 @@ impl Cdp {
         if let Some(document) = self.extraction.as_mut()
             && event["sessionId"] == document.session
         {
+            if document.has_socket() && event["method"] == "Network.webSocketFrameReceived" {
+                // A timestamp is enough. Never retain the frame payload.
+                document.last_socket_data = Some(Instant::now());
+            }
             let frame = &event["params"]["frame"];
             let main_navigation =
                 event["method"] == "Page.frameNavigated" && frame["parentId"].is_null();
@@ -1832,6 +2019,34 @@ impl Cdp {
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         self.settle_network_until(Instant::now() + NETWORK_SETTLE_TIMEOUT, guard)
+    }
+
+    fn settle_extraction(&mut self, guard: &dyn Fn() -> BrowserResult<()>) -> BrowserResult<()> {
+        // An open socket never goes idle in the HTTP sense. Keep servicing
+        // intercepted requests while waiting for the first burst and its render.
+        const STREAM_LIMIT: Duration = Duration::from_secs(10);
+        const STREAM_QUIET: Duration = Duration::from_millis(1800);
+        if !self
+            .extraction
+            .as_ref()
+            .is_some_and(ExtractionDocument::has_socket)
+        {
+            return self.settle_network_guarded(guard);
+        }
+        let deadline = Instant::now() + STREAM_LIMIT;
+        loop {
+            self.settle_network_until(deadline, guard)?;
+            self.extraction_generation()?;
+            if Instant::now() + NETWORK_QUIET_WINDOW >= deadline
+                || self
+                    .extraction
+                    .as_ref()
+                    .and_then(|doc| doc.last_socket_data)
+                    .is_some_and(|at| at.elapsed() >= STREAM_QUIET)
+            {
+                return Ok(());
+            }
+        }
     }
 
     fn settle_network_until(
@@ -3753,6 +3968,109 @@ mod cdp_probe_tests {
         peer.join().expect("test WebSocket peer panicked")
     }
 
+    fn test_extraction_document(url: &str, grant: Option<PageGrant>) -> ExtractionDocument {
+        ExtractionDocument {
+            session: "owned".to_owned(),
+            expected_url: url.to_owned(),
+            network_url: url.to_owned(),
+            main_frame: "main".to_owned(),
+            generation: 0,
+            invalidated: false,
+            initial_request: Some("document".to_owned()),
+            redirect: ExtractionRedirect::Initial,
+            grant,
+            last_socket_data: None,
+            navigation: None,
+            committed_loader: None,
+            loading_started: false,
+        }
+    }
+
+    fn redirect_response(location: &str) -> Value {
+        json!({"frameId":"main","request":{"method":"GET"},"responseStatusCode":302,
+            "responseHeaders":[{"name":"Location","value":location}]})
+    }
+
+    #[test]
+    fn extraction_redirect_requires_one_matching_initial_request_and_destination() {
+        let source = "https://example.test/old";
+        let target = "https://example.test/read";
+        let mut doc = test_extraction_document(source, Some(PageGrant::Redirect(target.into())));
+        for other in [
+            "/elsewhere",
+            "/read?x=1",
+            "/read#changed",
+            "https://other.test/read",
+            "https://user@example.test/read",
+        ] {
+            assert!(doc.redirect_location(&redirect_response(other)).is_none());
+        }
+        let response = redirect_response("/read");
+        let mut ambiguous = response.clone();
+        ambiguous["responseHeaders"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"location","value":"/read"}));
+        assert!(doc.redirect_location(&ambiguous).is_none());
+        assert!(!doc.admit_document(&response, "unrelated", source, true));
+        assert!(doc.admit_document(&response, "document", source, true));
+        let mut next =
+            json!({"frameId":"main","request":{"method":"GET"},"redirectedRequestId":"unrelated"});
+        assert!(!doc.admit_document(&next, "next", target, false));
+        next["redirectedRequestId"] = json!("document");
+        assert!(!doc.admit_document(&next, "document", target, false));
+        assert!(!doc.admit_document(&next, "next", source, false));
+        assert!(doc.admit_document(&next, "next", target, false));
+        assert_eq!(doc.expected_url, target);
+        assert!(!doc.admit_document(&response, "next", target, true));
+        for grant in [
+            None,
+            Some(PageGrant::WebSocket("wss://example.test/feed".into())),
+            Some(PageGrant::Redirect("https://example.test/delete".into())),
+        ] {
+            let doc = test_extraction_document(source, grant);
+            assert!(
+                doc.redirect_location(&redirect_response("/delete"))
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn extraction_redirect_only_appends_one_opaque_query_value() {
+        let source = "https://example.test/search?q=one%20two";
+        let doc = test_extraction_document(source, Some(PageGrant::AppendQuery("stamp".into())));
+        let redirect = |location: &str| doc.redirect_location(&redirect_response(location));
+        let target = format!("{source}&stamp=az_8.-~");
+        assert_eq!(redirect(&target), Some(target));
+        for other in [
+            "/search?q=one+two&stamp=x",
+            "/search?q=changed&stamp=x",
+            "/search?q=one%20two&key=x",
+            "/other?q=one%20two&stamp=x",
+        ] {
+            assert!(redirect(other).is_none());
+        }
+        for token in [
+            "",
+            "x&next=1",
+            "x#part",
+            "x=y",
+            "x%26",
+            "x/y",
+            &"a".repeat(4097),
+        ] {
+            assert!(redirect(&format!("{source}&stamp={token}")).is_none());
+        }
+        assert!(redirect(&format!("{source}&stamp={}", "a".repeat(4096))).is_some());
+        let duplicate = format!("{source}&%73tamp=old");
+        let doc = test_extraction_document(&duplicate, doc.grant);
+        assert!(
+            doc.redirect_location(&redirect_response(&format!("{duplicate}&stamp=x")))
+                .is_none()
+        );
+    }
+
     #[test]
     fn extraction_filter_restricts_methods_destinations_and_preserves_site_policy()
     -> BrowserResult<()> {
@@ -3770,18 +4088,15 @@ mod cdp_probe_tests {
         });
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
         cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
-        cdp.extraction = Some(ExtractionDocument {
-            session: "owned".to_owned(),
-            expected_url: "https://example.test/read".to_owned(),
-            network_url: "https://example.test/read".to_owned(),
-            main_frame: "main".to_owned(),
-            generation: 0,
-            invalidated: false,
-            initial_request: Some("document".to_owned()),
-            navigation: None,
-            committed_loader: None,
-            loading_started: false,
-        });
+        cdp.extraction = Some(test_extraction_document("https://example.test/read", None));
+        cdp.handle_paused_request(
+            &json!({"sessionId":"owned","params":{
+                "requestId":"document","frameId":"main","resourceType":"Document","responseStatusCode":200,
+                "responseHeaders":[{"name":"Content-Security-Policy","value":"script-src 'none'"}],
+                "request":{"url":"https://example.test/read","method":"GET"}
+            }}),
+            None,
+        )?;
         for (id, method, url, kind) in [
             ("get", "GET", "https://example.test/asset", "Script"),
             ("head", "HEAD", "https://example.test/asset", "Image"),
@@ -3801,14 +4116,6 @@ mod cdp_probe_tests {
                 None,
             )?;
         }
-        cdp.handle_paused_request(
-            &json!({"sessionId":"owned","params":{
-                "requestId":"document","frameId":"main","resourceType":"Document","responseStatusCode":200,
-                "responseHeaders":[{"name":"Content-Security-Policy","value":"script-src 'none'"}],
-                "request":{"url":"https://example.test/read","method":"GET"}
-            }}),
-            None,
-        )?;
         let saved = cdp.document_responses.values().next().unwrap();
         let policies: Vec<_> = saved["responseHeaders"]
             .as_array()
@@ -3829,12 +4136,12 @@ mod cdp_probe_tests {
                 .map(|request| request["method"].as_str().unwrap())
                 .collect::<Vec<_>>(),
             [
+                "Fetch.getResponseBody",
                 "Fetch.continueRequest",
                 "Fetch.continueRequest",
                 "Fetch.failRequest",
                 "Fetch.failRequest",
-                "Fetch.failRequest",
-                "Fetch.getResponseBody"
+                "Fetch.failRequest"
             ]
         );
         Ok(())
@@ -3851,16 +4158,8 @@ mod cdp_probe_tests {
         });
         let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(3))?;
         cdp.extraction = Some(ExtractionDocument {
-            session: "owned".to_owned(),
-            expected_url: "https://example.test/read".to_owned(),
-            network_url: "https://example.test/read".to_owned(),
-            main_frame: "main".to_owned(),
-            generation: 0,
-            invalidated: false,
             initial_request: None,
-            navigation: None,
-            committed_loader: None,
-            loading_started: false,
+            ..test_extraction_document("https://example.test/read", None)
         });
         cdp.process_network_event(&json!({"sessionId":"foreign","method":"Page.frameStartedLoading","params":{"frameId":"main"}}), None)?;
         assert_eq!(cdp.extraction_generation()?, 0);
