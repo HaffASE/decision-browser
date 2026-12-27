@@ -13,9 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::handshake::HandshakeError;
 use tungstenite::{Message, WebSocket};
 
-// Keep the production path unchanged until both paired campaigns qualify.
-// Exercise all four changes together in unit and instrumented test builds.
-const INPUT_READINESS_ENABLED: bool = cfg!(test);
+// One internal switch controls the observer and both advisory network hooks.
+const INPUT_READINESS_ENABLED: bool = true;
 
 mod action_reads;
 use action_reads::{ActionReads, ReadTracker};
