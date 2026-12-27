@@ -107,6 +107,18 @@ A uses reason `baseline` with null candidate. B1 applies only `eligible`,
 and uses the unchanged baseline for `no_match`, `too_small` or `ineligible`.
 Only `eligible` and `no_match` carry candidate sizes that satisfy both byte
 thresholds. Shadow events cannot enter a paired study.
+
+The importer checks a conservative 719-byte minimum for Luna decisions.
+The current [codec](../src/provider.rs) uses 523 bytes with a one-byte goal,
+empty URL, text, history and choices. The three standard menu entries add
+231 bytes, with a 35-byte allowance for the shortened DONE description.
+For a candidate, at least one prefix of 5–32 labels totaling 250–4096 bytes
+must explain the savings after the marker and nested JSON escaping.
+The candidate must still fit those labels in the click descriptions, the
+ordinary menu, URL, marker and a nonempty suffix. This applies even to
+unsent `no_match` candidates. These size checks cannot establish the actual
+contents of a request.
+
 A candidate alone never counts as a send. Reject gaps, duplicate events,
 unknown outcomes or unmatched receipts during collection. Process-local
 session IDs can repeat across processes. Use fresh run IDs. Keep page

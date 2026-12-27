@@ -16,28 +16,42 @@ function check(ok, reason) {
   if (!ok) throw new Error(reason);
 }
 
-// Rust prefix() accepts 250..4096 unescaped label bytes and 5..32 lines.
-// Each newline takes three bytes in the nested JSON, including the marker's.
-function savings(labelBytes, count) {
-  const marker = `[First ${count} lines match the labels of the first ${count} actions, in order]`;
-  return labelBytes + 3 * (count - 1) - marker.length;
+// Provider::matrix_payload with a one-byte goal, empty URL/text/history and
+// empty choices is 523 bytes (324 instruction bytes). The ordinary WAIT,
+// DONE and UNABLE entries add 231. Allow the shorter DONE fallback here.
+const ordinaryLunaBytes = 523 + 231;
+const lunaMinimum = ordinaryLunaBytes - 35;
+
+function plausibleCandidate(baseline, candidate) {
+  if (!natural(candidate) || 100n * BigInt(candidate) > 97n * BigInt(baseline)) return false;
+  const saved = baseline - candidate;
+  for (let count = 5; count <= 32; ++count) {
+    const marker = `[First ${count} lines match the labels of the first ${count} actions, in order]`;
+    // prefix() only removes unescaped labels. Each newline is three bytes in nested JSON.
+    const labels = saved - 3 * (count - 1) + marker.length;
+    if (labels < 250 || labels > 4096) continue;
+    // B1 excludes DONE recovery. Include the shortest URL, newline and nonempty suffix.
+    const fixed = ordinaryLunaBytes + 8 + marker.length + 3 + 1;
+    // Each Click ""; path "/" choice adds 54 bytes with its comma, plus
+    // the retained label. Values c10 onward need another digit.
+    const menu = 54 * count + labels + Math.max(0, count + 3 - 10);
+    if (candidate >= fixed + menu) return true;
+  }
+  return false;
 }
-const minSavings = savings(250, 5), maxSavings = savings(4096, 32);
 
 // Check both the event join and normalized evidence, including offline imports.
 function checkDecision(s) {
-  const candidate = natural(s.candidate) && s.candidate > 0 && natural(s.baseline)
-    && s.baseline - s.candidate >= minSavings && s.baseline - s.candidate <= maxSavings
-    && 100n * BigInt(s.candidate) <= 97n * BigInt(s.baseline);
   const eligible = s.reason === 'eligible';
   check(id(s.sourceProcess) && natural(s.session) && s.session > 0
     && natural(s.ordinal) && s.ordinal > 0 && ['step', 'task'].includes(s.kind)
-    && natural(s.bytes) && s.bytes > 0 && s.applied === eligible
+    && natural(s.baseline) && s.baseline >= lunaMinimum && s.applied === eligible
     && s.bytes === (eligible ? s.candidate : s.baseline)
     && natural(s.inputTokens) && s.inputTokens > 1 && natural(s.outputTokens)
     && (s.kind === 'step' ? s.ordinal === 1 : !eligible || s.ordinal > 1)
     && ((s.mode === 'a' && s.reason === 'baseline' && s.candidate === null)
-      || (s.mode === 'b1' && ((['eligible', 'no_match'].includes(s.reason) && candidate)
+      || (s.mode === 'b1' && ((['eligible', 'no_match'].includes(s.reason)
+        && plausibleCandidate(s.baseline, s.candidate))
         || (['ineligible', 'too_small'].includes(s.reason) && s.candidate === null)))), 'unproven send');
 }
 

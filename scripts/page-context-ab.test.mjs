@@ -22,9 +22,9 @@ function study(n = 4) {
           const applied = arm === 'B' && seq === sent;
           const input = applied ? 100 : 200;
           sends.push({ role: 'decision', mode: arm === 'A' ? 'a' : 'b1', applied, kind,
-            sourceProcess: run, session: 1, ordinal: seq, candidate: arm === 'A' ? null : 800,
+            sourceProcess: run, session: 1, ordinal: seq, candidate: arm === 'A' ? null : 3200,
             reason: arm === 'A' ? 'baseline' : applied ? 'eligible' : 'no_match',
-            inputTokens: input + 15, outputTokens: 0, baseline: 1200, bytes: applied ? 800 : 1200, checked: true });
+            inputTokens: input + 15, outputTokens: 0, baseline: 3600, bytes: applied ? 3200 : 3600, checked: true });
           evidence.charges.push({ run, seq, receipt: run + '-' + seq, role: 'decision', model: 'gpt-6-luna',
             status: 'paid', bytes: sends.at(-1).bytes, input, read: 10, write: 5, output: 0, other: 0, nano: input * 10 + 70 });
         }
@@ -114,7 +114,7 @@ test('diagnostic controller profile separates charges by role', () => {
     p.rates[role] = { ...p.rates.decision, model: 'example', output: 5 };
     r.sends.push({ ...r.sends[0], role });
     e.charges.push({ run: r.run, seq: r.sends.length, receipt: role, role, model: 'example',
-      bytes: 1200, status: 'paid', input: 10, read: 5, write: 0, output: 2, other: 0, nano: 115 });
+      bytes: 3600, status: 'paid', input: 10, read: 5, write: 0, output: 2, other: 0, nano: 115 });
   }
   const report = score([p, e]);
   assert.equal(report.decision, 'inconclusive');
@@ -152,25 +152,27 @@ test('a different manifest or different cost signs by order block inference', ()
 
 test('lab evidence requires a matching response instead of a local candidate', () => {
   const a = { event: 'page_context', status: 'attempt', session: 1, ordinal: 2,
-    baseline_bytes: 1200, candidate_bytes: 800, request_bytes: 800,
+    baseline_bytes: 3600, candidate_bytes: 3200, request_bytes: 3200,
     transformed: true, mode: 'b1', reason: 'eligible' };
   const b = { ...a, status: 'received', input_tokens: 115, output_tokens: 0 };
   assert.deepEqual(labSend(a, b, 'task0B'), study()[1].runs.find(r => r.run === 'task0B').sends[1]);
   for (const change of [{ ordinal: 1 }, { ordinal: 1, reason: 'no_match' }, { reason: 'no_match' },
     { reason: 'ineligible' }, { mode: 'shadow' }, { mode: 'a' }, { candidate_bytes: null },
-    { baseline_bytes: 810 }, { transformed: false }]) {
+    { baseline_bytes: 3210 }, { transformed: false }]) {
     assert.throws(() => labSend({ ...a, ...change }, { ...b, ...change }, 'proc1'));
   }
   assert.throws(() => labSend(a, { ...b, output_tokens: null }, 'proc1'));
   assert.equal(labSend({ ...a, ordinal: 1 }, { ...b, ordinal: 1 }, 'proc2', 'step').ordinal, 1);
-  for (const change of [{ status: 'unknown' }, { session: 2 }, { request_bytes: 1200 }]) {
+  for (const change of [{ status: 'unknown' }, { session: 2 }, { request_bytes: 3600 }]) {
     assert.throws(() => labSend(a, { ...b, ...change }, 'proc1'), /invalid transport pair/);
   }
 });
 
 test('raw and normalized B1 savings must fit the prefix bounds and reach 3%', () => {
   for (const [full, saved, accepted] of [[7000, 210, true], [7000, 209, false],
-    [4000, 197, true], [4000, 196, false], [10000, 4122, true], [10000, 4123, false],
+    [4000, 197, true], [4000, 196, false], [12000, 4122, true], [12000, 4123, false],
+    [1200, 1199, false], [4123, 4122, false], [8000, 4122, false],
+    [1548, 197, true], [1547, 197, false], [10804, 4122, true], [10803, 4122, false],
     [30000, 28000, false]]) {
     for (const applied of [true, false]) {
       const pair = study();
@@ -189,6 +191,23 @@ test('raw and normalized B1 savings must fit the prefix bounds and reach 3%', ()
       if (accepted) assert.deepEqual(join(), send);
       else assert.throws(join, /unproven send/);
     }
+  }
+});
+
+test('unchanged Luna sends also require room for the envelope and menu', () => {
+  for (const reason of ['baseline', 'too_small', 'ineligible']) {
+    const pair = study();
+    const e = pair[1];
+    const run = reason === 'baseline' ? 'task0A' : 'task0B';
+    const send = e.runs.find(r => r.run === run).sends[0];
+    Object.assign(send, { baseline: 1, bytes: 1, candidate: null, reason });
+    e.charges.find(c => c.run === run && c.seq === 1).bytes = 1;
+    assert.equal(score(pair).reason, 'unproven send');
+    const attempt = { event: 'page_context', status: 'attempt', session: 1, ordinal: 1,
+      baseline_bytes: 1, candidate_bytes: null, request_bytes: 1,
+      transformed: false, mode: send.mode, reason };
+    assert.throws(() => labSend(attempt, { ...attempt, status: 'received',
+      input_tokens: send.inputTokens, output_tokens: 0 }, run), /unproven send/);
   }
 });
 
@@ -226,9 +245,9 @@ test('normalized records cannot switch sessions, replay decisions or invent succ
     r => r.sends[1].ordinal = 1, r => r.sends[1].ordinal = 3,
     r => r.sends[1].session = 2, r => r.sends[1].sourceProcess = 'other',
     r => r.sends.forEach(s => s.sourceProcess = 'step0B'),
-    r => r.sends[1].reason = 'no_match', r => r.sends[1].candidate = 799,
+    r => r.sends[1].reason = 'no_match', r => r.sends[1].candidate = 3199,
     r => r.sends[1].outputTokens = 234, r => delete r.sends[1].outputTokens,
-    r => r.sends[0].candidate = 1199, r => r.sends[1].kind = 'step',
+    r => r.sends[0].candidate = 3599, r => r.sends[1].kind = 'step',
   ]) {
     const pair = study(149);
     change(pair[1].runs.find(r => r.run === 'task0B'), pair[1]);
