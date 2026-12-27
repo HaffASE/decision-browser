@@ -61,7 +61,7 @@ impl ProviderSession {
     ) -> ProviderResult<TextValue> {
         let (max_input, max_output) = remaining_bytes;
         #[cfg(test)]
-        if self.lab.as_ref().is_some_and(|lab| lab.script.is_some()) {
+        if self.lab.is_some() {
             return Err(failure("offline_luna_text_unavailable"));
         }
         if !self.text_helper_available() {

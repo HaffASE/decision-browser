@@ -16,10 +16,19 @@ function check(ok, reason) {
   if (!ok) throw new Error(reason);
 }
 
+// Rust prefix() accepts 250..4096 unescaped label bytes and 5..32 lines.
+// Each newline takes three bytes in the nested JSON, including the marker's.
+function savings(labelBytes, count) {
+  const marker = `[First ${count} lines match the labels of the first ${count} actions, in order]`;
+  return labelBytes + 3 * (count - 1) - marker.length;
+}
+const minSavings = savings(250, 5), maxSavings = savings(4096, 32);
+
 // Check both the event join and normalized evidence, including offline imports.
 function checkDecision(s) {
   const candidate = natural(s.candidate) && s.candidate > 0 && natural(s.baseline)
-    && s.baseline - s.candidate >= 128 && 100n * BigInt(s.candidate) <= 97n * BigInt(s.baseline);
+    && s.baseline - s.candidate >= minSavings && s.baseline - s.candidate <= maxSavings
+    && 100n * BigInt(s.candidate) <= 97n * BigInt(s.baseline);
   const eligible = s.reason === 'eligible';
   check(id(s.sourceProcess) && natural(s.session) && s.session > 0
     && natural(s.ordinal) && s.ordinal > 0 && ['step', 'task'].includes(s.kind)
@@ -188,7 +197,7 @@ function summarize(rows) {
   return group;
 }
 
-function ratios(rows) {
+function ratios(rows, bootstrap = false) {
   let a = 0, b = 0, sa = 0, sb = 0, ca = 0, cb = 0;
   const ta = [], tb = [];
   for (const { A, B } of rows) {
@@ -198,7 +207,16 @@ function ratios(rows) {
     ta.push(A.ms); tb.push(B.ms);
   }
   check(a && sa && sb && ca && natural(a) && natural(b), 'undefined ratio');
-  return { cost: (b / sb) / (a / sa), calls: cb / ca, time: percentile(tb, 0.95) / percentile(ta, 0.95) };
+  // Round only for reporting. Cross-products can exceed the safe integer range.
+  const numerator = BigInt(b) * BigInt(sa), denominator = BigInt(a) * BigInt(sb);
+  const pa = percentile(ta, 0.95), pb = percentile(tb, 0.95);
+  return {
+    values: { cost: Number(numerator) / Number(denominator), calls: cb / ca, time: pb / pa },
+    sign: Math.sign(Number(numerator - denominator)),
+    costOK: 20n * numerator <= 19n * denominator,
+    callsOK: bootstrap ? 20n * BigInt(cb) <= 21n * BigInt(ca) : cb <= ca,
+    timeOK: 10n * BigInt(pb) <= 11n * BigInt(pa),
+  };
 }
 
 function upperRatios(rows) {
@@ -206,17 +224,27 @@ function upperRatios(rows) {
   let state = 27122026;
   const sample = new Array(rows.length);
   const cost = [], calls = [], time = [];
-  for (let i = 0; i < 20_000; ++i) {
+  let costPass = 0, callsPass = 0, timePass = 0;
+  const samples = 20_000;
+  for (let i = 0; i < samples; ++i) {
     for (let j = 0; j < rows.length; ++j) {
       state ^= state << 13;
       state ^= state >>> 17;
       state ^= state << 5;
       sample[j] = rows[Math.floor((state >>> 0) / 2 ** 32 * rows.length)];
     }
-    const r = ratios(sample);
+    const { values: r, costOK, callsOK, timeOK } = ratios(sample, true);
+    costPass += costOK;
+    callsPass += callsOK;
+    timePass += timeOK;
     cost.push(r.cost); calls.push(r.calls); time.push(r.time);
   }
-  return { cost: percentile(cost, 0.95), calls: percentile(calls, 0.95), time: percentile(time, 0.95) };
+  // A nearest-rank percentile passes iff at least that many samples pass its gate.
+  const rank = Math.ceil(95 * samples / 100);
+  return {
+    values: { cost: percentile(cost, 0.95), calls: percentile(calls, 0.95), time: percentile(time, 0.95) },
+    passed: costPass >= rank && callsPass >= rank && timePass >= rank,
+  };
 }
 
 export function evaluate(plan, data) {
@@ -239,19 +267,17 @@ export function evaluate(plan, data) {
     }
     const rows = groups.task;
     const point = ratios(rows);
-    const sign = Math.sign(point.cost - 1);
     const slices = ['AB', 'BA'].map(order => rows.filter(r => r.order === order));
-    if (slices.some(slice => Math.sign(ratios(slice).cost - 1) !== sign)
-      || rows.some(row => Math.sign(ratios(rows.filter(r => r !== row)).cost - 1) !== sign)) {
+    if (slices.some(slice => ratios(slice).sign !== point.sign)
+      || rows.some(row => ratios(rows.filter(r => r !== row)).sign !== point.sign)) {
       return { ...report, ...inconclusive('order or family sensitivity') };
     }
     const upper = upperRatios(rows);
-    const result = { ...report, ratios: point, upper };
-    if (step.delta < 0 || task.delta < 0 || point.cost > 0.95 || point.calls > 1 || point.time > 1.10) {
+    const result = { ...report, ratios: point.values, upper: upper.values };
+    if (step.delta < 0 || task.delta < 0 || !point.costOK || !point.callsOK || !point.timeOK) {
       return { ...result, decision: 'keep_a', reason: 'point threshold' };
     }
-    if (step.upperLoss >= 0.02 || task.upperLoss >= 0.02
-      || upper.cost > 0.95 || upper.calls > 1.05 || upper.time > 1.10) {
+    if (step.upperLoss >= 0.02 || task.upperLoss >= 0.02 || !upper.passed) {
       return { ...result, ...inconclusive('uncertainty threshold') };
     }
     return { ...result, decision: 'recommend_b' };

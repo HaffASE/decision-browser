@@ -1,9 +1,33 @@
 # Repeated page context experiment
 
-The standard build always sends the usual decision context (A). The
-`page-context-lab` Cargo feature lets maintainers test whether removing
-duplicate link labels reduces the cost of multi-step Luna navigation.
-No MCP argument or browser action enables the experiment.
+**STOP — keep A.** The offline experiment missed both thresholds for a
+paid pilot. Every product build uses the standard decision context (A).
+B1 and shadow comparisons exist only in tests. The `page-context-lab`
+Cargo feature enables the ignored 50-task test. It adds no runtime
+switch, provider telemetry or MCP option.
+
+## Offline result
+
+On macOS at `20cee862`, the [Chrome screen](../src/task_runner/page_context_chrome.rs)
+ran 50 synthetic tasks with 110 scripted decisions. It compared full
+serialized Luna request bodies before HTTP on the same fixed paths,
+including the first decision and all fallbacks.
+
+| Measure | Observed | Required to continue |
+| --- | --- | --- |
+| Tasks with a qualifying replacement | 6 of 50 | At least 10 of 50 |
+| Reduction in total request bytes | 0.80% | At least 5% |
+
+Six requests qualified. The candidate total was 186,405 bytes versus
+187,914 for A, a difference of 1,509 bytes. Twelve other requests lacked
+a matching prior block. Their potential 3,018 bytes are excluded.
+The complete run had zero Chrome setup retries. Earlier interrupted
+attempts are separate and contribute no measurements to these totals.
+
+The scripted paths cannot show whether a model would make more calls,
+choose the right action or finish the task. Token usage, cost per success
+and decision quality remain unmeasured. The [paired evaluator](page-context-evaluation.md)
+describes the evidence a future experiment would need.
 
 ## Check it offline
 
@@ -44,17 +68,8 @@ up to two fresh Chrome launches after a `cdp_ready` connection failure
 or endpoint timeout, only before the first fixture request or provider
 call. Once a task has started, the screen never retries it.
 
-The screen compares complete serialized Luna requests before HTTP, including
-the escaped input, instructions, history and choices. A local provider has a
-different wire format and choice limit. Its request sizes cannot stand in for
-Luna's. Count all decisions, including the first one and every fallback.
-Stop before a paid pilot if fewer than 10 of 50 tasks have a qualifying
-replacement or if total request bytes fall by less than 5%. Passing this
-screen establishes neither token savings nor decision quality. Read the
-`all` row's `meets_screen_thresholds` flag. A successful test exit only
-means that the fixtures and assertions ran. The `no_match_extra_bytes`
-estimate describes candidates without matching history and contributes
-nothing to the B1 savings.
+Read `meets_screen_thresholds` in the `all` row. A successful test exit
+means the fixtures and assertions ran. A false flag stops the experiment.
 
 ## How B1 works
 
@@ -74,39 +89,3 @@ block is needed to compare it with the next observation.
 The browser still uses its original snapshot for checks, history and
 action dispatch. The experiment never requests another decision to
 recover the omitted lines.
-
-## Lab configuration
-
-Build with `cargo build --locked --features page-context-lab --bin decision-browser`.
-For an approved study, set `DECISION_BROWSER_PAGE_CONTEXT` before starting
-the experimental binary with Luna. **All three modes can incur provider
-charges**, including shadow. The offline commands above use a test-only
-transport instead.
-
-| Value | Request |
-| --- | --- |
-| `a` | Send the baseline with measurement enabled. |
-| `shadow` | Compare both bodies locally and send only A. |
-| `b1` | Send the eligible shortened body or fall back to A. |
-
-For rollback, unset the variable and start a fresh process, or use the
-standard release binary. Keep each study run on one configuration.
-
-Capture the lab's `page_context` JSON events from stderr separately for
-each process. Match `attempt` to `received` or `unknown` by session and
-ordinal. A candidate size alone does not prove a replacement reached the
-provider. Check `transformed` on the received request and reconcile each
-attempt with the provider's usage records. Missing events or unresolved
-charges prevent a savings claim. These events alone do not supply paired
-outcome evidence.
-
-Use isolated navigation with empty `checks` and `values`, no extraction,
-visual request or blocked literals. Leave all privacy and admission
-policies in place. For a `running` response, follow the same `run_id`
-with `get_task`. Confirm the outcome with an independent observer.
-The check-free status `completed_unverified` alone cannot establish success.
-
-Use the [paired evaluator](page-context-evaluation.md) to assess the next
-decision on identical inputs and the final outcome on independent runs.
-Charge every attempt, including failures, to the cost per confirmed success.
-Keep A if coverage, usage reconciliation or quality evidence is insufficient.

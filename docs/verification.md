@@ -29,8 +29,8 @@ Python sources and active bootstrap commands. A packaged lifecycle check also
 starts the native executable with an empty executable search path.
 
 The [page context experiment](page-context.md) has separate offline checks for
-the opt-in Rust feature, Luna request sizes and the paired A/B evaluator.
-Release builds keep the standard decision context.
+serialized Luna request sizes and the paired A/B evaluator. The Cargo
+feature only enables a test. All product builds keep the standard context.
 
 ## Browser workflow fixtures
 

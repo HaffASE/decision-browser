@@ -1,42 +1,11 @@
-//! Opt-in measurements at the Luna decision transport boundary.
+//! Test-only Luna decision transport for offline page-context measurements.
 use super::{MatrixDecision, Provider, ProviderResult, ProviderSession, failure};
 use crate::task_runner::page_context::{Measurement, Mode};
 use serde_json::{Value, json};
-use std::io::Write;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
 
 pub(super) struct Lab {
     mode: Mode,
-    session: u64,
-    ordinal: AtomicU64,
-    #[cfg(test)]
-    pub(super) script: Option<Script>,
-}
-
-impl Lab {
-    pub(super) fn configured(provider: Provider) -> Option<Self> {
-        if !cfg!(feature = "page-context-lab") || !matches!(provider, Provider::Luna) {
-            return None;
-        }
-        let mode = match std::env::var("DECISION_BROWSER_PAGE_CONTEXT")
-            .ok()?
-            .as_str()
-        {
-            "a" => Mode::A,
-            "shadow" => Mode::Shadow,
-            "b1" => Mode::B1,
-            _ => return None,
-        };
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Some(Self {
-            mode,
-            session: NEXT.fetch_add(1, Ordering::Relaxed),
-            ordinal: AtomicU64::new(1),
-            #[cfg(test)]
-            script: None,
-        })
-    }
+    script: Script,
 }
 
 impl ProviderSession {
@@ -45,87 +14,14 @@ impl ProviderSession {
     }
 }
 
-// No page-derived strings or hashes cross this boundary. A missing receipt (even
-// after a successful send) leaves the attempt unresolved for the external ledger.
-pub(super) struct Audit<'a> {
-    lab: &'a Lab,
-    fields: Value,
-    started: Option<Instant>,
-}
-
-impl<'a> Audit<'a> {
-    pub(super) fn prepare(
-        lab: Option<&'a Lab>,
-        measurement: Option<&Measurement>,
-        bytes: &[u8],
-    ) -> ProviderResult<Option<Self>> {
-        if let Some(m) = measurement
-            && (lab.is_none_or(|l| l.mode != m.mode) || bytes != m.selected())
-        {
-            return Err(failure("page_context_wire_mismatch"));
-        }
-        let Some(lab) = lab else { return Ok(None) };
-        #[cfg(test)]
-        if lab.script.is_some() {
-            return Ok(None);
-        }
-        let fields = json!({
-            "event":"page_context",
-            "session":lab.session,
-            "mode":match lab.mode { Mode::A=>"a", Mode::Shadow=>"shadow", Mode::B1=>"b1" },
-            "baseline_bytes":measurement.map_or(bytes.len(), |m|m.baseline.len()),
-            "candidate_bytes":measurement.and_then(|m|m.candidate.as_ref().map(Vec::len)),
-            "request_bytes":bytes.len(),
-            "transformed":measurement.is_some_and(|m|m.baseline!=bytes),
-            "reason":measurement.map_or("baseline", |m|m.reason)
-        });
-        Ok(Some(Self {
-            lab,
-            fields,
-            started: None,
-        }))
-    }
-
-    fn emit(&mut self, status: &str) {
-        self.fields["status"] = json!(status);
-        let _ = writeln!(std::io::stderr().lock(), "{}", self.fields);
-    }
-
-    pub(super) fn start(&mut self) {
-        self.fields["ordinal"] = json!(self.lab.ordinal.fetch_add(1, Ordering::Relaxed));
-        self.emit("attempt");
-        self.started = Some(Instant::now());
-    }
-
-    pub(super) fn received(mut self, result: &MatrixDecision) {
-        if let Some(start) = self.started.take() {
-            self.fields["elapsed_us"] = json!(start.elapsed().as_micros());
-            self.fields["input_tokens"] = json!(result.input_tokens);
-            self.fields["output_tokens"] = json!(result.output_tokens);
-            self.emit("received");
-        }
-    }
-}
-
-impl Drop for Audit<'_> {
-    fn drop(&mut self) {
-        if self.started.is_some() {
-            self.emit("unknown");
-        }
-    }
-}
-
 // The stub exists only in unit-test builds. Capture it at session construction
 // so the choosing thread can differ from the task's browser thread.
-#[cfg(test)]
 type Script = std::sync::Arc<dyn Fn(&[u8], Option<&Measurement>) -> usize + Send + Sync>;
 
-#[cfg(test)]
 thread_local! {
     static SCRIPT: std::cell::RefCell<Option<(Mode, Script)>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
 pub(crate) fn offline_luna<T>(
     mode: Mode,
     choose: impl Fn(&[u8], Option<&Measurement>) -> usize + Send + Sync + 'static,
@@ -141,7 +37,6 @@ pub(crate) fn offline_luna<T>(
     run()
 }
 
-#[cfg(test)]
 pub(super) fn offline_session() -> Option<ProviderSession> {
     let (mode, script) = SCRIPT.with_borrow(Clone::clone)?;
     let provider = Provider::Luna;
@@ -156,47 +51,47 @@ pub(super) fn offline_session() -> Option<ProviderSession> {
         model: provider.model().into(),
         max_choices: provider.max_choices(),
         text: None,
-        lab: Some(Lab {
-            mode,
-            session: 0,
-            ordinal: AtomicU64::new(1),
-            script: Some(script),
-        }),
+        lab: Some(Lab { mode, script }),
     })
 }
 
-#[cfg(test)]
-pub(super) fn scripted_decision(
-    script: &Script,
-    bytes: &[u8],
-    count: usize,
-    limit: u64,
-    measurement: Option<&Measurement>,
-    before_send: impl FnOnce() -> Option<std::time::Duration>,
-) -> ProviderResult<MatrixDecision> {
-    if before_send().ok_or_else(|| failure("cancelled"))?.is_zero() {
-        return Err(failure("budget_limit"));
+impl Lab {
+    pub(super) fn scripted_decision(
+        &self,
+        bytes: &[u8],
+        count: usize,
+        limit: u64,
+        measurement: Option<&Measurement>,
+        before_send: impl FnOnce() -> Option<std::time::Duration>,
+    ) -> ProviderResult<MatrixDecision> {
+        if let Some(m) = measurement
+            && (self.mode != m.mode || bytes != m.selected())
+        {
+            return Err(failure("page_context_wire_mismatch"));
+        }
+        if before_send().ok_or_else(|| failure("cancelled"))?.is_zero() {
+            return Err(failure("budget_limit"));
+        }
+        let index = (self.script)(bytes, measurement);
+        let probabilities: Vec<_> = (0..count)
+            .map(|i| json!({"value":format!("c{i}"),"probability":u8::from(i==index)}))
+            .collect();
+        let response = json!({
+            "model": Provider::Luna.model(),
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+            "answers": [{
+                "type":"choice", "name":"action", "choice":format!("c{index}"),
+                "confidence":1, "probabilities":probabilities
+            }]
+        });
+        let size = response.to_string().len();
+        if size as u64 > limit {
+            return Err(failure("output_limit"));
+        }
+        Provider::Luna.matrix_response(&response, count, bytes.len(), size)
     }
-    let index = script(bytes, measurement);
-    let probabilities: Vec<_> = (0..count)
-        .map(|i| json!({"value":format!("c{i}"),"probability":u8::from(i==index)}))
-        .collect();
-    let response = json!({
-        "model": Provider::Luna.model(),
-        "usage": {"input_tokens": 0, "output_tokens": 0},
-        "answers": [{
-            "type":"choice", "name":"action", "choice":format!("c{index}"),
-            "confidence":1, "probabilities":probabilities
-        }]
-    });
-    let size = response.to_string().len();
-    if size as u64 > limit {
-        return Err(failure("output_limit"));
-    }
-    Provider::Luna.matrix_response(&response, count, bytes.len(), size)
 }
 
-#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
@@ -276,36 +171,49 @@ mod tests {
     }
 
     #[test]
-    fn audit_identifies_sent_payload_without_exporting_content() {
-        let baseline = b"private observation";
-        let candidate = b"summary";
+    fn ordinary_session_rejects_even_matching_measurements_before_admission() {
+        let provider = Provider::Luna;
+        let session = ProviderSession {
+            provider,
+            client: reqwest::blocking::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap(),
+            key: None,
+            endpoint: "http://127.0.0.1:1".into(),
+            model: provider.model().into(),
+            max_choices: provider.max_choices(),
+            text: None,
+            lab: None,
+        };
+        let state = json!({});
+        let choices = ["one".into()];
+        let bytes = session
+            .decision_request_bytes("task", &state, &choices)
+            .unwrap();
         for mode in [Mode::A, Mode::Shadow, Mode::B1] {
-            let lab = Lab {
+            let measurement = Measurement {
                 mode,
-                session: 3,
-                ordinal: AtomicU64::new(1),
-                script: None,
-            };
-            let measurement = (mode != Mode::A).then(|| Measurement {
-                mode,
-                baseline: baseline.to_vec(),
-                candidate: Some(candidate.to_vec()),
+                baseline: bytes.clone(),
+                candidate: Some(bytes.clone()),
                 reason: "eligible",
-            });
-            let sent: &[u8] = if mode == Mode::B1 {
-                candidate
-            } else {
-                baseline
             };
-            let audit = Audit::prepare(Some(&lab), measurement.as_ref(), sent)
-                .unwrap()
-                .unwrap();
-            assert_eq!(audit.fields["transformed"], mode == Mode::B1);
-            assert_eq!(audit.fields["request_bytes"], sent.len());
-            assert_eq!(audit.fields["baseline_bytes"], baseline.len());
-            assert!(!audit.fields.to_string().contains("private"));
-            assert!(!audit.fields.to_string().contains("summary"));
-            assert!(audit.started.is_none());
+            assert_eq!(
+                session
+                    .decide_guarded(
+                        "task",
+                        &state,
+                        &choices,
+                        4096,
+                        4096,
+                        Some(&measurement),
+                        || panic!("unexpected HTTP admission")
+                    )
+                    .err()
+                    .unwrap()
+                    .to_string(),
+                "page_context_offline_required"
+            );
         }
     }
 

@@ -4,7 +4,7 @@ mod native_provider_config;
 mod text;
 pub use text::TextValue;
 
-#[cfg(any(test, feature = "page-context-lab"))]
+#[cfg(test)]
 #[path = "provider/page_context_lab.rs"]
 pub(crate) mod page_context_lab;
 
@@ -42,7 +42,7 @@ pub struct MatrixDecision {
 }
 
 pub struct ProviderSession {
-    #[cfg(any(test, feature = "page-context-lab"))]
+    #[cfg(test)]
     lab: Option<page_context_lab::Lab>,
     provider: Provider,
     client: Client,
@@ -142,8 +142,8 @@ impl Provider {
             .build()
             .map_err(|_| failure("provider_client_failed"))?;
         Ok(ProviderSession {
-            #[cfg(any(test, feature = "page-context-lab"))]
-            lab: page_context_lab::Lab::configured(self),
+            #[cfg(test)]
+            lab: None,
             provider: self,
             client,
             key: match settings.key {
@@ -616,16 +616,13 @@ impl ProviderSession {
             choices,
             remaining_input_bytes,
             remaining_output_bytes,
-            #[cfg(any(test, feature = "page-context-lab"))]
+            #[cfg(test)]
             None,
             || Some(timeout),
         )
     }
 
-    #[cfg_attr(
-        any(test, feature = "page-context-lab"),
-        allow(clippy::too_many_arguments)
-    )]
+    #[cfg_attr(test, allow(clippy::too_many_arguments))]
     pub(crate) fn decide_guarded(
         &self,
         goal: &str,
@@ -633,9 +630,7 @@ impl ProviderSession {
         choices: &[String],
         remaining_input_bytes: usize,
         remaining_output_bytes: usize,
-        #[cfg(any(test, feature = "page-context-lab"))] measurement: Option<
-            &crate::task_runner::page_context::Measurement,
-        >,
+        #[cfg(test)] measurement: Option<&crate::task_runner::page_context::Measurement>,
         before_send: impl FnOnce() -> Option<Duration>,
     ) -> ProviderResult<MatrixDecision> {
         let limit = (remaining_output_bytes as u64).min(MAX_RESPONSE_BYTES);
@@ -650,29 +645,14 @@ impl ProviderSession {
             return Err(failure("provider_input_budget_exhausted"));
         }
         let request_bytes = bytes.len();
-        #[cfg(any(test, feature = "page-context-lab"))]
-        let mut audit = page_context_lab::Audit::prepare(self.lab.as_ref(), measurement, &bytes)?;
         #[cfg(test)]
-        if let Some(script) = self.lab.as_ref().and_then(|lab| lab.script.as_ref()) {
-            return page_context_lab::scripted_decision(
-                script,
-                &bytes,
-                choices.len(),
-                limit,
-                measurement,
-                before_send,
-            );
+        if let Some(lab) = &self.lab {
+            return lab.scripted_decision(&bytes, choices.len(), limit, measurement, before_send);
         }
-        #[cfg(any(test, feature = "page-context-lab"))]
-        let before_send = || {
-            let timeout = before_send()?;
-            if !timeout.is_zero()
-                && let Some(record) = &mut audit
-            {
-                record.start();
-            }
-            Some(timeout)
-        };
+        #[cfg(test)]
+        if measurement.is_some() {
+            return Err(failure("page_context_offline_required"));
+        }
         let request = self.client.post(&self.endpoint);
         let request = match &self.key {
             Some(key) => request.bearer_auth(key),
@@ -692,10 +672,6 @@ impl ProviderSession {
                 .matrix_response(&response, choices.len(), request_bytes, body.len())?;
         if self.model != self.provider.model() {
             decision.model.clone_from(&self.model);
-        }
-        #[cfg(any(test, feature = "page-context-lab"))]
-        if let Some(record) = audit {
-            record.received(&decision);
         }
         Ok(decision)
     }

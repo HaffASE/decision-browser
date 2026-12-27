@@ -168,19 +168,55 @@ test('lab evidence requires a matching response instead of a local candidate', (
   }
 });
 
-test('sent replacements must meet both inclusive byte thresholds', () => {
-  for (const [full, saved, accepted] of [[5000, 150, true], [5000, 149, false],
-    [4000, 128, true], [4000, 127, false]]) {
-    const pair = study();
-    const e = pair[1];
-    for (const r of e.runs.filter(x => x.pair === 'step0')) {
-      const send = r.sends[0];
+test('raw and normalized B1 savings must fit the prefix bounds and reach 3%', () => {
+  for (const [full, saved, accepted] of [[7000, 210, true], [7000, 209, false],
+    [4000, 197, true], [4000, 196, false], [10000, 4122, true], [10000, 4123, false],
+    [30000, 28000, false]]) {
+    for (const applied of [true, false]) {
+      const pair = study();
+      const e = pair[1];
+      const send = e.runs.find(r => r.run === 'task0B').sends[Number(applied)];
       send.baseline = full;
-      send.bytes = full - (send.applied ? saved : 0);
-      if (send.applied) send.candidate = send.bytes;
-      e.charges.find(c => c.run === r.run).bytes = send.bytes;
+      send.candidate = full - saved;
+      send.bytes = applied ? send.candidate : full;
+      e.charges.find(c => c.run === 'task0B' && c.seq === send.ordinal).bytes = send.bytes;
+      assert.equal(score(pair).reason, accepted ? 'uncertainty threshold' : 'unproven send');
+      const attempt = { event: 'page_context', status: 'attempt', session: 1, ordinal: send.ordinal,
+        baseline_bytes: full, candidate_bytes: send.candidate, request_bytes: send.bytes,
+        transformed: applied, mode: 'b1', reason: send.reason };
+      const join = () => labSend(attempt, { ...attempt, status: 'received',
+        input_tokens: send.inputTokens, output_tokens: 0 }, 'task0B');
+      if (accepted) assert.deepEqual(join(), send);
+      else assert.throws(join, /unproven send/);
     }
-    assert.equal(score(pair).reason, accepted ? 'uncertainty threshold' : 'unproven send');
+  }
+});
+
+test('the inclusive 5% cost gate is exact at the point and across bootstrap samples', () => {
+  for (const [first, second, decision] of [
+    [0, 0, 'recommend_b'], [-1, 0, 'recommend_b'], [1, 0, 'keep_a'],
+    [1, -1, 'inconclusive'], // Same point estimate, but the upper bound misses.
+  ]) {
+    const [p, e] = study(149);
+    const charges = new Map(e.charges.map(c => [c.receipt, c]));
+    for (const r of e.runs.filter(r => r.pair.startsWith('task'))) {
+      // A totals 600020 and B totals 570019 before the one-nanodollar adjustment.
+      const x = Number(r.pair.slice(4)) < 52 ? 202 : 201;
+      const adjustment = r.run === 'task0B' ? first : r.run === 'task1B' ? second : 0;
+      const total = (r.arm === 'A' ? 20 : 19) * x + adjustment;
+      const c = charges.get(r.run + '-2');
+      c.nano = total - charges.get(r.run + '-1').nano;
+      c.input = 0;
+      c.write = 0;
+      c.read = r.sends[1].inputTokens = c.nano;
+    }
+    const report = score([p, e]);
+    assert.equal(report.decision, decision);
+    if (second) assert.equal(report.reason, 'uncertainty threshold');
+    if (!first) {
+      assert.equal(report.ratios.cost, 0.95);
+      assert.equal(report.upper.cost, 0.95);
+    }
   }
 });
 

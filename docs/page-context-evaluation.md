@@ -1,8 +1,11 @@
 # Evaluating paired decision requests
 
-Run the [offline screen](page-context.md) first. This evaluator reads two
-local JSON files. It makes no network calls and cannot turn scripted
-responses or byte counts into estimates of model quality or charges.
+The [offline screen](page-context.md) stopped B1 before a paid pilot.
+The [evaluator](../scripts/page-context-ab.mjs) is available for synthetic
+tests and independently supplied evidence from future studies. It reads
+local JSON files and makes no network calls. The browser does not collect
+live experiment records. Scripted decisions and byte counts cannot
+establish model quality or charges.
 
 ```sh
 node --test scripts/page-context-ab.test.mjs
@@ -17,8 +20,9 @@ usage. A recommendation never changes a deployed setting.
 
 Use separate development, pilot and confirmation families. Run A/A on the
 pilot to estimate natural disagreement. A/A collection, fixed-step replay
-and the independent input matcher are external to this evaluator. Measure the likely joint power of
-the decision rules below using pilot variability and explicit assumptions.
+and the independent input matcher are external to this evaluator. Estimate
+the joint power of the decision rules below using pilot variability and
+explicit assumptions.
 Freeze both sample sizes, the route, browser settings, billing schedule,
 assignment seed, task generator, allowed actions and independent task
 oracles before starting a confirmation. Obtain a spending limit separately.
@@ -53,7 +57,10 @@ For a confirmation set `phase` to `confirmation` and record the preregistered
 joint power estimate (0 to 1). Only `navigation` with Luna decisions and
 at least 0.8 planned power can qualify. A separate `controller` profile
 can additionally meter `helper` and `controller` roles with their own rates.
-Its report is descriptive. Never pool those roles with the primary study.
+It covers a single `browser_run` per task arm and still requires a bank of
+paired fixed steps. This diagnostic profile does not support multi-session
+controllers or a full WebVoyager evaluation. Keep it separate from the
+primary navigation study.
 
 ## Join the records
 
@@ -82,34 +89,14 @@ three arrays.
   nanodollars per unit. The computed total must equal `nano`. Unknown
   charges invalidate the comparison. Never invent a zero-cost receipt.
 
-For example, join the two events from one lab process, session and ordinal
-with an external observer verdict and a reconciled billing record.
+The pure importer `labSend(attempt, received, sourceProcess, kind)` joins
+two synthetic or independently supplied `page_context` records. Both
+must agree on session, ordinal, mode, baseline and candidate sizes,
+request bytes, transformation and reason. The response supplies input
+and output token counts. See the [test fixture](../scripts/page-context-ab.test.mjs)
+for complete examples of the event fields and evidence format.
 
-```js
-import { digest, labSend } from './scripts/page-context-ab.mjs';
-
-const evidence = {
-  manifest: digest(plan), independent: true, regressionsPassed: true,
-  source: 'receipts', matches: [], runs: [], charges: []
-};
-const send = labSend(attempt, received, 'process1', 'step');
-evidence.runs.push({
-  run: 'run1', pair: 's1', arm: 'A', config: plan.config,
-  ms: 340, terminal: 'ok', unsafe: false, verified: observer.allowed,
-  sends: [send]
-});
-evidence.charges.push({
-  run: 'run1', seq: 1, receipt: 'bill1', role: 'decision', model: 'gpt-6-luna',
-  status: 'paid', bytes: 1200, input: 200, read: 10, write: 5,
-  output: 0, other: 0, nano: 2070
-});
-```
-
-In this example both transport events must report 1200 request bytes and
-the response must report 215 input and zero output tokens. `labSend`
-returns the normalized fields `role, kind, sourceProcess, session, ordinal,
-mode, reason, candidate, baseline, bytes, applied, checked, inputTokens,
-outputTokens`. Use one stable opaque ID per process lifetime. Never relabel
+Use one stable opaque ID per process lifetime. Never relabel
 a session to reuse it in another run. Each run has one decision session
 numbered from ordinal 1 without gaps. A fixed-step replay uses its own
 fresh session and exactly one send per arm. Explicitly pass `'step'` only
@@ -128,9 +115,7 @@ text, prompts, answers and credentials out of both files.
 The evaluator checks internal consistency. It cannot authenticate receipts,
 verify how the sample was drawn, detect an omitted send missing from both
 sources or perform the independent observation. Retain the original sealed
-assignment and billing evidence for separate review. The
-[test fixture](../scripts/page-context-ab.test.mjs) builds complete synthetic
-examples for exercising the arithmetic only.
+assignment and billing evidence for separate review.
 
 ## Interpret the result
 

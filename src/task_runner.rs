@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-#[cfg(any(test, feature = "page-context-lab"))]
+#[cfg(test)]
 pub(crate) mod page_context;
 #[cfg(test)]
 mod page_context_chrome;
@@ -1707,7 +1707,7 @@ pub(crate) fn execute_with_existing_tab(
                 }
                 let mut history = Vec::<String>::new();
                 let mut page_history = PageHistory::default();
-                #[cfg(any(test, feature = "page-context-lab"))]
+                #[cfg(test)]
                 let mut previous_basis = None;
                 let mut done_recovery = DoneRecovery::Available;
                 let mut ordered_unable_reconsidered = false;
@@ -1738,9 +1738,9 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     // Consume before observing. Every early exit or re-observation
                     // leaves the next decision without a stale comparison.
-                    #[cfg(any(test, feature = "page-context-lab"))]
+                    #[cfg(test)]
                     let prior = previous_basis.take();
-                    #[cfg(any(test, feature = "page-context-lab"))]
+                    #[cfg(test)]
                     let mut basis = None;
                     let mut snapshot = if std::mem::take(&mut after_action) {
                         page.snapshot_after_action_guarded(&|| alive(budget.deadline))?
@@ -2020,7 +2020,7 @@ pub(crate) fn execute_with_existing_tab(
                                 .evidence
                                 .push("ordered_submit:unable_reconsidered".to_owned());
                         }
-                        #[cfg(any(test, feature = "page-context-lab"))]
+                        #[cfg(test)]
                         let (state, measurement) = {
                             let observation = (simple
                                 && values.is_empty()
@@ -2051,7 +2051,7 @@ pub(crate) fn execute_with_existing_tab(
                                 &labels,
                                 remaining_input,
                                 budget.max_output.saturating_sub(budget.output_bytes),
-                                #[cfg(any(test, feature = "page-context-lab"))]
+                                #[cfg(test)]
                                 measurement.as_ref(),
                                 || {
                                     begin_decision(
@@ -2637,7 +2637,7 @@ pub(crate) fn execute_with_existing_tab(
                         && (page.navigation_committed()
                             || page.saw_same_document_destination()
                             || matches!(selected.operation.as_str(), "scroll" | "wait"));
-                    #[cfg(any(test, feature = "page-context-lab"))]
+                    #[cfg(test)]
                     if action_expires.is_none() && scope["classification"] == "ordinary" {
                         previous_basis =
                             basis.and_then(|b| b.dispatched(&selected.operation, settlement_route));
