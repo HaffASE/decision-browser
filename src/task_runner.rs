@@ -14,6 +14,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(any(test, feature = "page-context-lab"))]
+pub(crate) mod page_context;
+#[cfg(test)]
+mod page_context_chrome;
 mod preparation;
 
 pub trait RunControl {
@@ -1703,6 +1707,8 @@ pub(crate) fn execute_with_existing_tab(
                 }
                 let mut history = Vec::<String>::new();
                 let mut page_history = PageHistory::default();
+                #[cfg(any(test, feature = "page-context-lab"))]
+                let mut previous_basis = None;
                 let mut done_recovery = DoneRecovery::Available;
                 let mut ordered_unable_reconsidered = false;
                 let mut ordered_unable_pending = None;
@@ -1730,6 +1736,12 @@ pub(crate) fn execute_with_existing_tab(
                     if budget.max_calls.saturating_sub(budget.calls) <= 3 || !reobserve_available {
                         page.finish_document_wait(&|| alive(budget.deadline))?;
                     }
+                    // Consume before observing. Every early exit or re-observation
+                    // leaves the next decision without a stale comparison.
+                    #[cfg(any(test, feature = "page-context-lab"))]
+                    let prior = previous_basis.take();
+                    #[cfg(any(test, feature = "page-context-lab"))]
+                    let mut basis = None;
                     let mut snapshot = if std::mem::take(&mut after_action) {
                         page.snapshot_after_action_guarded(&|| alive(budget.deadline))?
                     } else {
@@ -2008,6 +2020,30 @@ pub(crate) fn execute_with_existing_tab(
                                 .evidence
                                 .push("ordered_submit:unable_reconsidered".to_owned());
                         }
+                        #[cfg(any(test, feature = "page-context-lab"))]
+                        let (state, measurement) = {
+                            let observation = (simple
+                                && values.is_empty()
+                                && !reconsidering_done
+                                && !reconsidering_ordered_unable)
+                                .then(|| page_context::Observation {
+                                    snapshot: &snapshot,
+                                    context: page.observation_context(),
+                                    offered: &offered,
+                                    labels: &labels,
+                                    blocked: &blocked,
+                                });
+                            let prepared = page_context::prepare(
+                                session.page_context_mode(),
+                                observation,
+                                prior,
+                                state,
+                                remaining_input,
+                                |input| session.decision_request_bytes(goal, input, &labels).ok(),
+                            );
+                            basis = prepared.basis;
+                            (prepared.state, prepared.measurement)
+                        };
                         let decide = |stopped: &AtomicBool| {
                             session.decide_guarded(
                                 goal,
@@ -2015,6 +2051,8 @@ pub(crate) fn execute_with_existing_tab(
                                 &labels,
                                 remaining_input,
                                 budget.max_output.saturating_sub(budget.output_bytes),
+                                #[cfg(any(test, feature = "page-context-lab"))]
+                                measurement.as_ref(),
                                 || {
                                     begin_decision(
                                         stopped,
@@ -2599,6 +2637,11 @@ pub(crate) fn execute_with_existing_tab(
                         && (page.navigation_committed()
                             || page.saw_same_document_destination()
                             || matches!(selected.operation.as_str(), "scroll" | "wait"));
+                    #[cfg(any(test, feature = "page-context-lab"))]
+                    if action_expires.is_none() && scope["classification"] == "ordinary" {
+                        previous_basis =
+                            basis.and_then(|b| b.dispatched(&selected.operation, settlement_route));
+                    }
                     last_dispatch.set(RecoveryDispatch::Completed);
                     // A stale proposal can be retried only when no input was
                     // sent. Commit the original binding after dispatch succeeds.

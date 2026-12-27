@@ -61,6 +61,13 @@ jobs:
           cargo test --locked --all-targets -- --include-ignored --test-threads=1 2>&1 | tee "$RUNNER_TEMP/native-evidence/tests.log"
           cargo run --locked --bin check-native-release
 
+      - name: Check the opt-in page context experiment offline
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          cargo clippy --locked --all-targets --features page-context-lab -- -D warnings
+          cargo test --locked --lib --features page-context-lab page_context -- --test-threads=1
+
       - name: Verify background tab selection in headed Chrome
         if: runner.os == 'Linux'
         env:
@@ -77,8 +84,8 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Test the native launcher, Glama smoke and offline T15 qualification
-        run: node --test npm/test/*.test.cjs deploy/glama/smoke.test.cjs scripts/t15-qualification.test.mjs
+      - name: Test the native launcher, Glama smoke and offline evaluators
+        run: node --test npm/test/*.test.cjs deploy/glama/smoke.test.cjs scripts/t15-qualification.test.mjs scripts/page-context-ab.test.mjs
 
       - name: Build and inspect the native candidate
         env:

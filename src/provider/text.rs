@@ -60,6 +60,10 @@ impl ProviderSession {
         before_send: impl FnOnce() -> Option<std::time::Duration>,
     ) -> ProviderResult<TextValue> {
         let (max_input, max_output) = remaining_bytes;
+        #[cfg(test)]
+        if self.lab.as_ref().is_some_and(|lab| lab.script.is_some()) {
+            return Err(failure("offline_luna_text_unavailable"));
+        }
         if !self.text_helper_available() {
             return Err(failure("text_helper_unconfigured"));
         }
@@ -332,6 +336,7 @@ mod tests {
             .unwrap();
         });
         let session = ProviderSession {
+            lab: None,
             provider: Provider::Jev,
             client: reqwest::blocking::Client::builder()
                 .no_proxy()

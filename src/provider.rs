@@ -4,6 +4,10 @@ mod native_provider_config;
 mod text;
 pub use text::TextValue;
 
+#[cfg(any(test, feature = "page-context-lab"))]
+#[path = "provider/page_context_lab.rs"]
+pub(crate) mod page_context_lab;
+
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::error::Error;
@@ -38,6 +42,8 @@ pub struct MatrixDecision {
 }
 
 pub struct ProviderSession {
+    #[cfg(any(test, feature = "page-context-lab"))]
+    lab: Option<page_context_lab::Lab>,
     provider: Provider,
     client: Client,
     key: Option<String>,
@@ -119,6 +125,12 @@ impl Provider {
     }
 
     pub fn session(self) -> ProviderResult<ProviderSession> {
+        #[cfg(test)]
+        if matches!(self, Self::Luna)
+            && let Some(session) = page_context_lab::offline_session()
+        {
+            return Ok(session);
+        }
         let (_, service) = self.route()?;
         let settings = native_provider_config::settings_for(self)?;
         let client = Client::builder()
@@ -130,6 +142,8 @@ impl Provider {
             .build()
             .map_err(|_| failure("provider_client_failed"))?;
         Ok(ProviderSession {
+            #[cfg(any(test, feature = "page-context-lab"))]
+            lab: page_context_lab::Lab::configured(self),
             provider: self,
             client,
             key: match settings.key {
@@ -602,10 +616,16 @@ impl ProviderSession {
             choices,
             remaining_input_bytes,
             remaining_output_bytes,
+            #[cfg(any(test, feature = "page-context-lab"))]
+            None,
             || Some(timeout),
         )
     }
 
+    #[cfg_attr(
+        any(test, feature = "page-context-lab"),
+        allow(clippy::too_many_arguments)
+    )]
     pub(crate) fn decide_guarded(
         &self,
         goal: &str,
@@ -613,6 +633,9 @@ impl ProviderSession {
         choices: &[String],
         remaining_input_bytes: usize,
         remaining_output_bytes: usize,
+        #[cfg(any(test, feature = "page-context-lab"))] measurement: Option<
+            &crate::task_runner::page_context::Measurement,
+        >,
         before_send: impl FnOnce() -> Option<Duration>,
     ) -> ProviderResult<MatrixDecision> {
         let limit = (remaining_output_bytes as u64).min(MAX_RESPONSE_BYTES);
@@ -627,6 +650,29 @@ impl ProviderSession {
             return Err(failure("provider_input_budget_exhausted"));
         }
         let request_bytes = bytes.len();
+        #[cfg(any(test, feature = "page-context-lab"))]
+        let mut audit = page_context_lab::Audit::prepare(self.lab.as_ref(), measurement, &bytes)?;
+        #[cfg(test)]
+        if let Some(script) = self.lab.as_ref().and_then(|lab| lab.script.as_ref()) {
+            return page_context_lab::scripted_decision(
+                script,
+                &bytes,
+                choices.len(),
+                limit,
+                measurement,
+                before_send,
+            );
+        }
+        #[cfg(any(test, feature = "page-context-lab"))]
+        let before_send = || {
+            let timeout = before_send()?;
+            if !timeout.is_zero()
+                && let Some(record) = &mut audit
+            {
+                record.start();
+            }
+            Some(timeout)
+        };
         let request = self.client.post(&self.endpoint);
         let request = match &self.key {
             Some(key) => request.bearer_auth(key),
@@ -646,6 +692,10 @@ impl ProviderSession {
                 .matrix_response(&response, choices.len(), request_bytes, body.len())?;
         if self.model != self.provider.model() {
             decision.model.clone_from(&self.model);
+        }
+        #[cfg(any(test, feature = "page-context-lab"))]
+        if let Some(record) = audit {
+            record.received(&decision);
         }
         Ok(decision)
     }
@@ -1091,6 +1141,7 @@ mod tests {
             .unwrap();
         });
         let session = ProviderSession {
+            lab: None,
             provider: Provider::Local,
             client: Client::builder().no_proxy().build().unwrap(),
             key: None,
@@ -1129,6 +1180,7 @@ mod tests {
             }
         });
         let session = ProviderSession {
+            lab: None,
             provider: Provider::Local,
             client: Client::builder().no_proxy().build().unwrap(),
             key: None,
@@ -1150,6 +1202,7 @@ mod tests {
                     &["a".into(), "b".into()],
                     8000,
                     8000,
+                    None,
                     || None
                 )
                 .err()

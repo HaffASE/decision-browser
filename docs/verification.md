@@ -28,6 +28,10 @@ The Python-free check examines tracked runtime, build and packaging files for
 Python sources and active bootstrap commands. A packaged lifecycle check also
 starts the native executable with an empty executable search path.
 
+The [page context experiment](page-context.md) has separate offline checks for
+the opt-in Rust feature, Luna request sizes and the paired A/B evaluator.
+Release builds keep the standard decision context.
+
 ## Browser workflow fixtures
 
 The stdio tests cover `browser_run` and explicit
