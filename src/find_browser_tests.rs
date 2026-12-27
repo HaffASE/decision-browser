@@ -40,6 +40,14 @@ fn find_keeps_a_distant_price_even_if_the_heading_also_matches() -> BrowserResul
                 .any(|text| text.contains("Shipping $5")),
             "{result}"
         );
+        page.eval(
+            r#"document.body.innerHTML = '<p>' + 'e\u0301'.repeat(300) +
+            ' Shipping $42 ' + 'İ'.repeat(300) + '</p>'; true"#,
+        )?;
+        page.snapshot()?;
+        let shifted = page.find_observation().unwrap();
+        assert_eq!(shifted["coverage"], "complete");
+        assert!(texts(shifted)[0].contains("Shipping $42"));
         Ok(())
     })
 }
@@ -246,6 +254,13 @@ fn find_distinguishes_empty_results_from_a_partial_document_scan() -> BrowserRes
         assert_eq!(escaped["truncated"], true);
         assert!(texts(&escaped).is_empty());
         assert!(serde_json::to_vec(&escaped.to_string())?.len() < 128 * 1024);
+        page.eval("document.querySelector('pre').style.marginTop = '210vh'; true")?;
+        let omitted = search(page, &["price"])?;
+        assert!(texts(&omitted).is_empty() && omitted["truncated"] == true);
+        page.bind_find(&omitted);
+        assert!(page.find_is_current(&|| Ok(()))?);
+        page.eval("document.querySelector('pre').textContent = 'Price $8'; true")?;
+        assert!(!page.find_is_current(&|| Ok(()))?);
         Ok(())
     })
 }
@@ -293,6 +308,13 @@ fn find_reports_truncation_only_when_a_record_is_dropped() -> BrowserResult<()> 
         assert_eq!(more["matches"], observed["matches"]);
         assert_eq!(more["truncated"], true);
         assert_eq!(more["coverage"], "complete");
+        page.eval(
+            r#"document.body.innerHTML = '<p>Freight</p>'.repeat(5);
+            document.body.lastElementChild.attachShadow({mode:'closed'}).innerHTML =
+                '<slot aria-hidden="true"></slot>'; true"#,
+        )?;
+        page.snapshot()?;
+        assert!(page.find_observation().is_none());
         Ok(())
     })
 }

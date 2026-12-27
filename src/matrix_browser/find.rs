@@ -138,6 +138,12 @@ impl MatrixPage {
         // the provider has consumed part of the remaining budget. Neither
         // dropped records nor the local privacy margins are model evidence.
         let url = json!(self.observed_url);
+        // Collection may also truncate (for example an oversized record).
+        // Only a prefix explicitly shortened by the provider budget can have
+        // extra records on recheck without changing what the model would see.
+        let trimmed = self.find.observation.as_ref().is_some_and(|original| {
+            original["matches"].as_array().map(Vec::len) > shown["matches"].as_array().map(Vec::len)
+        });
         let condition = format!(
             r#"(() => {{
                 if (location.href !== {url}) return false;
@@ -145,6 +151,7 @@ impl MatrixPage {
                 const current = {collect};
                 const count = shown.matches.length;
                 return current !== null && current.coverage === shown.coverage
+                    && ({trimmed} || current.matches.length === count)
                     && (current.truncated || current.matches.length > count) === shown.truncated
                     && shown.matches.every((item, i) => current.matches[i]?.kind === item.kind
                         && current.matches[i].text === item.text);
@@ -168,12 +175,19 @@ impl MatrixPage {
             return Ok(None);
         };
         guard()?;
+        #[cfg(all(test, feature = "find-benchmark"))]
+        let started = std::time::Instant::now();
         if self.world != binding.world
             || self.world_loader != binding.loader
             || self.observed_url != binding.url
             || !self.navigation_frame_matches(self.cdp.deadline, guard)?
         {
             return Err(failure("document changed before input"));
+        }
+        #[cfg(all(test, feature = "find-benchmark"))]
+        {
+            // Count the find-only frame check as well as the JS scans.
+            self.find.search_time += started.elapsed();
         }
         Ok(self.find.binding.as_ref().map(|b| b.condition.clone()))
     }

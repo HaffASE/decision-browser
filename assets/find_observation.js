@@ -15,6 +15,7 @@
   const fold = text => text.normalize('NFC').toLowerCase().normalize('NFC');
   const queries = [...new Set(terms.map(term => fold(clean(term))).filter(Boolean))];
   const queues = queries.map(() => []);
+  let overflowSources;
 
   // Match the body before adding a caption. A column header alone should not
   // cause every row to be selected. Keep distinct DOM records with equal text.
@@ -27,7 +28,11 @@
       const offset = key.indexOf(queries[i]);
       if (offset < 0) continue;
       if (queues[i].length < 4) queues[i].push({record, offset, term: queries[i]});
-      else result.truncated = true;
+      else if (!result.truncated) {
+        // The first omitted record is evidence for the truncation flag too.
+        overflowSources = sources;
+        result.truncated = true;
+      }
     }
   };
 
@@ -214,9 +219,10 @@
   // Folding can change string length, for example a decomposed accent.
   // Halve the remaining interval each time so work is linear even on a
   // long node. Verify the literal in the selected window before exporting.
-  const anchorFor = (body, key, offset) => {
+  const anchorFor = (body, offset) => {
     let low = 0, high = body.length;
-    if (body.length !== key.length) {
+    // A contraction before the hit can cancel an expansion after it.
+    if (/[^\x00-\x7f]/.test(body)) {
       while (high - low > 32) {
         const mid = Math.floor((low + high) / 2);
         const size = fold(body.slice(low, mid)).length;
@@ -275,7 +281,7 @@
     const room = MAX_SNIPPET - [...prefix].length;
     let start = 0, end = body.length;
     if (body.length > room) {
-      const anchor = anchorFor(body, key, offset);
+      const anchor = anchorFor(body, offset);
       const before = [...body.slice(Math.max(0, anchor - 2 * room), anchor)].slice(-room);
       const after = [...body.slice(anchor, anchor + 2 * room)].slice(0, room);
       const left = Math.min(before.length, Math.max(room - after.length, Math.floor(room / 3)));
@@ -321,6 +327,7 @@
     return true;
   };
   const selected = new Map();
+  if (hosts && overflowSources && !overflowSources.every(attest)) return null;
   const encoder = new TextEncoder();
   let bytes = 128;
   for (let rank = 0; rank < 4; rank++) {
@@ -329,6 +336,11 @@
       if (!candidate) continue;
       const windows = selected.get(candidate.record) || [];
       if (windows.some(text => text.includes(candidate.term))) continue;
+      if (result.matches.length === MAX_MATCHES && result.truncated) return result;
+      if (hosts && (!candidate.record.sources.every(attest)
+          || (candidate.record.caption && !candidate.record.caption.sources.every(attest)))) {
+        return null;
+      }
       if (result.matches.length === MAX_MATCHES) {
         result.truncated = true;
         continue;
@@ -344,10 +356,6 @@
       if (bytes + size > MAX_BYTES) {
         result.truncated = true;
         continue;
-      }
-      if (hosts && (!candidate.record.sources.every(attest)
-          || (candidate.record.caption && !candidate.record.caption.sources.every(attest)))) {
-        return null;
       }
       bytes += size;
       windows.push(hit);
