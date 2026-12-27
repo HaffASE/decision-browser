@@ -9,12 +9,17 @@ enum InputRace {
     CleanupGet,
     ExpiredGet,
     Unlinked,
+    Incomplete(&'static str),
+    SampleWrite,
+    UiWrite,
+    StreamingGet,
 }
 
 fn run_input_race(race: InputRace) -> BrowserResult<()> {
     const URL: &str = "http://127.0.0.1:8080/counter/";
     let mut reads = 0;
     let mut inspected = false;
+    let mut sampled = false;
     let (result, requests) = stub_navigation_with_events(
         ExistingTabPresentation::Foreground,
         None,
@@ -43,11 +48,13 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                             messages.extend(input_get_events());
                         }
                         if reads == 2 && race == InputRace::DomThenWrite {
-                            messages.extend([
-                                json!({"method":"Network.requestWillBeSent","sessionId":"owned-session","params":{
-                                    "requestId":"post","type":"XHR","request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
-                                json!({"method":"Network.loadingFinished","sessionId":"owned-session","params":{"requestId":"post"}}),
-                            ]);
+                            messages.extend(input_post_events());
+                        }
+                        if reads == 1 && race == InputRace::StreamingGet {
+                            // Only complete the stream inside the first full read,
+                            // when its original advisory budget should be spent.
+                            let [_, _, finished] = input_get_events();
+                            messages.push(finished);
                         }
                     }
                     // For the network race even the comparison read would still
@@ -59,7 +66,14 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                     } else {
                         "initial"
                     };
-                    json!({"result":{"value":{"url":URL,"text":text,"choices":[]}}})
+                    let mut state = json!({"url":URL,"text":text,"choices":[]});
+                    if reads == 1
+                        && let InputRace::Incomplete(flag) = race
+                    {
+                        // Both reads agree. Only the flag invalidates the proof.
+                        state[flag] = json!(true);
+                    }
+                    json!({"result":{"value":state}})
                 }
                 "Runtime.evaluate" if expression.ends_with("&& location.href") => {
                     json!({"result":{"value":URL}})
@@ -73,9 +87,33 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                     json!({"result":{"value":true}})
                 }
                 "Runtime.evaluate" if expression.contains("__matrixReadiness?.progress()") => {
+                    if race == InputRace::StreamingGet {
+                        // Deliver the chunk after the reply so the loopback socket
+                        // need not deliver two packets in the short probe budget.
+                        return Some(vec![
+                            reply(json!({"result":{"value":"pending"}})),
+                            json!({"method":"Network.dataReceived","sessionId":"owned-session",
+                                "params":{"requestId":"get","dataLength":128}}),
+                        ]);
+                    }
                     json!({"result":{"value":"pending"}})
                 }
+                "Runtime.evaluate" if expression.contains("__matrixSettle?.poll()") => {
+                    messages.extend(input_post_events());
+                    json!({"result":{"value":"ready"}})
+                }
                 "Runtime.evaluate" if expression.contains("__matrixReadiness?.sample()") => {
+                    if !sampled {
+                        sampled = true;
+                        match race {
+                            InputRace::SampleWrite => messages.extend(input_post_events()),
+                            InputRace::StreamingGet => {
+                                let [start, paused, _] = input_get_events();
+                                messages.extend([start, paused]);
+                            }
+                            _ => {}
+                        }
+                    }
                     let status = if race == InputRace::ExpiredGet {
                         "pending"
                     } else {
@@ -112,9 +150,39 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
             } else {
                 Instant::now()
             };
+            if race == InputRace::UiWrite {
+                page.wait_for_ui(UiProbe::Combobox, &|| Ok(()))?;
+                assert!(!page.cdp.still_settled());
+            }
+            let ui_end = Instant::now();
             page.settle_input(&mut window, dispatched, &|| Ok(()))?;
+            if race == InputRace::UiWrite {
+                assert!(ui_end.elapsed() >= Duration::from_millis(150));
+            }
+            if matches!(
+                race,
+                InputRace::SampleWrite | InputRace::UiWrite | InputRace::StreamingGet
+            ) {
+                assert!(!window.fast, "traffic during sample must revoke credit");
+            }
+            if race == InputRace::StreamingGet {
+                for (ms, expected) in [(999, true), (1000, false), (1001, false)] {
+                    assert_eq!(
+                        window.tracks_reads(dispatched + Duration::from_millis(ms)),
+                        expected,
+                        "advisory cutoff at {ms} ms"
+                    );
+                }
+            }
             page.input_window = Some(window);
             let snapshot = page.snapshot_guarded(&|| Ok(()));
+            if race == InputRace::StreamingGet {
+                let elapsed = dispatched.elapsed();
+                assert!(
+                    (Duration::from_secs(1)..Duration::from_millis(1750)).contains(&elapsed),
+                    "pending stream must use the original one-second budget, took {elapsed:?}"
+                );
+            }
             assert!(page.input_window.is_none() && page.cdp.action_reads.is_none());
             snapshot
         },
@@ -136,7 +204,12 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
             .count(),
         if matches!(
             race,
-            InputRace::ReplacedFrame | InputRace::ExpiredGet | InputRace::Unlinked
+            InputRace::ReplacedFrame
+                | InputRace::ExpiredGet
+                | InputRace::Unlinked
+                | InputRace::SampleWrite
+                | InputRace::UiWrite
+                | InputRace::StreamingGet
         ) {
             1
         } else {
@@ -157,6 +230,15 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                 .is_some_and(|s| s.contains("__matrixReadiness?.progress()"))
         })
         .count();
+    if matches!(
+        race,
+        InputRace::SampleWrite | InputRace::UiWrite | InputRace::StreamingGet
+    ) {
+        assert_eq!(observations.len(), 2);
+        assert_eq!(progress > 0, race == InputRace::StreamingGet);
+        assert_eq!(result?["text"], "initial");
+        return Ok(());
+    }
     if race == InputRace::ReplacedFrame {
         assert_eq!(observations.len(), 2);
         assert_eq!(
@@ -204,6 +286,14 @@ fn input_snapshot_rejects_lost_readiness_despite_identical_dom() -> BrowserResul
     run_input_race(InputRace::LostProof)
 }
 
+fn input_post_events() -> [Value; 2] {
+    [
+        json!({"method":"Network.requestWillBeSent","sessionId":"owned-session","params":{
+                                    "requestId":"post","type":"XHR","request":{"url":"http://127.0.0.1:8080/save","method":"POST"}}}),
+        json!({"method":"Network.loadingFinished","sessionId":"owned-session","params":{"requestId":"post"}}),
+    ]
+}
+
 fn input_get_events() -> [Value; 3] {
     let get = json!({"url":"http://127.0.0.1:8080/items","method":"GET"});
     [
@@ -245,4 +335,34 @@ fn input_snapshot_needs_the_full_quiet_interval() {
             expected
         );
     }
+}
+
+#[test]
+fn input_snapshot_falls_back_for_oversized_state() -> BrowserResult<()> {
+    run_input_race(InputRace::Incomplete("oversized"))
+}
+
+#[test]
+fn input_snapshot_falls_back_for_truncated_text() -> BrowserResult<()> {
+    run_input_race(InputRace::Incomplete("textTruncated"))
+}
+
+#[test]
+fn input_snapshot_falls_back_for_truncated_depth() -> BrowserResult<()> {
+    run_input_race(InputRace::Incomplete("depthTruncated"))
+}
+
+#[test]
+fn input_snapshot_revokes_credit_for_post_completed_inside_first_sample() -> BrowserResult<()> {
+    run_input_race(InputRace::SampleWrite)
+}
+
+#[test]
+fn input_snapshot_bounds_streaming_get_and_ignores_completion_after_cutoff() -> BrowserResult<()> {
+    run_input_race(InputRace::StreamingGet)
+}
+
+#[test]
+fn input_snapshot_post_inside_ui_poll_restarts_the_whole_window() -> BrowserResult<()> {
+    run_input_race(InputRace::UiWrite)
 }

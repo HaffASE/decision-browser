@@ -75,7 +75,7 @@ function exercise(install, observe) {
     check(probe.sample() === 'lost', 'transient disappearance');
     show('Later');
     check(!probe.matches('New First Second After') && probe.sample() === 'lost', 'never rearm');
-    check(probe.progress() === 'ready' && !probe.matches('New First Second After'), 'new result only ends conservative wait');
+    check(probe.progress() === 'pending' && probe.progress() === 'ready' && !probe.matches('New First Second After'), 'new result only ends conservative wait');
     probe.stop();
     check(!globalThis.__matrixReadiness, 'stop');
   }
@@ -116,7 +116,12 @@ function exercise(install, observe) {
     check(probe.progress() === 'pending' && probe.sample() === 'lost', 'reverted to busy');
     list.removeAttribute('aria-busy');
     check(probe.progress() === 'pending', 'same obsolete generation');
+    show('Intermediate');
+    check(probe.progress() === 'pending', 'first sample of a different result');
     show('Second');
+    check(probe.progress() === 'pending', 'different consecutive results are unstable');
+    show('Second');
+    check(probe.progress() === 'pending', 'same labels on replacement nodes are unstable');
     check(probe.progress() === 'ready' && probe.sample() === 'lost', 'updated after busy');
     field.value = 'stale';
     check(probe.progress() === 'pending', 'invalid binding');

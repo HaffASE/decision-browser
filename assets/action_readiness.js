@@ -110,7 +110,9 @@
   const input = event => {
     if (armed && event.target === control) received = true;
   };
+  let recent;
   const changed = records => {
+    if (records.length) recent = undefined;
     if (records.length > 128 || (latched && records.length)) {
       lost = true;
       return;
@@ -138,12 +140,13 @@
         || result.text === initial) return 'pending';
     return result;
   };
+  const same = (a, b) => !!a && typeof b !== 'string' && a.text === b.text
+    && a.nodes.length === b.nodes.length && a.nodes.every((node, i) => node === b.nodes[i]);
   const sample = () => {
     const result = current();
     if (lost) return 'lost';
     if (latched) {
-      if (result.text === latched.text && result.nodes.length === latched.nodes.length
-          && result.nodes.every((node, i) => node === latched.nodes[i])) return 'ready';
+      if (same(latched, result)) return 'ready';
       lost = true;
       return 'lost';
     }
@@ -166,9 +169,13 @@
     // Only a bounded waiting hint. A later result can never restore fast-path credit.
     progress() {
       const result = current();
-      if (result === 'unrelated') return result;
-      if (typeof result === 'string' || (lost && result.text === latched?.text)) return 'pending';
-      return 'ready';
+      if (typeof result === 'string' || (lost && result.text === latched?.text)) {
+        recent = undefined;
+        return result === 'unrelated' ? result : 'pending';
+      }
+      const stable = same(recent, result);
+      recent = result;
+      return stable ? 'ready' : 'pending';
     },
     matches: publicText => !!latched && sample() === 'ready'
       && typeof publicText === 'string' && publicText.replace(/\s+/g, ' ').includes(latched.text)

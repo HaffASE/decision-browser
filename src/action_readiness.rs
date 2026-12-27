@@ -19,6 +19,12 @@ pub(super) struct InputWindow {
     pub(super) fast: bool,
 }
 
+impl InputWindow {
+    pub(super) fn tracks_reads(&self, now: Instant) -> bool {
+        now < self.read_until
+    }
+}
+
 impl MatrixPage {
     pub(crate) fn watch_next_input(&mut self) {
         self.watch_input = ENABLED;
@@ -148,10 +154,9 @@ impl MatrixPage {
         window: &InputWindow,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
-        let mut ready = false;
         while window.linked
             && self.world.is_some()
-            && Instant::now() < window.read_until
+            && window.tracks_reads(Instant::now())
             && self
                 .cdp
                 .action_reads
@@ -161,13 +166,14 @@ impl MatrixPage {
             guard()?;
             // These evaluations service Fetch commands with their own guarded
             // reply limit. Never promote a GET to a required network write.
-            match self
-                .input_sample(PROGRESS, window.read_until, guard)?
-                .as_str()
-            {
-                Some("ready") if !ready => ready = true,
-                Some("pending") => ready = false,
-                _ => break,
+            // The isolated observer compares the identities and rendered
+            // labels across polls. A timed-out sample proves nothing.
+            if matches!(
+                self.input_sample(PROGRESS, window.read_until, guard)?
+                    .as_str(),
+                Some("ready" | "unrelated")
+            ) {
+                break;
             }
             thread::sleep(
                 STATE_POLL.min(window.read_until.saturating_duration_since(Instant::now())),
@@ -228,7 +234,7 @@ impl MatrixPage {
                 self.wait_for_input_reads(&window, guard)?;
             }
             self.timings.settle += started.elapsed();
-            let track_reads = Instant::now() < window.read_until;
+            let track_reads = window.tracks_reads(Instant::now());
             let before = self.input_revision(track_reads);
             let started = Instant::now();
             let state = self.observe_with_guard(guard)?;
