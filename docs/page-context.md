@@ -24,7 +24,11 @@ It checks that the second request can be shortened after an ordinary link
 transition, reconstructs the original text from that request and checks
 that built-in completion checks keep the full text.
 
-Run the 50-task screen separately from CI.
+Linux CI runs the 50-task screen only for pull requests from this
+repository's `codex/page-context-ab` branch. The native verification
+artifact includes `native-evidence/page-context.log`. CI requires a
+complete 50-task summary even when savings fall below the thresholds.
+To reproduce the screen locally, run the following command.
 
 ```sh
 cargo test --locked --lib --features page-context-lab page_context_chrome::shadow_screen -- --ignored --nocapture --test-threads=1
@@ -34,6 +38,11 @@ The screen runs ten synthetic cases each for documentation, catalogs,
 articles, scrolling and route changes. It follows a fixed path in each
 case and checks the actual visits against a loopback server log. These
 related fixtures cannot establish a real-world success rate.
+
+The screen reports setup retries as `chrome_restarts`. Each case permits
+up to two fresh Chrome launches after a `cdp_ready` connection failure
+or endpoint timeout, only before the first fixture request or provider
+call. Once a task has started, the screen never retries it.
 
 The screen compares complete serialized Luna requests before HTTP, including
 the escaped input, instructions, history and choices. A local provider has a

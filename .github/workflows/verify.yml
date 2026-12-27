@@ -68,6 +68,24 @@ jobs:
           cargo clippy --locked --all-targets --features page-context-lab -- -D warnings
           cargo test --locked --lib --features page-context-lab page_context -- --test-threads=1
 
+      - name: Measure 50 offline page context tasks in Chrome
+        if: >-
+          runner.os == 'Linux' && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'codex/page-context-ab'
+        timeout-minutes: 8
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/native-evidence/page-context.log"
+          cargo test --locked --lib --features page-context-lab page_context_chrome::shadow_screen \
+            -- --ignored --nocapture --test-threads=1 2>&1 | tee "$log"
+          jq -Rne '
+            [inputs | fromjson? | objects | select(.class == "all")] |
+            length == 1 and .[0].tasks == 50 and (.[0].meets_screen_thresholds | type == "boolean")
+          ' "$log"
+
       - name: Verify background tab selection in headed Chrome
         if: runner.os == 'Linux'
         env:

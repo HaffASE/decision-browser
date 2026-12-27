@@ -62,6 +62,7 @@ struct Scenario {
 
 #[derive(Default, Debug)]
 struct Sizes {
+    chrome_restarts: usize,
     calls: usize,
     baseline: usize,
     candidate: usize,
@@ -246,7 +247,33 @@ fn run(scenario: Scenario, mode: Mode, checked: bool) -> Sizes {
                     .position(|c| c.starts_with(prefix))
                     .unwrap_or_else(|| panic!("missing {prefix} in {choices:?}"))
             },
-            || execute(&request, Provider::Luna, &Ordinary),
+            || {
+                // Retry only pre-task Chrome setup in the development screen.
+                // Each execute creates a fresh isolated browser and session.
+                let launch = || execute(&request, Provider::Luna, &Ordinary);
+                let mut outcome = launch();
+                for _ in 0..2 {
+                    if mode != Mode::Shadow
+                        || outcome.terminal != "failed"
+                        || outcome.reason.as_deref() != Some("execution_failed")
+                        || outcome.usage["calls"] != 0
+                        || stats.lock().unwrap().calls != 0
+                        || !paths.lock().unwrap().is_empty()
+                        || !matches!(outcome.evidence.as_slice(), [message] if matches!(message.as_str(),
+                            "browser:stage=cdp_ready code=connection_failed" |
+                            "browser:stage=cdp_ready code=endpoint_timeout"))
+                    {
+                        break;
+                    }
+                    stats.lock().unwrap().chrome_restarts += 1;
+                    eprintln!(
+                        "Chrome setup restart before first request: {}",
+                        outcome.evidence[0]
+                    );
+                    outcome = launch();
+                }
+                outcome
+            },
         );
         drop(stop);
         outcome
@@ -384,6 +411,7 @@ fn shadow_screen() {
         println!(
             "{}",
             json!({"class":kind,"tasks":rows.len(),"covered":covered,
+            "chrome_restarts":sum(|r|r.chrome_restarts),
             "calls":sum(|r|r.calls),"eligible":sum(|r|r.replaced.len()),"baseline_bytes":a,"candidate_bytes":b,
             "no_match_calls":sum(|r|r.alternate),"no_match_extra_bytes":sum(|r|r.alternate_bytes),
             "meets_screen_thresholds":covered*5>=rows.len() && (a-b)*20>=a})
