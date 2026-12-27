@@ -1,4 +1,4 @@
-((goal = '', inspectOnly = false) => {
+((goal = '', inspectOnly = false, formGuards = null) => {
   // A generated-fill check must preserve the decision's original target
   // resolver and the UI observer installed just before input.
   if (!inspectOnly) globalThis.__matrixSettle?.stop();
@@ -349,6 +349,12 @@
     globalThis.__matrixSelectOptions = selectOptions;
     globalThis.__matrixTarget = target;
     globalThis.__matrixHasFocus = hasFocus;
+    if (formGuards) formGuards.publicLabel = (element, expected) => {
+      if (!expected || !publicElement(element)) return false;
+      const name = referencedName(element) || element.getAttribute('aria-label') || associatedLabel(element)
+        || element.getAttribute('placeholder');
+      return !!name && clean(name) === expected;
+    };
     delete globalThis.__matrixNodes;
   }
   globalThis.__matrixIds ??= new WeakMap();

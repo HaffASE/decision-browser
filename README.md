@@ -134,7 +134,7 @@ explains the different procedures.
 - **Set up** · [Installation](docs/installation.md) · [Providers](docs/providers.md) · [Glama](docs/glama.md)
 - **Use the browser** · [Seven MCP tools](docs/browser-tasks.md#tool-reference) · [Read results](docs/browser-tasks.md#read-the-result) · [Recover a run](docs/browser-tasks.md#recover-a-run)
 - **Manage access** · [Signed-in Chrome](docs/browser-control-stage-one.md#existing-chrome) · [Privacy](docs/context-evidence-privacy.md) · [Action limits](docs/action-classification.md)
-- **Integrate** · [Client compatibility](docs/mcp-compatibility.md) · [Tool schemas](docs/mcp-tool-metadata.md) · [Agent instructions](skills/decision-browser/SKILL.md)
+- **Integrate** · [Client compatibility](docs/mcp-compatibility.md) · [Guarded action batches](docs/action-batches.md) · [Tool schemas](docs/mcp-tool-metadata.md) · [Agent instructions](skills/decision-browser/SKILL.md)
 - **Contribute** · [Development](CONTRIBUTING.md) · [Verification](docs/verification.md) · [Releases](docs/releasing.md)
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security](SECURITY.md)

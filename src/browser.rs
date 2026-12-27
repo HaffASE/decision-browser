@@ -29,6 +29,13 @@ pub use matrix_browser::{
 
 pub type BrowserResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
+#[cfg(test)]
+thread_local! {
+    // Some(0) arms a single lost reply. Count successful replies even after
+    // the first one so the test also detects a repeated text insertion.
+    pub(crate) static LOSE_FIRST_INSERT_ACK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 #[derive(Debug)]
 struct CdpProtocolError {
     method: String,
@@ -482,7 +489,12 @@ fn run_counter_on_page(
     Ok(CounterEvidence { before, after, png })
 }
 
+mod batch_activity;
+
 struct Cdp {
+    batch_observer: batch_activity::Observer,
+    #[cfg(test)]
+    batch_journal: Option<matrix_browser::batch_qualification::Journal>,
     socket: WebSocket<CdpSocket>,
     next_id: u64,
     deadline: Instant,
@@ -1363,6 +1375,9 @@ impl Cdp {
             socket,
             next_id: 0,
             deadline,
+            batch_observer: batch_activity::Observer::default(),
+            #[cfg(test)]
+            batch_journal: None,
             origin_filter: None,
             filter_commands: std::collections::HashMap::new(),
             document_responses: std::collections::HashMap::new(),
@@ -1779,6 +1794,11 @@ impl Cdp {
         event: &Value,
         limits: Option<ProbeLimits<'_>>,
     ) -> BrowserResult<bool> {
+        self.batch_observer.observe(event);
+        #[cfg(test)]
+        if let Some(journal) = &mut self.batch_journal {
+            journal.observe(event);
+        }
         if self.initial_navigation.is_some()
             && event["method"] == "Network.requestWillBeSent"
             && event["params"]["type"] == "Document"
@@ -2449,6 +2469,19 @@ impl Cdp {
                     detail: error.clone(),
                 }
                 .into());
+            }
+            if response.get("result").is_some() {
+                #[cfg(test)]
+                if method == "Input.insertText"
+                    && let Some(count) = LOSE_FIRST_INSERT_ACK.get()
+                {
+                    LOSE_FIRST_INSERT_ACK.set(Some(count + 1));
+                    if count == 0 {
+                        return Err(io::Error::from(io::ErrorKind::ConnectionReset).into());
+                    }
+                }
+                self.batch_observer
+                    .acknowledge(method, session, response["sessionId"].as_str());
             }
             return response
                 .get("result")

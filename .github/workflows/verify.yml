@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-22.04, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
@@ -78,7 +78,7 @@ jobs:
           node-version: '24'
 
       - name: Test the native launcher, Glama smoke and offline T15 qualification
-        run: node --test npm/test/*.test.cjs deploy/glama/smoke.test.cjs scripts/t15-qualification.test.mjs
+        run: node --test npm/test/*.test.cjs deploy/glama/smoke.test.cjs scripts/t15-qualification.test.mjs scripts/*action-batches*.test.mjs
 
       - name: Build and inspect the native candidate
         env:
@@ -100,6 +100,17 @@ jobs:
           set -euo pipefail
           export DECISION_BROWSER_GLAMA_NATIVE="$RUNNER_TEMP/native-candidate/npm/native/decision-browser"
           deploy/glama/start-glama --smoke "$RUNNER_TEMP/native-evidence/glama" "$GITHUB_SHA"
+
+      - name: Compare guarded action batches on the packaged binary
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/native-candidate/npm/native/decision-browser"
+          out="$RUNNER_TEMP/native-evidence/action-batches"
+          test -x "$binary"
+          node scripts/action-batches-ab.mjs --binary "$binary" --phase smoke --seed 27122026 --out "$out"
+          node scripts/verify-action-batches-ab.mjs --dir "$out"
 
       - name: Upload verification evidence and native candidates
         if: always()

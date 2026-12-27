@@ -219,6 +219,40 @@ pub(super) struct Preparation {
 }
 
 impl Preparation {
+    // Exhaustive on purpose: a new reservation or phase must opt in explicitly.
+    pub(super) fn allows_batch(&self) -> bool {
+        matches!(self, Self {
+            form_completion: None,
+            initial_fields: None,
+            ordered_choice: None,
+            phases,
+            phase: 0,
+            consumed,
+            attempted_choices,
+            attempted_times,
+            pending: None,
+            choice_reservation: None,
+            awaiting_choice: None,
+            initial_choices: None,
+            initial_choices_observed: false,
+            sequence_action: None,
+            search_sequence: None,
+            find_open_completed: false,
+            document: None,
+            rejected: false,
+            time: None,
+            time_active: false,
+            time_consumed: false,
+            previous_time_present: false,
+            time_document: None,
+            time_condition: None,
+            governed: false,
+            rule: "" | "model",
+            fallback: None,
+            unsupported_time: false,
+        } if phases.is_empty() && consumed.is_empty() && attempted_choices.is_empty() && attempted_times.is_empty())
+    }
+
     pub(super) fn new(goal: &str, values: &Map<String, Value>) -> Self {
         let body = trusted_body(goal, values);
         let mut result = Self::default();
@@ -1363,7 +1397,7 @@ fn time_pair_present(intent: &TimeIntent, choices: &[Value]) -> bool {
         })
 }
 
-fn trusted_body<'a>(goal: &'a str, values: &Map<String, Value>) -> Option<&'a str> {
+pub(super) fn trusted_body<'a>(goal: &'a str, values: &Map<String, Value>) -> Option<&'a str> {
     let body = if let Some((body, supplied)) = goal.split_once("\n\nProvided field values:") {
         let supplied: Value = serde_json::from_str(supplied.trim()).ok()?;
         if supplied.as_object() != Some(values) {
@@ -1381,7 +1415,7 @@ fn trusted_body<'a>(goal: &'a str, values: &Map<String, Value>) -> Option<&'a st
     Some(body.trim())
 }
 
-fn positive(clause: &str) -> bool {
+pub(super) fn positive(clause: &str) -> bool {
     !clause.split(|c: char| !c.is_alphanumeric()).any(|word| {
         matches!(
             word.to_ascii_lowercase().as_str(),
@@ -1779,7 +1813,7 @@ fn public_choices(snapshot: &Value) -> &[Value] {
     snapshot["choices"].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn choice_names(choice: &Value) -> Vec<&str> {
+pub(super) fn choice_names(choice: &Value) -> Vec<&str> {
     let mut names = Vec::new();
     if let Some(label) = choice["label"].as_str() {
         names.push(label);
@@ -2130,7 +2164,7 @@ fn bind_time(intent: &TimeIntent, choices: &[Value]) -> Option<FormActionPrecond
     })
 }
 
-fn ordinary(snapshot: &Value, action: &Action) -> bool {
+pub(super) fn ordinary(snapshot: &Value, action: &Action) -> bool {
     proposal(snapshot, action).is_ok_and(|scope| scope["classification"] == "ordinary")
 }
 

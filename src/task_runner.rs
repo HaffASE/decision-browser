@@ -14,7 +14,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod action_batches;
+mod batch_execution;
 mod preparation;
+
+pub(crate) use batch_execution::BatchMode;
+use batch_execution::{BatchRun, DecisionSource};
 
 pub trait RunControl {
     /// Allow a provider worker to see cancellation while the browser thread
@@ -1023,6 +1028,17 @@ fn opaque_effect(choice: &Value, operation: &str) -> bool {
                 && matches!(choice["inputType"].as_str(), Some("checkbox" | "radio"))))
 }
 
+// A script-backed button (including a prepared search) can submit a form.
+// Strict decisions never synthesize an activation for it.
+fn requires_model_choice(snapshot: &Value, action: &Action) -> bool {
+    matches!(action.operation.as_str(), "submit" | "enter")
+        || (action.operation == "click"
+            && snapshot["choices"]
+                .as_array()
+                .and_then(|choices| choices.iter().find(|choice| choice["id"] == action.target))
+                .is_none_or(|choice| opaque_effect(choice, "click")))
+}
+
 fn menu_actions(
     snapshot: &Value,
     values: &Value,
@@ -1237,7 +1253,7 @@ fn menu_actions(
     Ok(actions)
 }
 
-fn batch(actions: Vec<Action>, offset: usize, maximum: usize) -> Vec<Action> {
+fn paginate_actions(actions: Vec<Action>, offset: usize, maximum: usize) -> Vec<Action> {
     if actions.len() <= maximum {
         return actions;
     }
@@ -1424,6 +1440,24 @@ pub(crate) fn execute_with_existing_tab(
     presentation: ExistingTabPresentation,
     menu: ActionMenu,
 ) -> TaskOutcome {
+    execute_with_policy(
+        request,
+        execution,
+        control,
+        presentation,
+        menu,
+        BatchMode::Off,
+    )
+}
+
+pub(crate) fn execute_with_policy(
+    request: &Value,
+    execution: TaskExecution,
+    control: &dyn RunControl,
+    presentation: ExistingTabPresentation,
+    menu: ActionMenu,
+    batch_mode: BatchMode,
+) -> TaskOutcome {
     let mut normalized = request.clone();
     if let Some(fields) = normalized.as_object_mut() {
         for (field, default) in [
@@ -1459,6 +1493,7 @@ pub(crate) fn execute_with_existing_tab(
         artifacts: Vec::new(),
     };
     let mut counters = None;
+    let mut batches = BatchRun::default();
     let mut unobserved_input = false;
     let active_action_ordinal = Cell::new(None);
     let last_dispatch = Cell::new(RecoveryDispatch::NotDispatched);
@@ -1696,6 +1731,14 @@ pub(crate) fn execute_with_existing_tab(
                 && request["require_confirmation"] != true
                 && blocked.is_empty();
             let run_page = |page: &mut MatrixPage| {
+                let strict = batch_mode != BatchMode::Off && session.is_some();
+                if strict {
+                    page.enable_strict_forms();
+                }
+                let allow_groups = batch_mode.offers_groups()
+                    && mode == "isolated"
+                    && !requested.is_empty()
+                    && request["visual"] != true;
                 if page.background_focus_emulation_unavailable() {
                     outcome
                         .evidence
@@ -1735,6 +1778,9 @@ pub(crate) fn execute_with_existing_tab(
                     } else {
                         page.snapshot_guarded(&|| alive(budget.deadline))?
                     };
+                    // Include events drained by checks or menu construction.
+                    // A pending group keeps its original marker across edits.
+                    let snapshot_activity = allow_groups.then(|| page.batch_activity()).flatten();
                     snapshot_sequence += 1;
                     let oversized = snapshot["oversized"] == true;
                     if oversized && !(can_verify_large_destination && unobserved_input) {
@@ -1812,8 +1858,22 @@ pub(crate) fn execute_with_existing_tab(
                         outcome.note_browser_diagnostic("action_observation", "route_unconfirmed");
                         return reject("action_outcome_unknown");
                     }
+                    let expected =
+                        batches.observe(page, &snapshot, verified, &|| alive(deadline))?;
                     unobserved_input = false;
                     progress.observe(&snapshot, page.observation_context())?;
+                    if !expected {
+                        outcome.recovery = Some(ActionRecovery {
+                            action_ordinal: active_action_ordinal.get(),
+                            dispatch: last_dispatch.get(),
+                            reconciliation: RecoveryReconciliation::Unsupported,
+                            continuation_available: false,
+                            next_action: RecoveryNextAction::InspectResult,
+                            proof: active_recovery_proof.get(),
+                        });
+                        finish(&mut outcome, true, false);
+                        return Ok(());
+                    }
                     active_action_ordinal.set(None);
                     if verified {
                         let report = serde_json::to_vec(&json!({"checks_passed":requested.len()}))?;
@@ -1897,7 +1957,27 @@ pub(crate) fn execute_with_existing_tab(
                             a.operation != "click" || !links.contains(a.target.as_str())
                         });
                     }
-                    let prepared_selection = preparation.select(&snapshot, values, &mut available);
+                    if strict {
+                        available.retain(|a| {
+                            a.operation != "enter" || page.strict_enter_available(&a.target)
+                        });
+                        for action in &mut available {
+                            match action.operation.as_str() {
+                                "enter" => action.description.push_str(" (may submit this form)"),
+                                "submit" => {
+                                    let label = action
+                                        .description
+                                        .strip_prefix("Click ")
+                                        .unwrap_or(&action.description);
+                                    action.description = format!("Submit {label}");
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    let prepared_selection = preparation
+                        .select(&snapshot, values, &mut available)
+                        .filter(|action| !strict || !requires_model_choice(&snapshot, action));
                     let state_key = crate::sha256_hex(&serde_json::to_vec(&json!([
                         snapshot["text"],
                         available
@@ -1912,7 +1992,8 @@ pub(crate) fn execute_with_existing_tab(
                         control_offset = 0;
                         control_state = state_key;
                     }
-                    let offered = batch(
+                    let menu_len = available.len();
+                    let offered = paginate_actions(
                         available,
                         control_offset,
                         session
@@ -1942,7 +2023,19 @@ pub(crate) fn execute_with_existing_tab(
                     let reconsidering_done = done_recovery == DoneRecovery::Pending;
                     let base_labels = base_labels(&offered, reconsidering_done);
                     private_text(&json!(base_labels), &blocked)?;
-                    let mut selected = if let Some(action) = prepared_selection {
+                    let source;
+                    let mut selected = if batches.active() {
+                        source = DecisionSource::Group;
+                        let Some(action) = batches
+                            .next(&snapshot, &offered)
+                            .filter(|_| prepared_selection.is_none() && preparation.allows_batch())
+                        else {
+                            finish(&mut outcome, true, false);
+                            return Ok(());
+                        };
+                        action
+                    } else if let Some(action) = prepared_selection {
+                        source = DecisionSource::Local;
                         action
                     } else if let Some(session) = &session {
                         let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
@@ -2008,6 +2101,36 @@ pub(crate) fn execute_with_existing_tab(
                                 .evidence
                                 .push("ordered_submit:unable_reconsidered".to_owned());
                         }
+                        let group = if allow_groups
+                            && snapshot_activity.is_some()
+                            && page.batch_activity() == snapshot_activity
+                            && reobserve_available
+                            && !checking_route
+                            && !reconsidering_ordered_unable
+                            && !ordered_unable_reconsidered
+                            && done_recovery == DoneRecovery::Available
+                            && preparation.allows_batch()
+                            && calls_left >= 2
+                            && menu_len < session.max_choices()
+                            && let Some(plan) = action_batches::Batch::offer(
+                                batch_mode, goal, &snapshot, values, &offered,
+                            )
+                            && budget.max_steps - budget.steps > plan.targets.len() as u64
+                        {
+                            batches.append_offer(
+                                page,
+                                plan,
+                                &mut labels,
+                                &blocked,
+                                |full| {
+                                    Ok(session.decision_request_bytes(goal, &state, full)?.len()
+                                        <= remaining_input / calls_left)
+                                },
+                                &|| alive(deadline),
+                            )?
+                        } else {
+                            None
+                        };
                         let decide = |stopped: &AtomicBool| {
                             session.decide_guarded(
                                 goal,
@@ -2036,13 +2159,21 @@ pub(crate) fn execute_with_existing_tab(
                         alive(budget.deadline)?;
                         outcome.check_provider_network(network, !history.is_empty())?;
                         let answer = answer?;
-                        let mut action =
-                            offered.get(answer.choice).ok_or("invalid_choice")?.clone();
-                        if action.preparation_label.is_some() {
-                            action.description.clone_from(&labels[answer.choice]);
+                        if answer.choice == offered.len() {
+                            source = DecisionSource::Group;
+                            batches.start(group.ok_or("invalid_choice")?);
+                            batches.next(&snapshot, &offered).ok_or("invalid_choice")?
+                        } else {
+                            source = DecisionSource::Model;
+                            let mut action =
+                                offered.get(answer.choice).ok_or("invalid_choice")?.clone();
+                            if action.preparation_label.is_some() {
+                                action.description.clone_from(&labels[answer.choice]);
+                            }
+                            action
                         }
-                        action
                     } else {
+                        source = DecisionSource::Local;
                         offered
                             .iter()
                             .find(|a| a.operation != "wait")
@@ -2050,7 +2181,12 @@ pub(crate) fn execute_with_existing_tab(
                             .clone()
                     };
                     alive(budget.deadline)?;
-                    if !page.confirm_document_snapshot(&snapshot, &|| alive(budget.deadline))? {
+                    if !page.confirm_document_snapshot(&snapshot, &|| alive(budget.deadline))?
+                        || !batches.current(page, &|| alive(budget.deadline))?
+                    {
+                        if !batches.abandon_before_input() {
+                            return reject("action_outcome_unknown");
+                        }
                         // The call is already accounted for. No new input has
                         // been sent, so spend the existing stale-choice retry.
                         reobserve_available = false;
@@ -2059,7 +2195,8 @@ pub(crate) fn execute_with_existing_tab(
                             .push("recovery:observe_and_repropose".to_owned());
                         continue;
                     }
-                    if selected.operation == "done"
+                    if !strict
+                        && selected.operation == "done"
                         && session.is_some()
                         && !requested.is_empty()
                         && preparation.can_continue_after_done(&snapshot, &offered)
@@ -2253,7 +2390,7 @@ pub(crate) fn execute_with_existing_tab(
                     }
                     action_attempt += 1;
                     let action_ordinal = action_attempt;
-                    let action_precondition = match (
+                    let mut action_precondition = match (
                         preparation.precondition(&snapshot, &selected),
                         generated_fill,
                     ) {
@@ -2263,6 +2400,27 @@ pub(crate) fn execute_with_existing_tab(
                             return reject("target semantics changed after snapshot");
                         }
                     };
+                    if strict
+                        && requires_model_choice(&snapshot, &selected)
+                        && source != DecisionSource::Model
+                    {
+                        return reject("invalid_choice");
+                    }
+                    if source == DecisionSource::Group {
+                        if action_precondition.is_some()
+                            || !matches!(selected.operation.as_str(), "fill" | "select" | "click")
+                        {
+                            return reject("target semantics changed after snapshot");
+                        }
+                        action_precondition = Some(batches.condition()?);
+                    } else if strict && matches!(selected.operation.as_str(), "submit" | "enter") {
+                        action_precondition = Some(page.strict_submission(
+                            &selected.target,
+                            selected.operation == "enter",
+                            action_precondition,
+                            &|| alive(deadline),
+                        )?);
+                    }
                     let mut action_trace = None;
                     if let Some(evidence) =
                         preparation.evidence(action_ordinal, snapshot_sequence, &selected)
@@ -2277,6 +2435,9 @@ pub(crate) fn execute_with_existing_tab(
                     proof.driver.input_completion = "not_dispatched";
                     active_recovery_proof.set(Some(proof));
                     let mut scope = proposal(&snapshot, &selected)?;
+                    if source == DecisionSource::Group && scope["classification"] != "ordinary" {
+                        return reject("target semantics changed after snapshot");
+                    }
                     scope["action_ordinal"] = json!(action_ordinal);
                     private_text(&scope, &blocked)?;
                     #[cfg(test)]
@@ -2387,6 +2548,7 @@ pub(crate) fn execute_with_existing_tab(
                             if mode == "isolated"
                                 && reobserve_available
                                 && recoverable_undispatched_target(error.as_ref())
+                                && batches.abandon_before_input()
                             {
                                 check_action_permit(prepared_expires)?;
                                 outcome.note_browser_error(error.as_ref());
@@ -2402,6 +2564,9 @@ pub(crate) fn execute_with_existing_tab(
                     };
                     let action_guard = || check_action_permit(action_expires);
                     action_guard()?;
+                    if let Some(condition) = &mut action_precondition {
+                        condition.set_submit_expiry(action_expires);
+                    }
                     let mut settlement_route = None;
                     let mut exact_route_click = false;
                     let mut pending_link = None;
@@ -2470,9 +2635,12 @@ pub(crate) fn execute_with_existing_tab(
                         proof.driver = page.recovery_evidence();
                         proof.note_error(error.as_ref());
                         active_recovery_proof.set(Some(proof));
+                        // The browser marks input before focus. Independent
+                        // network activity alone is not a dispatched step.
+                        let possible_effect = page.input_started();
                         let dispatch = if page.input_phase() == "completed" {
                             RecoveryDispatch::Completed
-                        } else if page.input_started() {
+                        } else if possible_effect {
                             RecoveryDispatch::MayHaveBeenDispatched
                         } else {
                             RecoveryDispatch::NotDispatched
@@ -2501,7 +2669,7 @@ pub(crate) fn execute_with_existing_tab(
                                 },
                             );
                         }
-                        if page.input_started() {
+                        if possible_effect {
                             preparation.dispatched(
                                 &snapshot,
                                 &selected,
@@ -2517,7 +2685,7 @@ pub(crate) fn execute_with_existing_tab(
                             .evidence
                             .push(format!("browser:input_phase={}", page.input_phase()));
                         outcome.evidence.push(
-                            if page.input_started() {
+                            if possible_effect {
                                 "browser:input_may_have_been_dispatched"
                             } else {
                                 "browser:input_not_dispatched"
@@ -2532,10 +2700,11 @@ pub(crate) fn execute_with_existing_tab(
                             next_action: RecoveryNextAction::InspectResult,
                             proof: Some(proof),
                         });
-                        if !page.input_started() {
+                        if !possible_effect {
                             if mode == "isolated"
                                 && reobserve_available
                                 && recoverable_undispatched_target(error.as_ref())
+                                && batches.abandon_before_input()
                             {
                                 action_guard()?;
                                 outcome
@@ -2769,6 +2938,25 @@ pub(crate) fn execute_with_existing_tab(
     ) && let Some(recovery) = &mut outcome.recovery
     {
         recovery.next_action = RecoveryNextAction::InspectResult;
+    }
+    for record in [
+        batches.evidence(),
+        batches.stop_evidence(&outcome.terminal, outcome.reason.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !request["privacy"]["blocked_literals"]
+            .as_array()
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|literal| record.contains(literal))
+            })
+        {
+            outcome.evidence.push(record);
+        }
     }
     if progress.omitted_invalid_submits > 0 {
         outcome.evidence.push(format!(
@@ -3340,7 +3528,7 @@ mod tests {
         assert!(menu.iter().any(|a| a.target == "plain"));
         assert!(menu.iter().any(|a| a.operation == "wait"));
         let paged: Vec<_> = (0..menu.len())
-            .flat_map(|offset| batch(menu.clone(), offset, 4))
+            .flat_map(|offset| paginate_actions(menu.clone(), offset, 4))
             .collect();
         assert!(paged.iter().any(|a| a.operation == "more_controls"));
         assert!(
@@ -3999,7 +4187,7 @@ mod tests {
             let mut offset = 0;
             let mut seen = std::collections::BTreeSet::new();
             while seen.len() < all.len() {
-                let offered = batch(all.clone(), offset, limit);
+                let offered = paginate_actions(all.clone(), offset, limit);
                 assert!(offered.len() <= limit);
                 let count = offered
                     .iter()
