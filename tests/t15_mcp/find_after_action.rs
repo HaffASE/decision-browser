@@ -179,6 +179,6 @@ fn find_reobserves_once_and_never_dispatches_a_stale_decision() {
             assert_eq!(events, [json!("details"), json!("pickup")]);
         }
         drop(client);
-        std::fs::remove_dir(temporary).unwrap();
+        std::fs::remove_dir_all(temporary).unwrap();
     }
 }
