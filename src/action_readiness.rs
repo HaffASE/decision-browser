@@ -293,7 +293,7 @@ impl MatrixPage {
                 window.linked || self.cdp.action_reads.as_ref().is_some_and(|r| r.saw_read());
             if stable && original && inspect {
                 let current =
-                    self.eval_until(&format!("{OBSERVE}({goal}, true)"), window.deadline, guard)?;
+                    self.eval_observation(&format!("{goal}, true"), window.deadline, guard)?;
                 stable = state == current;
                 if window.fast {
                     stable = stable

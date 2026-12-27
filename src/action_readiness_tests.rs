@@ -7,6 +7,8 @@ enum InputRace {
     LostProof,
     ReplacedFrame,
     CleanupGet,
+    MissingObserver,
+    ObserverException,
     ExpiredGet,
     Unlinked,
     Incomplete(&'static str),
@@ -54,7 +56,22 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                     json!({"frameTree":{"frame":{"id":frame,"loaderId":"old","url":URL}}})
                 }
                 "Page.createIsolatedWorld" => json!({"executionContextId":17}),
-                "Runtime.evaluate" if expression.starts_with(OBSERVE) => {
+                "Runtime.evaluate"
+                    if expression.starts_with(RETAINED_OBSERVE)
+                        && race == InputRace::MissingObserver =>
+                {
+                    json!({"result":{"value":null}})
+                }
+                "Runtime.evaluate"
+                    if expression.starts_with(RETAINED_OBSERVE)
+                        && race == InputRace::ObserverException =>
+                {
+                    json!({"exceptionDetails":{"text":"observation failed"}})
+                }
+                "Runtime.evaluate"
+                    if expression.starts_with(OBSERVE)
+                        || expression.starts_with(RETAINED_OBSERVE) =>
+                {
                     let inspect = expression.ends_with(", true)");
                     inspected |= inspect;
                     if !inspect {
@@ -240,8 +257,30 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
     let observations: Vec<_> = requests
         .iter()
         .filter_map(|r| r["params"]["expression"].as_str())
-        .filter(|expression| expression.starts_with(OBSERVE))
+        .filter(|expression| {
+            expression.starts_with(OBSERVE) || expression.starts_with(RETAINED_OBSERVE)
+        })
         .collect();
+    if race == InputRace::MissingObserver {
+        assert_eq!(observations.len(), 4);
+        for pair in observations.chunks_exact(2) {
+            assert!(pair[0].starts_with(RETAINED_OBSERVE));
+            assert!(pair[1].starts_with(OBSERVE));
+            assert_eq!(
+                pair[0].strip_prefix(RETAINED_OBSERVE),
+                pair[1].strip_prefix(OBSERVE)
+            );
+        }
+        assert!(!observations[0].ends_with(", true)") && observations[2].ends_with(", true)"));
+        assert_eq!(result?["text"], "initial");
+        return Ok(());
+    }
+    assert!(observations.iter().all(|e| e.starts_with(RETAINED_OBSERVE)));
+    if race == InputRace::ObserverException {
+        assert_eq!(observations.len(), 1);
+        assert_eq!(result.unwrap_err().to_string(), "matrix evaluation failed");
+        return Ok(());
+    }
     assert_eq!(
         observations
             .iter()
@@ -347,6 +386,16 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
         assert_eq!(result?["text"], "updated");
     }
     Ok(())
+}
+
+#[test]
+fn input_snapshot_missing_observer_uses_full_source_for_both_live_scans() -> BrowserResult<()> {
+    run_input_race(InputRace::MissingObserver)
+}
+
+#[test]
+fn input_snapshot_does_not_retry_a_failed_observer() -> BrowserResult<()> {
+    run_input_race(InputRace::ObserverException)
 }
 
 #[test]

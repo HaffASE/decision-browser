@@ -1,4 +1,4 @@
-((goal = '', inspectOnly = false) => {
+(function observeMatrix(goal = '', inspectOnly = false) {
   // A generated-fill check must preserve the decision's original target
   // resolver and the UI observer installed just before input.
   if (!inspectOnly) globalThis.__matrixSettle?.stop();
@@ -345,6 +345,9 @@
       label: optionLabel(option), disabled: option.matches(':disabled')}))
     : null;
   if (!inspectOnly) {
+    // Retain only the function on this isolated world's resolver. Calling it
+    // starts a new scan with fresh bounds, visibility caches and target maps.
+    Object.defineProperty(target, 'observe', {value: observeMatrix});
     globalThis.__matrixControlGeometry = geometry;
     globalThis.__matrixSelectOptions = selectOptions;
     globalThis.__matrixTarget = target;

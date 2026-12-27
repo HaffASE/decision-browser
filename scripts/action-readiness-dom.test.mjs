@@ -57,6 +57,28 @@ function exercise(install, observe) {
     return {field, list, show, input, start};
   }
   {
+    const {field, show} = fixture();
+    show('First generation');
+    const first = observe('Search');
+    const resolver = globalThis.__matrixTarget;
+    const reveal = globalThis.__matrixReveal;
+    check(resolver.observe === observe, 'only the observation code is retained');
+    const fieldId = first.choices.find(c => resolver(c.id) === field)?.id;
+    check(fieldId && first.text.includes('First generation'), 'original public snapshot');
+    show('Second generation');
+    const inspected = resolver.observe('Search', true);
+    check(inspected.text.includes('Second generation') && !inspected.text.includes('First generation'),
+      'inspection reads current DOM');
+    check(globalThis.__matrixTarget === resolver && globalThis.__matrixReveal === reveal,
+      'inspection preserves both original bindings');
+    field.replaceWith(field.cloneNode(true));
+    const next = resolver.observe('Search');
+    check(globalThis.__matrixTarget !== resolver && globalThis.__matrixReveal !== reveal,
+      'full read installs new bindings');
+    check(!globalThis.__matrixTarget(fieldId) && !resolver(fieldId), 'replacement loses old identity');
+    check(JSON.stringify(next) === JSON.stringify(observe('Search', true)), 'same public state as full source');
+  }
+  {
     const {list, show, input, start} = fixture();
     const probe = start();
     show('Focus suggestions');
@@ -211,6 +233,7 @@ test('action readiness binds the visible result to input and retains its generat
   const chrome = process.env.DECISION_BROWSER_CHROME || (process.platform === 'darwin'
     ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
   const observe = readFileSync(new URL('../assets/matrix_observation.js', import.meta.url), 'utf8');
+  const retained = readFileSync(new URL('../assets/input_observation.js', import.meta.url), 'utf8');
   const dir = mkdtempSync(join(tmpdir(), 'readiness-test-'));
   // Use a private pipe to the test-owned process. Some headless Chromium
   // builds never exit after --dump-dom in a network-disabled container.
@@ -243,13 +266,24 @@ test('action readiness binds the visible result to input and retains its generat
   try {
     const {targetId} = await call('Target.createTarget', {url:'about:blank'});
     const {sessionId} = await call('Target.attachToTarget', {targetId, flatten:true});
-    const {result,exceptionDetails} = await call('Runtime.evaluate', {
-      expression:`(${exercise})(${script}, ${observe}); true`,returnByValue:true
-    }, sessionId);
-    assert.equal(result.value, true, exceptionDetails?.exception?.description);
-    await call('Browser.close');
+    async function evaluate(expression, contextId) {
+      const {result,exceptionDetails} = await call('Runtime.evaluate',
+        {expression,contextId,returnByValue:true}, sessionId);
+      assert(!exceptionDetails, exceptionDetails?.exception?.description);
+      return result.value;
+    }
+    await evaluate(`document.body.innerHTML = '<form id="__matrixTarget"><input name="observe"></form><p>Current</p>';
+      globalThis.__matrixTarget = Object.assign(() => null, {observe: () => 'page value'}); true`);
+    const {frameTree} = await call('Page.getFrameTree', {}, sessionId);
+    const {executionContextId} = await call('Page.createIsolatedWorld',
+      {frameId:frameTree.frame.id,worldName:'decision-browser-matrix'}, sessionId);
+    assert.equal(await evaluate(`${retained}('Search')`, executionContextId), null);
+    const original = await evaluate(`${observe}('Search')`, executionContextId);
+    assert.deepEqual(await evaluate(`${retained}('Search', true)`, executionContextId), original);
+    assert.equal(await evaluate('globalThis.__matrixTarget.observe()'), 'page value');
+    assert.equal(await evaluate(`(${exercise})(${script}, ${observe}); true`, executionContextId), true);
   } finally {
-    if (child.exitCode === null && sequence < 4) child.kill();
+    if (child.exitCode === null) await call('Browser.close').catch(() => child.kill());
     child.stdio[3].end();    child.stdio[4].destroy();    await closed;
     clearTimeout(timer);
     rmSync(dir, {recursive: true, force: true, maxRetries: 3});

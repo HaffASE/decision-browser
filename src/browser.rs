@@ -2384,7 +2384,15 @@ impl Cdp {
                         }
                         quiet_since = None;
                     }
-                    self.socket.get_ref().wait_readable(deadline)?;
+                    // On watched inputs wake at the end of the quiet interval,
+                    // even when less than one socket poll remains. Only the
+                    // next guarded read and drain above can finish the wait.
+                    let wake = quiet_since
+                        .filter(|_| self.action_reads.is_some())
+                        .map(|since| since + NETWORK_QUIET_WINDOW)
+                        .filter(|end| *end > Instant::now())
+                        .map_or(deadline, |end| deadline.min(end));
+                    self.socket.get_ref().wait_readable(wake)?;
                     continue;
                 }
                 Err(error) => return Err(error.into()),

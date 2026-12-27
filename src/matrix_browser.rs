@@ -15,6 +15,7 @@ mod readiness;
 use readiness::InputWindow;
 
 const OBSERVE: &str = include_str!("../assets/matrix_observation.js");
+const RETAINED_OBSERVE: &str = include_str!("../assets/input_observation.js");
 const CHECK_PUBLIC: &str = include_str!("../assets/functional_observation.js");
 const UI_SETTLEMENT: &str = include_str!("../assets/ui_settlement.js");
 const VIEWPORT: &str = "({width:innerWidth,height:innerHeight})";
@@ -2308,6 +2309,25 @@ impl MatrixPage {
         result
     }
 
+    // An input snapshot reads the page twice, with a document check between
+    // reads. Reuse the script for both live scans. A new
+    // isolated world can lack the resolver. Only that miss permits fallback.
+    fn eval_observation(
+        &mut self,
+        arguments: &str,
+        deadline: Instant,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        if self.cdp.action_reads.is_some() {
+            let state =
+                self.eval_until(&format!("{RETAINED_OBSERVE}({arguments})"), deadline, guard)?;
+            if !state.is_null() {
+                return Ok(state);
+            }
+        }
+        self.eval_until(&format!("{OBSERVE}({arguments})"), deadline, guard)
+    }
+
     fn observe_with_guard(
         &mut self,
         guard: &dyn Fn() -> BrowserResult<()>,
@@ -2328,11 +2348,8 @@ impl MatrixPage {
                 thread::sleep(Duration::from_millis(40));
             }
         }
-        let expression = format!(
-            "{OBSERVE}({})",
-            serde_json::to_string(&self.navigation_goal)?
-        );
-        let state = self.eval_until(&expression, self.cdp.deadline, guard)?;
+        let goal = serde_json::to_string(&self.navigation_goal)?;
+        let state = self.eval_observation(&goal, self.cdp.deadline, guard)?;
         let url = string_field(&state, "url")?;
         self.check_url(&url)?;
         self.observed_url = url;
