@@ -91,9 +91,10 @@ is needed.
 `start_task` accepts an optional `request.extract` object. It runs the existing
 admission flow and reads one requested HTTP(S) page without creating a model
 provider session. Provider readiness is reported separately by `capabilities`.
-Omit `extract` for the existing model-driven task behavior. By default a single
-initial 301 or 308 may remove the final slash from a non-root path without a query
-or fragment. The resulting URL identifies the captured document.
+Omit `extract` for the existing model-driven task behavior. In isolated mode a
+single initial 301 or 308 may remove the final slash from a non-root path without
+a query or fragment. The resulting URL identifies the captured document.
+Extraction in `existing_chrome` refuses redirects before requesting the destination.
 
 `extract.mode` is required and accepts `main`, `text`, `links` or `tables`.
 `extract.max_bytes` is optional: it defaults to 64,000 bytes and cannot exceed
@@ -137,7 +138,9 @@ Shadow DOM. A truncated artifact names its limits in `truncation_reasons`;
 text ends at a Unicode boundary, while links and tables retain only complete
 records. A page with no matching content can still produce an empty artifact.
 
-Independent `checks` still determine completion status. Passing checks yield
+The browser reads the page content and evaluates `checks` in one synchronous
+JavaScript call. Checks apply to the page before artifact truncation and can
+refer to elements outside the selected region. Passing checks yield
 `verified`; no checks yields `completed_unverified` with an artifact; failed
 checks yield `verification_failed` and no artifact. Admission denial, privacy
 filtering, navigation changes and resource limits also prevent publication.

@@ -1178,6 +1178,11 @@ pub(crate) enum PageGrant {
     AppendQuery(String),
 }
 
+enum ExtractionPolicy {
+    ExistingChrome,
+    Isolated(Option<PageGrant>),
+}
+
 enum ExtractionRedirect {
     Initial,
     Pending(String),
@@ -1193,7 +1198,7 @@ struct ExtractionDocument {
     invalidated: bool,
     initial_request: Option<String>,
     redirect: ExtractionRedirect,
-    grant: Option<PageGrant>,
+    policy: ExtractionPolicy,
     last_socket_data: Option<Instant>,
     navigation: Option<(String, String)>,
     committed_loader: Option<String>,
@@ -1202,7 +1207,10 @@ struct ExtractionDocument {
 
 impl ExtractionDocument {
     fn has_socket(&self) -> bool {
-        matches!(self.grant, Some(PageGrant::WebSocket(_)))
+        matches!(
+            self.policy,
+            ExtractionPolicy::Isolated(Some(PageGrant::WebSocket(_)))
+        )
     }
 
     fn redirect_location(&self, params: &Value) -> Option<String> {
@@ -1230,7 +1238,10 @@ impl ExtractionDocument {
         {
             return None;
         }
-        let allowed = match &self.grant {
+        let ExtractionPolicy::Isolated(grant) = &self.policy else {
+            return None;
+        };
+        let allowed = match grant {
             Some(PageGrant::Redirect(exact)) => {
                 source.query().is_none() && target.as_str() == exact
             }
@@ -1380,7 +1391,7 @@ impl Cdp {
         &mut self,
         session: &str,
         url: &reqwest::Url,
-        grant: Option<&PageGrant>,
+        policy: ExtractionPolicy,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         let tree =
@@ -1401,7 +1412,7 @@ impl Cdp {
             invalidated: false,
             initial_request: None,
             redirect: ExtractionRedirect::Initial,
-            grant: grant.cloned(),
+            policy,
             last_socket_data: None,
             navigation: None,
             committed_loader: None,
@@ -1694,7 +1705,9 @@ impl Cdp {
                 );
                 // Only operator configuration can add a validated WSS source.
                 // Fetch interception still denies cross-origin HTTP requests.
-                if let Some(PageGrant::WebSocket(endpoint)) = &document.grant {
+                if let ExtractionPolicy::Isolated(Some(PageGrant::WebSocket(endpoint))) =
+                    &document.policy
+                {
                     policy.push(' ');
                     policy.push_str(endpoint);
                 }
@@ -3978,7 +3991,7 @@ mod cdp_probe_tests {
             invalidated: false,
             initial_request: Some("document".to_owned()),
             redirect: ExtractionRedirect::Initial,
-            grant,
+            policy: ExtractionPolicy::Isolated(grant),
             last_socket_data: None,
             navigation: None,
             committed_loader: None,
@@ -4064,7 +4077,8 @@ mod cdp_probe_tests {
         }
         assert!(redirect(&format!("{source}&stamp={}", "a".repeat(4096))).is_some());
         let duplicate = format!("{source}&%73tamp=old");
-        let doc = test_extraction_document(&duplicate, doc.grant);
+        let doc =
+            test_extraction_document(&duplicate, Some(PageGrant::AppendQuery("stamp".into())));
         assert!(
             doc.redirect_location(&redirect_response(&format!("{duplicate}&stamp=x")))
                 .is_none()

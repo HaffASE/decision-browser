@@ -21,14 +21,27 @@
     // Resolve images after their captions, separately for each selected
     // document region, link or cell. Never deduplicate ordinary page text.
     const seen = new Set();
-    const text = parts.map(part => {
-      if (typeof part === 'string') return part;
-      const {label, owners} = part;
-      if (seen.has(label) || owners.some(owner => owner.text === label)) return ' ';
-      seen.add(label);
-      return part.text;
-    }).join('');
-    return lines(text.replace(/ {2,}/g, ' '));
+    const output = [];
+    let previousImage = false;
+    for (const part of parts) {
+      const image = typeof part !== 'string';
+      let text = part;
+      if (image) {
+        const {label, owners} = part;
+        if (seen.has(label) || owners.some(owner => owner.text === label)) text = ' ';
+        else {
+          seen.add(label);
+          text = part.text;
+        }
+      }
+      // A marker (even a suppressed one) supplies a word boundary. Only
+      // remove overlapping padding there, leaving adjacent text nodes alone.
+      if ((image || previousImage) && output.at(-1)?.endsWith(' ') && text.startsWith(' '))
+        text = text.slice(1);
+      if (text) output.push(text);
+      previousImage = image;
+    }
+    return lines(output.join(''));
   };
   account(url);
   const title = inline(account(document.title)).trim();
@@ -177,7 +190,8 @@
       const exit = {node, state, exit: true, block: isBlock(style)};
       // Compare with the same visible text we already capture. Reading
       // textContent here would also include hidden and private descendants.
-      if (node.tagName === 'FIGURE' && (mode === 'main' || mode === 'text')) state.figure = {};
+      // A caption outside the selected link or cell cannot replace its image.
+      if (node.tagName === 'FIGURE' && textBuffers(state).length) state.figure = {};
       if (node.tagName === 'FIGCAPTION' && state.figure) {
         exit.labelTarget = state.figure;
       } else if (node.tagName === 'A' || node instanceof SVGSVGElement

@@ -168,8 +168,35 @@ fn table_prefix(tables: &[Value], remaining: usize) -> BrowserResult<Vec<Value>>
     Ok(output)
 }
 
+fn contains_value(value: &Value, token: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(token),
+        Value::Array(items) => items.iter().any(|item| contains_value(item, token)),
+        Value::Object(items) => items.values().any(|item| contains_value(item, token)),
+        _ => false,
+    }
+}
+
+fn check_reflection(artifact: &Value, appended_value: Option<&str>) -> BrowserResult<()> {
+    // Only page content can reflect the value. Keys, mode, source and other
+    // protocol metadata may legitimately match a short value such as "text".
+    if let Some(token) = appended_value
+        && ["url", "title", "data"]
+            .into_iter()
+            .any(|field| contains_value(&artifact[field], token))
+    {
+        return Err("privacy_blocked".into());
+    }
+    Ok(())
+}
+
 /// Build a bounded public artifact after the caller checks raw-field privacy.
-pub(crate) fn encode(raw: &Value, mode: &str, max_bytes: usize) -> BrowserResult<Vec<u8>> {
+pub(crate) fn encode(
+    raw: &Value,
+    mode: &str,
+    max_bytes: usize,
+    appended_value: Option<&str>,
+) -> BrowserResult<Vec<u8>> {
     if !exact_keys(
         raw,
         &["url", "title", "source", "node_limit_reached", "data"],
@@ -201,6 +228,9 @@ pub(crate) fn encode(raw: &Value, mode: &str, max_bytes: usize) -> BrowserResult
         "title":title,"source":source,"truncated":node_limit,
         "truncation_reasons":reasons,"data":data
     });
+    // Query strings are gone. Check before a byte limit can split a reflected
+    // value, and check the final artifact again if the data changes below.
+    check_reflection(&artifact, appended_value)?;
     let full = serde_json::to_vec(&artifact)?;
     if full.len() <= max_bytes {
         return Ok(full);
@@ -228,6 +258,7 @@ pub(crate) fn encode(raw: &Value, mode: &str, max_bytes: usize) -> BrowserResult
         }
         _ => return malformed(),
     };
+    check_reflection(&artifact, appended_value)?;
     let encoded = serde_json::to_vec(&artifact)?;
     if encoded.len() > max_bytes {
         return Err("storage_limit".into());
@@ -246,7 +277,97 @@ mod tests {
     }
 
     fn decoded(raw: &Value, mode: &str, budget: usize) -> Value {
-        serde_json::from_slice(&encode(raw, mode, budget).unwrap()).unwrap()
+        serde_json::from_slice(&encode(raw, mode, budget, None).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn appended_value_is_checked_before_text_truncation() {
+        let token = "X".repeat(40);
+        let mut input = raw(
+            "main",
+            json!({"text":format!("{token}{}", "Z".repeat(500))}),
+        );
+        input["url"] = json!(format!("https://example.test/read?q=one&stamp={token}"));
+        let mut expected = decoded(&input, "main", 64_000);
+        expected["truncated"] = json!(true);
+        expected["truncation_reasons"] = json!(["max_bytes"]);
+        expected["data"]["text"] = json!(&token[..39]);
+        let budget = serde_json::to_vec(&expected).unwrap().len();
+        assert_eq!(decoded(&input, "main", budget), expected);
+        for limit in [budget, 64_000] {
+            assert_eq!(
+                encode(&input, "main", limit, Some(&token))
+                    .unwrap_err()
+                    .to_string(),
+                "privacy_blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn appended_value_ignores_keys_metadata_and_stripped_queries() {
+        for token in ["text", "main", "page_extract", "max_bytes"] {
+            let mut input = raw("main", json!({"text":"Clean".repeat(200)}));
+            input["url"] = json!(format!("https://example.test/read?q=one&stamp={token}"));
+            let bytes = encode(&input, "main", 512, Some(token)).unwrap();
+            let output: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(output["url"], "https://example.test/read");
+            assert_eq!(output["truncated"], true);
+            input["data"]["text"] = json!(token);
+            assert_eq!(
+                encode(&input, "main", 512, Some(token))
+                    .unwrap_err()
+                    .to_string(),
+                "privacy_blocked"
+            );
+        }
+        let mut input = raw(
+            "links",
+            json!({"links":[{"text":"Clean","href":"/other?stamp=opaque"}]}),
+        );
+        input["url"] = json!("https://example.test/read?q=one&stamp=opaque");
+        let bytes = encode(&input, "links", 512, Some("opaque")).unwrap();
+        let output: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            output["data"]["links"][0]["href"],
+            "https://example.test/other"
+        );
+    }
+
+    #[test]
+    fn appended_value_blocks_reflections_in_page_fields() {
+        let mut title = raw("main", json!({"text":"Clean"}));
+        title["title"] = json!("An opaque value");
+        for (mode, mut input) in [
+            ("main", title),
+            ("text", raw("text", json!({"text":"opaque"}))),
+            (
+                "links",
+                raw(
+                    "links",
+                    json!({"links":[{"text":"Clean","href":"/opaque"}]}),
+                ),
+            ),
+            (
+                "links",
+                raw(
+                    "links",
+                    json!({"links":[{"text":"opaque","href":"/other"}]}),
+                ),
+            ),
+            (
+                "tables",
+                raw("tables", json!({"tables":[{"rows":[row("opaque")]}]})),
+            ),
+        ] {
+            input["url"] = json!("https://example.test/read?q=one&stamp=opaque");
+            assert_eq!(
+                encode(&input, mode, 64_000, Some("opaque"))
+                    .unwrap_err()
+                    .to_string(),
+                "privacy_blocked"
+            );
+        }
     }
 
     #[test]
@@ -298,9 +419,9 @@ mod tests {
     fn text_truncates_at_unicode_scalars_and_counts_json_escapes() {
         let text = "А😀\"\\\n\r\u{00}\u{07}\u{08}\u{0c}\tБ".repeat(12);
         let input = raw("text", json!({"text":text}));
-        let full_size = encode(&input, "text", 64_000).unwrap().len();
+        let full_size = encode(&input, "text", 64_000, None).unwrap().len();
         for budget in 0..=full_size {
-            let result = encode(&input, "text", budget);
+            let result = encode(&input, "text", budget, None);
             match result {
                 Ok(bytes) => {
                     assert!(bytes.len() <= budget);
@@ -327,10 +448,10 @@ mod tests {
             {"text":"Third","href":"/third"}
         ]);
         let input = raw("links", json!({"links":links}));
-        let full = encode(&input, "links", 64_000).unwrap().len();
+        let full = encode(&input, "links", 64_000, None).unwrap().len();
         let mut found_one = false;
         for budget in 0..full {
-            if let Ok(bytes) = encode(&input, "links", budget) {
+            if let Ok(bytes) = encode(&input, "links", budget, None) {
                 assert!(bytes.len() <= budget);
                 let artifact: Value = serde_json::from_slice(&bytes).unwrap();
                 let output = artifact["data"]["links"].as_array().unwrap();
@@ -357,10 +478,10 @@ mod tests {
                 {"rows":[row("D")]}
             ]}),
         );
-        let full = encode(&input, "tables", 64_000).unwrap().len();
+        let full = encode(&input, "tables", 64_000, None).unwrap().len();
         let mut found_one = false;
         for budget in 0..full {
-            if let Ok(bytes) = encode(&input, "tables", budget) {
+            if let Ok(bytes) = encode(&input, "tables", budget, None) {
                 assert!(bytes.len() <= budget);
                 let artifact: Value = serde_json::from_slice(&bytes).unwrap();
                 let tables = artifact["data"]["tables"].as_array().unwrap();
@@ -389,7 +510,7 @@ mod tests {
             json!(["max_bytes", "max_nodes"])
         );
         assert_eq!(
-            encode(&input, "main", 64).unwrap_err().to_string(),
+            encode(&input, "main", 64, None).unwrap_err().to_string(),
             "storage_limit"
         );
         let complete = decoded(&input, "main", 64_000);
@@ -458,7 +579,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                encode(&input, mode, 1).unwrap_err().to_string(),
+                encode(&input, mode, 1, None).unwrap_err().to_string(),
                 "observation_failed"
             );
         }

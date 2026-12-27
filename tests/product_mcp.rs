@@ -626,6 +626,8 @@ fn image_page() -> &'static str {
         <figure><img alt=" A  bright&#10;sky "><figcaption>At sunrise</figcaption></figure>
         <img alt="A bright sky">
         <p>Before<img alt="A bright sky">after</p>
+        <pre><span>Left </span><span> right</span></pre>
+        <p>Start <img alt="Compass"> <img alt="Compass"> end</p>
         <figure><img alt="Seasonal averages"><figcaption>Seasonal <b>averages</b></figcaption></figure>
         <figure><img alt="Sources"><figcaption><a href="/sources">Sources</a></figcaption></figure>
         <p><img alt="3/2 (e^10 - 1) ≈ 33038" aria-label="Ignored second name"></p>
@@ -646,7 +648,12 @@ fn image_page() -> &'static str {
         <a href="/two"><img alt="Map"></a>
         <a href="/three"><img alt="Download">Download</a>
         <a href="/four"><svg aria-label="Search"></svg>Search</a>
+        <a href="/five"><figure><img alt="Route"><figcaption>Route</figcaption></figure>Details</a>
+        <figure><a href="/six"><img alt="Lake"></a><figcaption>Lake</figcaption></figure>
         <table><tr><td><img alt="Sunny"><img alt="Sunny"></td><td><img alt="Sunny"></td></tr></table>
+        <figure><table><tr>
+        <td>City<figure><img alt="Snow"><figcaption>Snow</figcaption></figure></td>
+        <td><img alt="Fog"></td></tr></table><figcaption>Fog</figcaption></figure>
         </main>"#
 }
 
@@ -1056,6 +1063,8 @@ fn extraction_image_descriptions_are_visible_scoped_and_deduplicated() {
                 }
                 assert!(text.contains("At sunrise"));
                 assert!(text.contains("Before after"), "{text}");
+                assert!(text.contains("Left  right"), "{text}");
+                assert!(text.contains("Start [image: Compass] end"), "{text}");
                 assert_eq!(text.matches("Seasonal averages").count(), 1, "{text}");
                 assert_eq!(text.matches("Sources").count(), 1, "{text}");
                 assert_eq!(text.matches("Search").count(), 1, "{text}");
@@ -1081,7 +1090,9 @@ fn extraction_image_descriptions_are_visible_scoped_and_deduplicated() {
                     {"text":"[image: Map]", "href":fixture.url("/one")},
                     {"text":"[image: Map]", "href":fixture.url("/two")},
                     {"text":"Download", "href":fixture.url("/three")},
-                    {"text":"Search", "href":fixture.url("/four")}
+                    {"text":"Search", "href":fixture.url("/four")},
+                    {"text":"Route\nDetails", "href":fixture.url("/five")},
+                    {"text":"[image: Lake]", "href":fixture.url("/six")}
                 ])
             ),
             "tables" => {
@@ -1090,6 +1101,9 @@ fn extraction_image_descriptions_are_visible_scoped_and_deduplicated() {
                 for cell in cells {
                     assert_eq!(cell["text"], "[image: Sunny]");
                 }
+                let cells = &data["tables"][1]["rows"][0]["cells"];
+                assert_eq!(cells[0]["text"], "City\nSnow");
+                assert_eq!(cells[1]["text"], "[image: Fog]");
             }
             _ => unreachable!(),
         }
@@ -1423,6 +1437,30 @@ impl Drop for ExtractionChrome {
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.profile);
     }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn extraction_existing_chrome_rejects_permanent_redirects_before_the_second_get() {
+    let fixture = ExtractFixture::start(None);
+    let chrome = ExtractionChrome::start();
+    let before = chrome.targets();
+    let mut client = extract_client("task_scope", None, Some(&chrome.port_file()));
+    for path in ["/example/", "/read/"] {
+        let mut request = extract_request(&fixture.url(path), "main");
+        request["mode"] = json!("existing_chrome");
+        let result = start_extract(&mut client, request);
+        assert_eq!(result["reason"], "document_changed", "{path}: {result}");
+        assert_eq!(result["artifact_ids"], json!([]), "{path}: {result}");
+        assert_eq!(chrome.targets(), before);
+    }
+    let paths: Vec<_> = fixture
+        .requests()
+        .into_iter()
+        .map(|(_, path)| path)
+        .filter(|path| path != "/favicon.ico")
+        .collect();
+    assert_eq!(paths, ["/example/", "/read/"]);
 }
 
 #[test]

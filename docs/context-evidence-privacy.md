@@ -43,14 +43,17 @@ the complete artifact is withheld; extraction does not publish a partial
 artifact. This ordering can reject a value in a URL query even though query
 strings are removed from the exported URL.
 
-Extraction permits HTTP GET and HEAD requests to the starting origin. A
+Extraction permits HTTP GET and HEAD requests to the starting origin.
+Existing Chrome extraction rejects all redirects. In isolated mode a
 permanent 301 or 308 on the initial GET may remove a single trailing slash
 from a non-root path with no query or fragment. Capture then uses that exact
-URL. In isolated mode the operator can also authorize one exact same-origin
-redirect or the addition of one named query parameter. The appended value
-is stripped from exported URLs. If it is repeated verbatim in the encoded
-artifact, publication is blocked. Other redirects, reloads and document
-replacements invalidate capture.
+URL. The operator can also authorize one exact same-origin redirect or the
+addition of one named query parameter in isolated mode. Exported URLs omit
+query strings. If the appended value appears verbatim in the captured title,
+content or cleaned URLs, publication is blocked even when the byte limit
+would truncate that value. This automatic check ignores artifact field
+names and fixed metadata. Other redirects, reloads and document replacements
+invalidate capture.
 Scope and privacy checks include the full starting URL and any fragment.
 Even a GET can have server-side effects.
 

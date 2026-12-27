@@ -225,7 +225,8 @@ does not call a configured provider and works when no provider is ready.
 Model-driven tasks still require a ready provider. In isolated mode their
 initial proposal can also include an exact `redirect` destination.
 
-By default the initial HTTP(S) GET may follow one 301 or 308 that only
+Existing Chrome extraction rejects redirects. In isolated mode the
+initial HTTP(S) GET may follow one 301 or 308 that only
 removes a single trailing slash from a non-root path without a query or
 fragment. Route checks and the artifact use the resulting URL. Redirects
 outside the permitted scope, history URL changes and document replacements

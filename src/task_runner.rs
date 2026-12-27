@@ -1627,20 +1627,13 @@ pub(crate) fn execute_with_existing_tab(
                     existing,
                     grant.as_ref(),
                     |page| {
-                        let raw = page.capture_extraction(extract_mode, &guard)?;
+                        let (raw, verified) =
+                            page.capture_extraction(extract_mode, requested, &guard)?;
                         private_text(&raw, &blocked)?;
-                        let verified = !requested.is_empty() && checks(page, requested)?;
-                        page.check_extraction_document(&guard)?;
                         if !requested.is_empty() && !verified {
                             return Ok(None);
                         }
-                        let artifact =
-                            crate::page_extraction::encode(&raw, extract_mode, max_bytes)?;
-                        let published: Value = serde_json::from_slice(&artifact)?;
-                        private_text(&published, &blocked)?;
-                        // URL cleanup removes the appended value from links and
-                        // the document URL. Also reject a reflection in the DOM.
-                        if let Some(PageGrant::AppendQuery(key)) = &grant
+                        let appended_value = if let Some(PageGrant::AppendQuery(key)) = &grant
                             && raw["url"] != parsed.as_str()
                         {
                             let token = raw["url"]
@@ -1648,8 +1641,18 @@ pub(crate) fn execute_with_existing_tab(
                                 .and_then(|url| url.strip_prefix(parsed.as_str()))
                                 .and_then(|suffix| suffix.strip_prefix(&format!("&{key}=")))
                                 .ok_or("document_changed")?;
-                            private_text(&published, &[token.to_owned()])?;
-                        }
+                            Some(token)
+                        } else {
+                            None
+                        };
+                        let artifact = crate::page_extraction::encode(
+                            &raw,
+                            extract_mode,
+                            max_bytes,
+                            appended_value,
+                        )?;
+                        let published: Value = serde_json::from_slice(&artifact)?;
+                        private_text(&published, &blocked)?;
                         let exported_url = published["url"].as_str().ok_or("observation_failed")?;
                         page.check_extraction_document(&guard)?;
                         Ok(Some((artifact, exported_url.to_owned(), verified)))
@@ -1758,7 +1761,8 @@ pub(crate) fn execute_with_existing_tab(
                             parsed.as_str(),
                             observed.as_str(),
                             initial_redirect.as_deref(),
-                        )
+                            &|| alive(budget.deadline),
+                        )?
                     {
                         approved_destination = (observed.clone(), false);
                     }
