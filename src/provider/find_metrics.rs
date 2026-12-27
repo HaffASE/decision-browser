@@ -289,7 +289,7 @@ mod tests {
             .map(|s| serde_json::from_str(s).unwrap())
             .collect();
         assert_eq!(rows.len(), 14);
-        for (index, pair) in rows.chunks_exact(2).enumerate() {
+        for (index, pair) in rows.as_chunks::<2>().0.iter().enumerate() {
             assert_eq!(pair[0]["event"], "start");
             assert_eq!(pair[1]["event"], "end");
             assert_eq!(pair[0]["call"], index + 1);
