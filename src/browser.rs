@@ -195,9 +195,12 @@ enum NetworkWait<'a> {
     // Count the time spent polling the renderer only for an input that has
     // seen no mandatory activity, including inside a CDP command.
     Input(Instant),
+    // A new window started at this instant. An advisory probe may have
+    // serviced part of it, never a previous action or the first window.
+    FreshFrom(Instant),
     Navigation(Instant),
     Resume,
-    DuringDecision(&'a dyn Fn() -> bool),
+    ServeUntil(&'a dyn Fn() -> bool),
 }
 
 impl NetworkWait<'_> {
@@ -2305,21 +2308,21 @@ impl Cdp {
         // Immediately after action settlement, drain queued events before
         // reusing that quiet window. New effects always start a fresh one.
         let mut quiet_since = match wait {
-            NetworkWait::Input(start)
+            NetworkWait::Input(start) | NetworkWait::FreshFrom(start)
                 if self.still_settled()
                     && self.action_reads.as_ref().is_some_and(|r| !r.invalid) =>
             {
                 Some(start)
             }
-            NetworkWait::Resume | NetworkWait::DuringDecision(_) if self.still_settled() => None,
+            NetworkWait::Resume | NetworkWait::ServeUntil(_) if self.still_settled() => None,
             _ => Some(Instant::now()),
         };
         loop {
             (limits.guard)()?;
-            // The provider can finish mid-write. Only a drained quiet window
+            // A decision or a probe timer can finish mid-write. Only a drained quiet window
             // below may advance settled_activity. The caller still revalidates
             // the page and resumes any incomplete wait before input or finish.
-            if let NetworkWait::DuringDecision(done) = wait
+            if let NetworkWait::ServeUntil(done) = wait
                 && done()
             {
                 return Ok(());
@@ -2355,7 +2358,7 @@ impl Cdp {
                             }
                         }
                         self.settled_activity = self.navigation_activity;
-                        if !matches!(wait, NetworkWait::DuringDecision(_)) {
+                        if !matches!(wait, NetworkWait::ServeUntil(_)) {
                             return Ok(());
                         }
                         quiet_since = None;
@@ -2374,15 +2377,17 @@ impl Cdp {
                 // A decision may take longer than a settlement window. A
                 // single blocked Fetch reply must still respect that window.
                 let mut event_limits = limits;
-                if matches!(wait, NetworkWait::DuringDecision(_)) {
+                if matches!(wait, NetworkWait::ServeUntil(_)) {
                     event_limits.deadline = deadline.min(Instant::now() + NETWORK_SETTLE_TIMEOUT);
                 }
                 self.process_call_event(&event, Some(event_limits))?;
                 if completing || effect {
                     quiet_since = Some(Instant::now());
                 }
-                if !matches!(wait, NetworkWait::DuringDecision(_) | NetworkWait::Input(_))
-                    && self.network_idle()
+                if !matches!(
+                    wait,
+                    NetworkWait::ServeUntil(_) | NetworkWait::Input(_) | NetworkWait::FreshFrom(_)
+                ) && self.network_idle()
                     && quiet_since.is_some_and(|t| {
                         wait.quiet_window_complete(
                             Instant::now(),
@@ -3235,7 +3240,7 @@ mod cdp_connection_tests {
             None,
         )?;
         assert!(cdp.network_idle());
-        cdp.wait_for_network(deadline, &|| Ok(()), NetworkWait::DuringDecision(&|| true))?;
+        cdp.wait_for_network(deadline, &|| Ok(()), NetworkWait::ServeUntil(&|| true))?;
         assert!(!cdp.still_settled());
         let started = Instant::now();
         cdp.resume_network_settlement(&|| Ok(()))?;
@@ -5596,7 +5601,7 @@ mod cdp_probe_tests {
         set_socket_buffer(cdp.socket.get_ref(), libc::SO_SNDBUF)?;
         cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
         let error = cdp
-            .wait_for_network(deadline, &|| Ok(()), NetworkWait::DuringDecision(&|| false))
+            .wait_for_network(deadline, &|| Ok(()), NetworkWait::ServeUntil(&|| false))
             .unwrap_err();
         release.send(())?;
         peer.join().expect("test WebSocket peer panicked")?;

@@ -13,6 +13,16 @@ enum InputRace {
     SampleWrite,
     UiWrite,
     StreamingGet,
+    Progress(ProgressRace),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ProgressRace {
+    Clean,
+    PostDuringPrime,
+    Timeout,
+    GetCompleted,
+    AfterReply,
 }
 
 fn run_input_race(race: InputRace) -> BrowserResult<()> {
@@ -20,6 +30,11 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
     let mut reads = 0;
     let mut inspected = false;
     let mut sampled = false;
+    let mut polls = 0;
+    // The peer timestamps the probes and first full observation. The test
+    // thread marks the start of the second quiet interval independently.
+    let (record, times) = std::sync::mpsc::channel();
+    let second_start = std::cell::OnceCell::new();
     let (result, requests) = stub_navigation_with_events(
         ExistingTabPresentation::Foreground,
         None,
@@ -44,6 +59,9 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                     inspected |= inspect;
                     if !inspect {
                         reads += 1;
+                        if reads == 1 && matches!(race, InputRace::Progress(_)) {
+                            record.send(Instant::now()).unwrap();
+                        }
                         if reads == 1 && race == InputRace::CompletedGet {
                             messages.extend(input_get_events());
                         }
@@ -87,6 +105,32 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                     json!({"result":{"value":true}})
                 }
                 "Runtime.evaluate" if expression.contains("__matrixReadiness?.progress()") => {
+                    if let InputRace::Progress(interruption) = race {
+                        polls += 1;
+                        record.send(Instant::now()).unwrap();
+                        match (interruption, polls) {
+                            (ProgressRace::PostDuringPrime, 1) => {
+                                messages.extend(input_post_events())
+                            }
+                            // Omit this reply. The client's bounded poll expires
+                            // without sleeping or delaying later peer commands.
+                            (ProgressRace::Timeout, 2) => return Some(Vec::new()),
+                            (ProgressRace::AfterReply, 2) => {
+                                let [_, _, finished] = input_get_events();
+                                return Some(vec![
+                                    reply(json!({"result":{"value":"ready"}})),
+                                    finished,
+                                ]);
+                            }
+                            (ProgressRace::GetCompleted, 2) => {
+                                let [_, _, finished] = input_get_events();
+                                messages.push(finished);
+                            }
+                            _ => {}
+                        }
+                        messages.push(reply(json!({"result":{"value":"ready"}})));
+                        return Some(messages);
+                    }
                     if race == InputRace::StreamingGet {
                         // Deliver the chunk after the reply so the loopback socket
                         // need not deliver two packets in the short probe budget.
@@ -107,7 +151,7 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                         sampled = true;
                         match race {
                             InputRace::SampleWrite => messages.extend(input_post_events()),
-                            InputRace::StreamingGet => {
+                            InputRace::StreamingGet | InputRace::Progress(_) => {
                                 let [start, paused, _] = input_get_events();
                                 messages.extend([start, paused]);
                             }
@@ -175,6 +219,7 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                 }
             }
             page.input_window = Some(window);
+            second_start.set(Instant::now()).unwrap();
             let snapshot = page.snapshot_guarded(&|| Ok(()));
             if race == InputRace::StreamingGet {
                 let elapsed = dispatched.elapsed();
@@ -210,6 +255,7 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                 | InputRace::SampleWrite
                 | InputRace::UiWrite
                 | InputRace::StreamingGet
+                | InputRace::Progress(_)
         ) {
             1
         } else {
@@ -230,6 +276,43 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                 .is_some_and(|s| s.contains("__matrixReadiness?.progress()"))
         })
         .count();
+    if let InputRace::Progress(interruption) = race {
+        assert_eq!(result?["text"], "initial");
+        assert_eq!(observations.len(), 2);
+        let mut marks: Vec<_> = times.into_iter().collect();
+        let observed = marks.pop().expect("missing initial full observation");
+        assert_eq!(marks.len(), progress);
+        let start = *second_start.get().unwrap();
+        let prime = marks[0].duration_since(start);
+        assert!(
+            prime >= Duration::from_millis(130),
+            "early prime at {prime:?}"
+        );
+        assert!(observed.duration_since(start) >= Duration::from_millis(150));
+        match interruption {
+            ProgressRace::Clean => {
+                assert_eq!(progress, 2);
+                if timing_gates() {
+                    assert!(
+                        prime < Duration::from_millis(150),
+                        "missed overlap at {prime:?}"
+                    );
+                }
+                assert!(marks[1].duration_since(start) >= Duration::from_millis(150));
+            }
+            ProgressRace::PostDuringPrime => {
+                assert_eq!(progress, 1);
+                assert!(observed.duration_since(marks[0]) >= Duration::from_millis(150));
+            }
+            ProgressRace::Timeout | ProgressRace::GetCompleted | ProgressRace::AfterReply => {
+                // The interrupted second poll must not complete the pair or
+                // count as the first sample of the replacement pair.
+                assert_eq!(progress, 4);
+                assert!(marks[3].duration_since(marks[2]) >= STATE_POLL);
+            }
+        }
+        return Ok(());
+    }
     if matches!(
         race,
         InputRace::SampleWrite | InputRace::UiWrite | InputRace::StreamingGet
@@ -365,4 +448,29 @@ fn input_snapshot_bounds_streaming_get_and_ignores_completion_after_cutoff() -> 
 #[test]
 fn input_snapshot_post_inside_ui_poll_restarts_the_whole_window() -> BrowserResult<()> {
     run_input_race(InputRace::UiWrite)
+}
+
+#[test]
+fn input_snapshot_primes_progress_before_the_second_quiet_interval_ends() -> BrowserResult<()> {
+    run_input_race(InputRace::Progress(ProgressRace::Clean))
+}
+
+#[test]
+fn input_snapshot_post_during_prime_restarts_the_full_quiet_interval() -> BrowserResult<()> {
+    run_input_race(InputRace::Progress(ProgressRace::PostDuringPrime))
+}
+
+#[test]
+fn input_snapshot_requires_a_new_pair_after_progress_timeout() -> BrowserResult<()> {
+    run_input_race(InputRace::Progress(ProgressRace::Timeout))
+}
+
+#[test]
+fn input_snapshot_requires_a_new_pair_when_get_finishes_during_progress() -> BrowserResult<()> {
+    run_input_race(InputRace::Progress(ProgressRace::GetCompleted))
+}
+
+#[test]
+fn input_snapshot_rechecks_a_get_drained_after_the_second_progress_reply() -> BrowserResult<()> {
+    run_input_race(InputRace::Progress(ProgressRace::AfterReply))
 }

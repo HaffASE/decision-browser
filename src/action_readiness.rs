@@ -1,6 +1,6 @@
 //! One input, one optional quiet-window credit, one checked observation.
 //! Only the task runner can opt in after ordinary action admission.
-use super::super::NETWORK_SETTLE_TIMEOUT;
+use super::super::{NETWORK_QUIET_WINDOW, NETWORK_SETTLE_TIMEOUT};
 use super::*;
 
 // Build-time rollback for the whole path. No page, environment or MCP option.
@@ -149,12 +149,8 @@ impl MatrixPage {
             .wait_for_network(window.deadline, guard, NetworkWait::Fresh)
     }
 
-    fn wait_for_input_reads(
-        &mut self,
-        window: &InputWindow,
-        guard: &dyn Fn() -> BrowserResult<()>,
-    ) -> BrowserResult<()> {
-        while window.linked
+    fn tracking_input_reads(&self, window: &InputWindow) -> bool {
+        window.linked
             && self.world.is_some()
             && window.tracks_reads(Instant::now())
             && self
@@ -162,25 +158,80 @@ impl MatrixPage {
                 .action_reads
                 .as_ref()
                 .is_some_and(|r| !r.invalid && r.saw_read() && (r.pending() || !r.all_failed()))
+    }
+
+    // Two equal generations are needed even on the ordinary path with a GET.
+    // Start checking near the end of its second, entirely new quiet interval.
+    // A probe cannot authorize a shorter wait or advance settled_activity.
+    fn wait_for_input_reads(
+        &mut self,
+        window: &InputWindow,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
+        let start = Instant::now();
+        let mut previous = None;
+        let mut next = start;
+        let wait = if self.tracking_input_reads(window)
+            && self.cdp.still_settled()
+            && window.tracks_reads(start + NETWORK_QUIET_WINDOW)
         {
-            guard()?;
-            // These evaluations service Fetch commands with their own guarded
-            // reply limit. Never promote a GET to a required network write.
-            // The isolated observer compares the identities and rendered
-            // labels across polls. A timed-out sample proves nothing.
-            if matches!(
-                self.input_sample(PROGRESS, window.read_until, guard)?
-                    .as_str(),
-                Some("ready" | "unrelated")
-            ) {
-                break;
+            let sample_at = start + NETWORK_QUIET_WINDOW - 2 * STATE_POLL;
+            self.cdp.wait_for_network(
+                window.deadline,
+                guard,
+                NetworkWait::ServeUntil(&|| Instant::now() >= sample_at),
+            )?;
+            if self.tracking_input_reads(window) && self.cdp.still_settled() {
+                let revision = self.input_revision(true);
+                let sample = self.input_sample(PROGRESS, window.read_until, guard)?;
+                if sample.is_string() && revision == self.input_revision(true) {
+                    previous = Some(revision);
+                }
+                next = Instant::now() + STATE_POLL;
             }
-            thread::sleep(
-                STATE_POLL.min(window.read_until.saturating_duration_since(Instant::now())),
-            );
+            // Mandatory traffic inside either call forces a whole new window.
+            NetworkWait::FreshFrom(start)
+        } else {
+            NetworkWait::Fresh
+        };
+        self.cdp.wait_for_network(window.deadline, guard, wait)?;
+        loop {
+            let mut revision = self.input_revision(true);
+            while self.tracking_input_reads(window) {
+                guard()?;
+                thread::sleep(
+                    next.min(window.read_until)
+                        .saturating_duration_since(Instant::now()),
+                );
+                if !window.tracks_reads(Instant::now()) {
+                    break;
+                }
+                // The isolated observer compares node identities and rendered
+                // labels. Discard the pair if a response crossed either probe.
+                revision = self.input_revision(true);
+                let sample = self.input_sample(PROGRESS, window.read_until, guard)?;
+                if sample == "unrelated" {
+                    break;
+                }
+                if sample.is_string() && revision == self.input_revision(true) {
+                    if sample == "ready" && previous == Some(revision) {
+                        break;
+                    }
+                    previous = Some(revision);
+                } else {
+                    previous = None;
+                }
+                next = Instant::now() + STATE_POLL;
+            }
+            self.cdp
+                .wait_for_network(window.deadline, guard, NetworkWait::Resume)?;
+            if !self.tracking_input_reads(window) || revision == self.input_revision(true) {
+                return Ok(());
+            }
+            // Resume may have consumed a GET immediately after the reply to
+            // the second probe. Recheck the new generation in the same budget.
+            previous = None;
         }
-        self.cdp
-            .wait_for_network(window.deadline, guard, NetworkWait::Resume)
     }
 
     fn input_revision(&self, track_reads: bool) -> (u64, u64) {
@@ -229,8 +280,6 @@ impl MatrixPage {
                 }
             }
             if !window.fast {
-                self.cdp
-                    .wait_for_network(window.deadline, guard, NetworkWait::Fresh)?;
                 self.wait_for_input_reads(&window, guard)?;
             }
             self.timings.settle += started.elapsed();

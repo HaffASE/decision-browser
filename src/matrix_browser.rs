@@ -1805,7 +1805,7 @@ impl MatrixPage {
     ) -> BrowserResult<()> {
         debug_assert!(self.cdp.track_announcements);
         self.cdp
-            .wait_for_network(self.cdp.deadline, guard, NetworkWait::DuringDecision(done))
+            .wait_for_network(self.cdp.deadline, guard, NetworkWait::ServeUntil(done))
             .map_err(|error| {
                 at_browser_stage(self.observation_stage(), "network_settlement_failed", error)
             })
@@ -3775,9 +3775,12 @@ mod tests {
                         let paused = messages
                             .iter()
                             .any(|m| m["method"] == "Fetch.requestPaused");
+                        // Queue each scripted batch before releasing its reply.
+                        // A trailing event must be available to the next drain.
                         for message in messages {
-                            socket.send(Message::Text(message.to_string().into()))?;
+                            socket.write(Message::Text(message.to_string().into()))?;
                         }
+                        socket.flush()?;
                         if paused && let Some(sent) = &paused_batch_sent {
                             sent.send(())?;
                         }

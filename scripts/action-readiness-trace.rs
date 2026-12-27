@@ -71,7 +71,12 @@ fn trace_action_readiness_pair() -> BrowserResult<()> {
                 assert_eq!(marks[0].0, "dispatch");
                 let start = marks[0].1;
                 let read = marks.iter().find(|m| m.0 == "read").unwrap().1 - start;
-                let fresh = marks.iter().filter(|m| m.0 == "fresh").count();
+                let windows = marks
+                    .iter()
+                    .filter(|m| matches!(m.0, "fresh" | "serve_until"))
+                    .map(|m| m.1)
+                    .collect::<Vec<_>>();
+                let fresh = windows.len();
                 let reused = marks.iter().any(|m| m.0 == "input");
                 let timeline: Vec<_> = marks
                     .iter()
@@ -91,6 +96,8 @@ fn trace_action_readiness_pair() -> BrowserResult<()> {
                     assert!(read >= Duration::from_millis(150));
                 } else {
                     assert_eq!(fresh, 2);
+                    assert!(windows[1] - windows[0] >= Duration::from_millis(150));
+                    assert!(start + read - windows[1] >= Duration::from_millis(150));
                     assert!(read >= Duration::from_millis(300));
                 }
             }

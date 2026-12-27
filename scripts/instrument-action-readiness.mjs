@@ -16,6 +16,7 @@ const browser = join(out, 'src/browser.rs');
 const matrix = join(out, 'src/matrix_browser.rs');
 const implementation = readFileSync(matrix, 'utf8');
 const candidate = implementation.includes('self.prepare_input_window(');
+const resumedFresh = readFileSync(browser, 'utf8').includes('FreshFrom(Instant)');
 const replace = (s, needle, replacement) => {
   assert.equal(s.split(needle).length, 2, 'expected one measurement point');
   return s.replace(needle, () => replacement);
@@ -25,6 +26,7 @@ writeFileSync(browser, replace(readFileSync(browser, 'utf8'), network,
   `        #[cfg(test)]
         matrix_browser::mark_wait(match wait {
             NetworkWait::Fresh => "fresh",
+            ${resumedFresh ? 'NetworkWait::FreshFrom(_) => "fresh_from", NetworkWait::ServeUntil(_) => "serve_until",' : ''}
             NetworkWait::Resume => "resume",
             ${candidate ? 'NetworkWait::Input(_) => "input",' : ''}
             _ => "other",
