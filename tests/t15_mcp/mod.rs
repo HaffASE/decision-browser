@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+mod action_batches_mcp;
+
 struct Loopback {
     url: String,
     stop: Arc<AtomicBool>,
@@ -168,6 +170,15 @@ impl Adapter {
     }
 
     fn client_with_text(&self, temp: Option<&std::path::Path>, text: Option<&str>) -> Client {
+        self.configured_client(temp, text, None)
+    }
+
+    fn configured_client(
+        &self,
+        temp: Option<&std::path::Path>,
+        text: Option<&str>,
+        batches: Option<&str>,
+    ) -> Client {
         let binary = std::env::var_os("T15_TEST_DECISION_BROWSER")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_decision-browser")));
@@ -183,6 +194,9 @@ impl Adapter {
             )
             .env("DECISION_BROWSER_MODEL", "nimble-latest")
             .env("DECISION_BROWSER_CHROME", chrome_executable());
+        if let Some(mode) = batches {
+            command.env("DECISION_BROWSER_ACTION_BATCHES", mode);
+        }
         if let Some(temp) = temp {
             command.env("TMPDIR", temp);
         }
@@ -616,6 +630,7 @@ fn run_with_form(
     request: Value,
     mut respond: impl FnMut(&mut Client, &Value, usize, &Value) -> Value,
 ) -> Run {
+    let confirmed = request["require_confirmation"] == true;
     let response = client.tool("start_task", json!({"request":request}));
     assert_ne!(response["result"]["isError"], true, "{response}");
     let mut snapshot = response["result"]["structuredContent"].clone();
@@ -629,8 +644,12 @@ fn run_with_form(
         assert_eq!(snapshot["result"]["run_id"], run_id);
         if snapshot["pending_proposal"].is_object() {
             let scope = snapshot["pending_proposal"].clone();
-            assert_eq!(scope["kind"], "beta", "{scope}");
-            assert_eq!(scope["classification"], "unresolved", "{scope}");
+            if confirmed && scopes.is_empty() {
+                assert_eq!(scope["kind"], "alpha", "{scope}");
+            } else {
+                assert_eq!(scope["kind"], "beta", "{scope}");
+                assert_eq!(scope["classification"], "unresolved", "{scope}");
+            }
             assert_eq!(scope["run_id"], run_id);
             assert!(proposals.insert(scope["proposal_id"].as_str().unwrap().to_owned()));
             let proposal_index = scopes.len();

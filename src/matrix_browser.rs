@@ -10,6 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+#[path = "matrix_browser/batch_qualification.rs"]
+pub(super) mod batch_qualification;
+#[path = "matrix_browser/guarded_forms.rs"]
+mod guarded_forms;
+
 const OBSERVE: &str = include_str!("../assets/matrix_observation.js");
 const CHECK_PUBLIC: &str = include_str!("../assets/functional_observation.js");
 const UI_SETTLEMENT: &str = include_str!("../assets/ui_settlement.js");
@@ -145,6 +151,14 @@ pub(crate) enum ActionPrecondition {
     Form(FormActionPrecondition),
     Controls(Vec<Value>),
     GeneratedFill(GeneratedFill),
+    Batch {
+        index: usize,
+        activity: u64,
+    },
+    StrictSubmission {
+        existing: Option<Box<ActionPrecondition>>,
+        expiry: Option<Instant>,
+    },
 }
 
 #[derive(Debug)]
@@ -396,6 +410,9 @@ pub struct MatrixPage {
     reconciled_route: Option<&'static str>,
     input_controls_used: bool,
     input_release_acknowledged: bool,
+    strict_forms: bool,
+    enter_targets: Vec<String>,
+    submit_targets: Vec<String>,
 }
 
 pub fn run_scenario<T>(
@@ -870,6 +887,9 @@ fn run_existing_endpoint_with_access<T>(
             reconciled_route: None,
             input_controls_used: false,
             input_release_acknowledged: false,
+            strict_forms: false,
+            enter_targets: Vec::new(),
+            submit_targets: Vec::new(),
         };
         let result = page
             .navigate_initial(url, access, guard, false)
@@ -1026,6 +1046,9 @@ fn run_page_with_access<T>(
             reconciled_route: None,
             input_controls_used: false,
             input_release_acknowledged: false,
+            strict_forms: false,
+            enter_targets: Vec::new(),
+            submit_targets: Vec::new(),
         };
         if simple {
             page.track_navigation_announcements();
@@ -1962,6 +1985,10 @@ impl MatrixPage {
                 let state = self.observe_with_guard(guard);
                 self.timings.observe += started.elapsed();
                 let state = state?;
+                #[cfg(test)]
+                if let Some(witness) = super::BATCH_WITNESS.get() {
+                    witness(super::QualificationEvent::Snapshot);
+                }
                 if !self.cdp.track_announcements {
                     return Ok(state);
                 }
@@ -2110,7 +2137,10 @@ impl MatrixPage {
         let backend_node = self.target_backend_node(target, guard)?;
         // Keep the original target resolver through the approval refresh. Its
         // descriptors retain each supporting control's document and lineage.
-        let targets_token = if matches!(precondition, Some(ActionPrecondition::Controls(_))) {
+        let targets_token = if matches!(
+            precondition.and_then(ActionPrecondition::inner),
+            Some(ActionPrecondition::Controls(_))
+        ) {
             let token = APPROVAL_TARGET_TOKEN
                 .fetch_add(1, Ordering::Relaxed)
                 .to_string();
@@ -2307,11 +2337,30 @@ impl MatrixPage {
                 thread::sleep(Duration::from_millis(40));
             }
         }
-        let expression = format!(
-            "{OBSERVE}({})",
-            serde_json::to_string(&self.navigation_goal)?
-        );
-        let state = self.eval_until(&expression, self.cdp.deadline, guard)?;
+        let goal = serde_json::to_string(&self.navigation_goal)?;
+        let expression = if self.strict_forms {
+            format!(
+                "((observe, goal, guards) => {}(observe(goal, false, guards), {{...guards, inspect: () => observe(goal, true)}}))({OBSERVE}, {goal}, {{}})",
+                guarded_forms::CAPTURE_FORMS
+            )
+        } else {
+            format!("{OBSERVE}({goal})")
+        };
+        let mut state = self.eval_until(&expression, self.cdp.deadline, guard)?;
+        if self.strict_forms {
+            self.submit_targets = serde_json::from_value(
+                state
+                    .as_object_mut()
+                    .and_then(|map| map.remove("submitTargets"))
+                    .ok_or_else(|| failure("snapshot choices missing"))?,
+            )?;
+            self.enter_targets = serde_json::from_value(
+                state
+                    .as_object_mut()
+                    .and_then(|map| map.remove("enterTargets"))
+                    .ok_or_else(|| failure("snapshot choices missing"))?,
+            )?;
+        }
         let url = string_field(&state, "url")?;
         self.check_url(&url)?;
         self.observed_url = url;
@@ -2538,37 +2587,69 @@ impl MatrixPage {
         operation: &str,
         target: &str,
         expression: Option<&str>,
+        precondition: Option<&ActionPrecondition>,
     ) -> BrowserResult<bool> {
-        let Some(expression) = expression.filter(|_| matches!(operation, "submit" | "enter"))
-        else {
-            return Ok(false);
+        // Even type=button can become a native submitter inside a click handler.
+        // A non-submit input never grants permission for that default action.
+        let deny_submit = self.strict_forms && matches!(operation, "click" | "fill" | "select");
+        let expression = match (deny_submit, operation, expression) {
+            (true, _, _) => "true",
+            (false, "submit" | "enter", Some(check)) => check,
+            _ => return Ok(false),
         };
         let target = serde_json::to_string(target)?;
         let entering = operation == "enter";
-        let remaining = self
-            .cdp
-            .deadline
+        let strict = self.strict_forms;
+        let mut deadline = self.cdp.deadline;
+        if let Some(ActionPrecondition::StrictSubmission {
+            expiry: Some(expiry),
+            ..
+        }) = precondition
+        {
+            deadline = deadline.min(*expiry);
+        }
+        // Sample renderer time before measuring the remaining permit. Neither
+        // the return trip nor the installation command can extend the deadline.
+        let renderer_now = if strict && !deny_submit {
+            Some(
+                self.eval("performance.now()")?
+                    .as_f64()
+                    .ok_or_else(|| failure("renderer clock unavailable"))?,
+            )
+        } else {
+            None
+        };
+        let remaining = deadline
             .saturating_duration_since(Instant::now())
             .as_millis();
+        let expires = match renderer_now {
+            Some(now) => (now + remaining as f64).to_string(),
+            None => format!("performance.now() + {remaining}"),
+        };
         let installed = self.eval(&format!(
             r#"(() => {{
                 globalThis.__matrixNativeSubmitGuard?.stop();
                 const action = globalThis.__matrixTarget({target});
                 const owner = action?.form;
-                if (!(owner instanceof HTMLFormElement) || !({expression})) return false;
-                const state = {{blocked:false, expired:false}};
-                const expires = performance.now() + {remaining};
+                if (!action || (!{deny_submit} && (!(owner instanceof HTMLFormElement) || !({expression})))) return false;
+                const state = {{blocked:false, expired:false, seen:false}};
+                const expected = {strict} && !{deny_submit} ? globalThis.__matrixSubmission.submitter : action;
+                const root = {strict} ? action.getRootNode() : document;
+                const expires = {expires};
+                if ({strict} && !{deny_submit} && performance.now() >= expires) return false;
                 const listener = event => {{
                     if (!(event instanceof SubmitEvent) || !event.isTrusted) return;
                     const relevant = {entering}
                         ? event.target === owner || event.target === action.form
                         : event.submitter === action;
-                    if (!relevant) return;
+                    if (!{strict} && !relevant) return;
                     let valid = false;
                     try {{
-                        valid = event.target === owner && !state.blocked && !state.expired
+                        valid = !{deny_submit} && event.target === owner && !state.blocked && !state.expired
+                            && (!{strict} || (!state.seen && event.submitter === expected))
                             && performance.now() < expires && ({expression});
                     }} catch (_) {{}}
+                    state.seen = true;
                     if (!valid) {{
                         event.preventDefault();
                         state.blocked = true;
@@ -2577,9 +2658,11 @@ impl MatrixPage {
                 const timer = setTimeout(() => {{ state.expired = true; }}, {remaining});
                 state.stop = () => {{
                     document.removeEventListener('submit', listener, true);
+                    if (root !== document) root.removeEventListener('submit', listener, true);
                     clearTimeout(timer);
                 }};
                 document.addEventListener('submit', listener, true);
+                if (root !== document) root.addEventListener('submit', listener, true);
                 globalThis.__matrixNativeSubmitGuard = state;
                 return true;
             }})()"#
@@ -2603,6 +2686,15 @@ impl MatrixPage {
         }
     }
 
+    fn focus_check(&self, element: &str) -> String {
+        let focused = format!("globalThis.__matrixHasFocus({element})");
+        if self.strict_forms {
+            format!("{focused} && globalThis.__matrixNativeSubmitGuard?.blocked === false")
+        } else {
+            focused
+        }
+    }
+
     fn check_editable_focus(
         &mut self,
         element: &str,
@@ -2610,9 +2702,8 @@ impl MatrixPage {
         approved: &Value,
         generated: bool,
     ) -> BrowserResult<()> {
-        let mut current = self.eval(&format!(
-            "(globalThis.__matrixHasFocus({element}) ? {geometry_expression} : null)"
-        ))?;
+        let focus_check = self.focus_check(element);
+        let mut current = self.eval(&format!("({focus_check} ? {geometry_expression} : null)"))?;
         // Native fields may move or resize on focus. The geometry helper
         // already hit-tested the new center.
         if approved["editable"] == false && current.is_object() {
@@ -2688,6 +2779,10 @@ impl MatrixPage {
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         guard()?;
+        #[cfg(test)]
+        if let Some(witness) = super::BATCH_WITNESS.get() {
+            witness(super::QualificationEvent::Input(phase));
+        }
         self.input_started = true;
         self.input_phase = phase;
         if matches!(phase, "before_mouse_press" | "before_key_down") {
@@ -2696,7 +2791,13 @@ impl MatrixPage {
         Ok(())
     }
 
-    fn focus(&mut self, target: &str, guard: &dyn Fn() -> BrowserResult<()>) -> BrowserResult<()> {
+    fn focus(
+        &mut self,
+        target: &str,
+        precondition: Option<&ActionPrecondition>,
+        expression: Option<&str>,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<()> {
         let context = self.world.ok_or_else(|| failure("snapshot required"))?;
         let result = self.cdp.call(
             "Runtime.evaluate",
@@ -2707,27 +2808,39 @@ impl MatrixPage {
             .pointer("/result/objectId")
             .and_then(Value::as_str)
             .ok_or_else(|| failure("stale focus target"))?;
-        let node = self.cdp.call(
-            "DOM.describeNode",
-            json!({"objectId":object}),
-            Some(&self.session),
-        )?;
-        let backend = node
-            .pointer("/node/backendNodeId")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| failure("focus node missing"))?;
-        self.begin_input("before_focus", guard)?;
-        self.cdp.call(
-            "DOM.focus",
-            json!({"backendNodeId":backend}),
-            Some(&self.session),
-        )?;
-        self.cdp.call(
+        let focus = (|| -> BrowserResult<()> {
+            let node = self.cdp.call(
+                "DOM.describeNode",
+                json!({"objectId":object}),
+                Some(&self.session),
+            )?;
+            let backend = node
+                .pointer("/node/backendNodeId")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| failure("focus node missing"))?;
+            if matches!(precondition, Some(ActionPrecondition::Batch { .. })) {
+                self.check_batch_activity(precondition)?;
+                self.check_action_precondition(
+                    expression,
+                    Instant::now() + COMMAND_TIMEOUT,
+                    guard,
+                )?;
+                self.check_batch_activity(precondition)?;
+            }
+            self.begin_input("before_focus", guard)?;
+            self.cdp.call(
+                "DOM.focus",
+                json!({"backendNodeId":backend}),
+                Some(&self.session),
+            )?;
+            Ok(())
+        })();
+        let release = self.cdp.call(
             "Runtime.releaseObject",
             json!({"objectId":object}),
             Some(&self.session),
-        )?;
-        Ok(())
+        );
+        focus.and(release.map(|_| ()))
     }
 
     pub fn act(&mut self, operation: &str, target: &str, value: Option<&str>) -> BrowserResult<()> {
@@ -3088,7 +3201,14 @@ impl MatrixPage {
             self.cdp.evaluate("location.href", &self.session)?
         };
         self.check_url(url.as_str().ok_or_else(|| failure("page URL missing"))?)?;
-        let action_precondition = match precondition {
+        self.check_batch_activity(precondition)?;
+        let mut action_precondition = match precondition.and_then(ActionPrecondition::inner) {
+            Some(ActionPrecondition::Batch { index, .. }) => {
+                Some(self.prepare_batch_step(*index, operation, target, value, guard)?)
+            }
+            Some(ActionPrecondition::StrictSubmission { .. }) => {
+                return Err(failure("target semantics changed after snapshot"));
+            }
             Some(ActionPrecondition::Form(condition)) => {
                 Some(self.form_precondition_expression(operation, target, value, condition)?)
             }
@@ -3108,6 +3228,21 @@ impl MatrixPage {
             }
             None => None,
         };
+        let strict_submit = matches!(
+            precondition,
+            Some(ActionPrecondition::StrictSubmission { .. })
+        );
+        if strict_submit != (self.strict_forms && matches!(operation, "submit" | "enter")) {
+            return Err(failure("target semantics changed after snapshot"));
+        }
+        if strict_submit {
+            let original = action_precondition.as_deref().unwrap_or("true");
+            action_precondition = Some(format!(
+                "(globalThis.__matrixSubmission?.id === {} && globalThis.__matrixSubmission.entering === {} && globalThis.__matrixSubmission.check() && ({original}))",
+                serde_json::to_string(target)?,
+                operation == "enter"
+            ));
+        }
         self.check_action_precondition(
             action_precondition.as_deref(),
             Instant::now() + COMMAND_TIMEOUT,
@@ -3116,8 +3251,21 @@ impl MatrixPage {
         if navigation_scroll {
             probe = self.prepare_navigation_scroll(target, guard)?;
         }
-        let native_submit_guard =
-            self.install_native_submit_guard(operation, target, action_precondition.as_deref())?;
+        let native_submit_guard = self.install_native_submit_guard(
+            operation,
+            target,
+            action_precondition.as_deref(),
+            precondition,
+        )?;
+        // A handler can attempt submission without changing geometry, form
+        // state or network activity. Fold that veto into every subsequent
+        // live check, leaving key/mouse release and guard cleanup unconditional.
+        if self.strict_forms && native_submit_guard {
+            let original = action_precondition.as_deref().unwrap_or("true");
+            action_precondition = Some(format!(
+                "(({original}) && globalThis.__matrixNativeSubmitGuard?.blocked === false)"
+            ));
+        }
         let result = (|| {
             match operation {
                 "wait" => {
@@ -3240,15 +3388,26 @@ impl MatrixPage {
                                     precondition,
                                     Some(ActionPrecondition::GeneratedFill(_))
                                 );
+                                page.check_action_precondition(
+                                    action_precondition.as_deref(),
+                                    Instant::now() + COMMAND_TIMEOUT,
+                                    guard,
+                                )?;
                                 page.check_editable_focus(
                                     &element,
                                     &geometry_expression,
                                     &geometry,
                                     generated,
                                 )?;
-                                Ok(())
+                                page.check_batch_activity(precondition)
                             };
-                            self.focus(target, guard)?;
+                            self.check_batch_activity(precondition)?;
+                            self.focus(
+                                target,
+                                precondition,
+                                action_precondition.as_deref(),
+                                guard,
+                            )?;
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
@@ -3279,11 +3438,13 @@ impl MatrixPage {
                                 value.ok_or_else(|| failure("select value missing"))?,
                             )?;
                             let form_check = action_precondition.as_deref().unwrap_or("true");
+                            let strict = self.strict_forms;
                             let option_match = if precondition.is_some() {
                                 "o.value===v"
                             } else {
                                 "o.value===v||o.label.trim()===v"
                             };
+                            self.check_batch_activity(precondition)?;
                             self.begin_input("before_select", guard)?;
                             if self.eval(&format!(
                             r#"(() => {{
@@ -3301,6 +3462,8 @@ impl MatrixPage {
                                     e, [matches[0].value]
                                 );
                                 e.dispatchEvent(new Event('input', {{bubbles:true}}));
+                                // The value was already applied. Cleanup reports the veto.
+                                if ({strict} && globalThis.__matrixNativeSubmitGuard?.blocked !== false) return true;
                                 e.dispatchEvent(new Event('change', {{bubbles:true}}));
                                 return true;
                             }})()"#
@@ -3315,7 +3478,13 @@ impl MatrixPage {
                         }
                         }
                         "enter" => {
-                            self.focus(target, guard)?;
+                            self.check_batch_activity(precondition)?;
+                            self.focus(
+                                target,
+                                precondition,
+                                action_precondition.as_deref(),
+                                guard,
+                            )?;
                             if let Some(approval) = approval {
                                 self.validate_action_identity(approval, guard)?;
                             }
@@ -3324,6 +3493,13 @@ impl MatrixPage {
                                 Instant::now() + COMMAND_TIMEOUT,
                                 guard,
                             )?;
+                            if self.strict_forms {
+                                self.check_action_precondition(
+                                    Some(&self.focus_check(&element)),
+                                    Instant::now() + COMMAND_TIMEOUT,
+                                    guard,
+                                )?;
+                            }
                             for kind in ["keyDown", "keyUp"] {
                                 self.begin_input(
                                     if kind == "keyDown" {
@@ -3349,6 +3525,7 @@ impl MatrixPage {
                             }
                         }
                         _ if background_activation => {
+                            self.check_batch_activity(precondition)?;
                             self.activate_background_control(
                                 &element,
                                 &geometry_expression,
@@ -3377,6 +3554,7 @@ impl MatrixPage {
                                 }
                             };
                             check_pointer(self)?;
+                            self.check_batch_activity(precondition)?;
                             self.begin_input("before_mouse_move", guard)?;
                             self.cdp.call(
                                 "Input.dispatchMouseEvent",
@@ -3390,6 +3568,7 @@ impl MatrixPage {
                                 self.validate_action_identity(approval, guard)?;
                             }
                             check_pointer(self)?;
+                            self.check_batch_activity(precondition)?;
                             for (kind, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
                                 self.begin_input(
                                     if kind == "mousePressed" {
@@ -4021,6 +4200,9 @@ mod tests {
                 reconciled_route: None,
                 input_controls_used: false,
                 input_release_acknowledged: false,
+                strict_forms: false,
+                enter_targets: Vec::new(),
+                submit_targets: Vec::new(),
             };
             let result = page.navigate_initial(URL, PageAccess::Interactive, &|| Ok(()), true);
             drop(page);
@@ -4379,6 +4561,9 @@ mod tests {
             reconciled_route: None,
             input_controls_used: true,
             input_release_acknowledged: false,
+            strict_forms: false,
+            enter_targets: Vec::new(),
+            submit_targets: Vec::new(),
         };
         assert!(!page.can_reconcile_completed_route(error.as_ref()));
         assert_eq!(page.recovery_evidence().released_controls, "unknown");

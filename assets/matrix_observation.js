@@ -1,4 +1,4 @@
-((goal = '', inspectOnly = false) => {
+((goal = '', inspectOnly = false, formGuards = null) => {
   // A generated-fill check must preserve the decision's original target
   // resolver and the UI observer installed just before input.
   if (!inspectOnly) globalThis.__matrixSettle?.stop();
@@ -193,6 +193,8 @@
   const associatedLabel = element => element.labels
     ? clean(Array.from(element.labels).slice(0, 32).map(label => readableText(label, MAX_NAME + 1, true)).join(' ')).slice(0, MAX_NAME + 1)
     : '';
+  const aliases = element => Array.from(new Set([referencedName(element), element.getAttribute('aria-label'), associatedLabel(element),
+    element.getAttribute('placeholder'), element.getAttribute('name'), element.id].map(clean).filter(value => value && value.length <= 128)));
   const label = element => {
     if (!publicElement(element)) return '';
     return clean(referencedName(element) || element.getAttribute('aria-label') || associatedLabel(element)
@@ -349,6 +351,12 @@
     globalThis.__matrixSelectOptions = selectOptions;
     globalThis.__matrixTarget = target;
     globalThis.__matrixHasFocus = hasFocus;
+    if (formGuards) formGuards.publicLabel = (element, expected) => {
+      if (!expected || !publicElement(element)) return false;
+      const name = referencedName(element) || element.getAttribute('aria-label') || associatedLabel(element)
+        || element.getAttribute('placeholder');
+      return !!name && clean(name) === expected;
+    };
     delete globalThis.__matrixNodes;
   }
   globalThis.__matrixIds ??= new WeakMap();
@@ -400,8 +408,7 @@
       const operation = element.tagName === 'SELECT' ? 'select' : nativeEditable || isEditable ? 'fill' : 'click';
       if (state.label.length > MAX_NAME) { oversized = true; break; }
       const choice = {id, operation, label: state.label,
-        aliases: Array.from(new Set([referencedName(element), element.getAttribute('aria-label'), associatedLabel(element),
-          element.getAttribute('placeholder'), element.getAttribute('name'), element.id].map(clean).filter(value => value && value.length <= 128))),
+        aliases: aliases(element),
         editable: isEditable, role: state.role};
       if (owner) {
         if (!formOwners.has(owner)) formOwners.set(owner, formOwners.size + 1);
