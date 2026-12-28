@@ -121,7 +121,9 @@ The isolated observer checks the original control, expected value, input
 event and visible result linked by `aria-controls` or `aria-owns`.
 
 An expanded combobox needs changed options. A select needs a changed
-panel that has left the busy state. Two matching samples at least 10 ms
+panel that has left the busy state. If a nonempty result panel cannot be
+read at installation or just before input, revealing it cannot shorten
+the wait. Two matching samples at least 10 ms
 apart are required. A change in geometry or the field value alone is
 insufficient. When the signal holds and no relevant read or mandatory
 activity intervenes, the 150 ms network interval starts at the end of

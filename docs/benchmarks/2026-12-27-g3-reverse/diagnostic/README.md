@@ -14,7 +14,7 @@ first flush. At that point the old client had to treat the socket as
 uncertain. It stopped the task after the input. Chrome closed the pending
 connections before the page could display the final result.
 
-In the [regression test](../../../../src/browser.rs#L5503) the first two
+In the [regression test](../../../../src/browser.rs#L5511) the first two
 checks succeed. The third check runs at the cutoff. Before the repair this
 produced `CDP probe write deadline exceeded`. After the repair the probe
 times out normally and the next read on the same connection returns
@@ -24,7 +24,7 @@ times out normally and the next read on the same connection returns
 send including the first flush for optional UI probes. The guard and
 deadline still apply before queueing and while waiting for a reply.
 If the write would block, only the buffered frame can be flushed.
-[Real socket backpressure](../../../../src/browser.rs#L5677) must still
+[Real socket backpressure](../../../../src/browser.rs#L5685) must still
 produce a hard error on expiry for both write paths. Input, mandatory
 Fetch commands and the route probe retain their previous checks. No
 deadline, model budget or permission changed.

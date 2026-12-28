@@ -1,5 +1,7 @@
 ((control, operation, url) => {
-  globalThis.__matrixReadiness?.stop();
+  // Window exposes named DOM elements even in an isolated world.
+  const key = Symbol.for('decision-browser.matrixReadiness');
+  globalThis[key]?.stop();
   if (!control || location.href !== url
       || (operation === 'fill' && !(control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement))
       || (operation === 'select' && !(control instanceof HTMLSelectElement))) return false;
@@ -11,9 +13,9 @@
     probe.stop = () => {
       clearTimeout(timer);
       cleanup?.();
-      if (globalThis.__matrixReadiness === probe) delete globalThis.__matrixReadiness;
+      if (globalThis[key] === probe) delete globalThis[key];
     };
-    globalThis.__matrixReadiness = probe;
+    globalThis[key] = probe;
     return true;
   };
   const combo = operation === 'fill' && control.closest('[role="combobox"]');
@@ -103,9 +105,9 @@
 
   let armed = false, received = false, expected, previous, latched, lost = false, sawBusy = false;
   const initial = read()?.text;
-  // Revealing pre-rendered options doesn't prove they belong to this query.
+  // Revealing a pre-rendered result doesn't prove it belongs to this input.
   // Never inspect hidden labels in an attempt to tell old and new results apart.
-  const unobserved = combo && !initial && region.hasChildNodes();
+  const unobserved = (combo || select) && !initial && region.hasChildNodes();
   let ambiguous = false;
   const input = event => {
     if (armed && event.target === control) received = true;
@@ -159,7 +161,7 @@
       if (armed || !bound() || typeof value !== 'string') return false;
       observer.takeRecords();
       previous = read()?.text;
-      ambiguous = unobserved || (combo && !previous && region.hasChildNodes());
+      ambiguous = unobserved || ((combo || select) && !previous && region.hasChildNodes());
       sawBusy = busy();
       expected = value;
       armed = true;

@@ -5,8 +5,9 @@ use super::*;
 
 const WATCH: &str = include_str!("../assets/action_readiness.js");
 const READ_LIMIT: Duration = Duration::from_secs(1);
-const SAMPLE: &str = "globalThis.__matrixReadiness?.sample() ?? 'invalid'";
-const PROGRESS: &str = "globalThis.__matrixReadiness?.progress() ?? 'pending'";
+pub(super) const PROBE: &str = "globalThis[Symbol.for('decision-browser.matrixReadiness')]";
+const SAMPLE: &str = "sample() ?? 'invalid'";
+const PROGRESS: &str = "progress() ?? 'pending'";
 
 pub(super) struct InputWindow {
     linked: bool,
@@ -81,12 +82,12 @@ impl MatrixPage {
 
     fn input_sample(
         &mut self,
-        expression: &str,
+        query: &str,
         until: Instant,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Value> {
         let end = until.min(Instant::now() + ORDINARY_SETTLE);
-        match self.eval_ui_probe(expression, end, guard) {
+        match self.eval_ui_probe(&format!("{PROBE}?.{query}"), end, guard) {
             Err(error) if error.is::<CdpProbeTimeout>() || destroyed_context(error.as_ref()) => {
                 Ok(Value::Null)
             }
@@ -303,7 +304,7 @@ impl MatrixPage {
                             .any(|key| state[key] == true)
                         && self.eval_until(
                             &format!(
-                                "globalThis.__matrixReadiness?.matches({}) ?? false",
+                                "{PROBE}?.matches({}) ?? false",
                                 serde_json::to_string(&state["text"])?
                             ),
                             window.deadline,
@@ -322,11 +323,7 @@ impl MatrixPage {
                 // Retain the observer through both document checks. A GET racing
                 // the cleanup still invalidates this read. Without an observer
                 // PROGRESS then waits conservatively until the soft deadline.
-                self.eval_until(
-                    "globalThis.__matrixReadiness?.stop(); true",
-                    window.deadline,
-                    guard,
-                )?;
+                self.eval_until(&format!("{PROBE}?.stop(); true"), window.deadline, guard)?;
                 self.cdp
                     .wait_for_network(window.deadline, guard, NetworkWait::Resume)?;
                 stable = before == self.input_revision(track_reads)

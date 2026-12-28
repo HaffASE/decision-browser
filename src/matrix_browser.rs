@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 #[path = "action_readiness.rs"]
 mod readiness;
-use readiness::InputWindow;
+use readiness::{InputWindow, PROBE as INPUT_PROBE};
 
 const OBSERVE: &str = include_str!("../assets/matrix_observation.js");
 const RETAINED_OBSERVE: &str = include_str!("../assets/input_observation.js");
@@ -3309,7 +3309,7 @@ impl MatrixPage {
                                 let expression = if final_check && page.input_window.is_some() {
                                     let expected = serde_json::to_string(&value)?;
                                     armed = format!(
-                                        "(globalThis.__matrixReadiness?.before({expected}), {geometry_expression})"
+                                        "({INPUT_PROBE}?.before({expected}), {geometry_expression})"
                                     );
                                     &armed
                                 } else {
@@ -3357,9 +3357,9 @@ impl MatrixPage {
                                 "o.value===v||o.label.trim()===v"
                             };
                             let arm = if self.input_window.is_some() {
-                                "globalThis.__matrixReadiness?.before(matches[0].value);"
+                                format!("{INPUT_PROBE}?.before(matches[0].value);")
                             } else {
-                                ""
+                                String::new()
                             };
                             self.begin_input("before_select", guard)?;
                             if self.eval(&format!(

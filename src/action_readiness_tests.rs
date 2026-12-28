@@ -44,6 +44,7 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
         None,
         move |request| {
             let expression = request["params"]["expression"].as_str().unwrap_or_default();
+            let probe = expression.strip_prefix(INPUT_PROBE).unwrap_or_default();
             let reply = |result: Value| json!({"id":request["id"],"result":result});
             let mut messages = Vec::new();
             let result = match request["method"].as_str()? {
@@ -113,15 +114,13 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                 "Runtime.evaluate" if expression.ends_with("&& location.href") => {
                     json!({"result":{"value":URL}})
                 }
-                "Runtime.evaluate"
-                    if expression == "globalThis.__matrixReadiness?.stop(); true" =>
-                {
+                "Runtime.evaluate" if probe == "?.stop(); true" => {
                     if reads == 1 && matches!(race, InputRace::CleanupGet | InputRace::ExpiredGet) {
                         messages.extend(input_get_events());
                     }
                     json!({"result":{"value":true}})
                 }
-                "Runtime.evaluate" if expression.contains("__matrixReadiness?.progress()") => {
+                "Runtime.evaluate" if probe.starts_with("?.progress()") => {
                     if let InputRace::Progress(interruption) = race {
                         polls += 1;
                         record.send(Instant::now()).unwrap();
@@ -163,7 +162,7 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                     messages.extend(input_post_events());
                     json!({"result":{"value":"ready"}})
                 }
-                "Runtime.evaluate" if expression.contains("__matrixReadiness?.sample()") => {
+                "Runtime.evaluate" if probe.starts_with("?.sample()") => {
                     if !sampled {
                         sampled = true;
                         match race {
@@ -182,7 +181,7 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
                     };
                     json!({"result":{"value":status}})
                 }
-                "Runtime.evaluate" if expression.contains("__matrixReadiness?.matches(") => {
+                "Runtime.evaluate" if probe.starts_with("?.matches(") => {
                     json!({"result":{"value":race != InputRace::LostProof}})
                 }
                 "Runtime.evaluate"
@@ -312,7 +311,8 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
         .filter(|r| {
             r["params"]["expression"]
                 .as_str()
-                .is_some_and(|s| s.contains("__matrixReadiness?.progress()"))
+                .and_then(|s| s.strip_prefix(INPUT_PROBE))
+                .is_some_and(|s| s.starts_with("?.progress()"))
         })
         .count();
     if let InputRace::Progress(interruption) = race {
@@ -386,6 +386,37 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
         assert_eq!(result?["text"], "updated");
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn input_snapshot_keeps_both_windows_for_a_revealed_select_result() -> BrowserResult<()> {
+    with_timing_page(|page| {
+        page.cdp.evaluate(
+            r#"(() => {
+              document.body.innerHTML = '<form id="__matrixReadiness"><input name="stop"></form>' +
+                '<select aria-label="Category" aria-controls="results"><option>A</option><option>B</option></select>' +
+                '<div id="results" hidden>Cached</div>';
+              const results = document.getElementById('results');
+              document.querySelector('select').onchange = () => {
+                results.setAttribute('aria-busy', 'true');
+                results.hidden = false;
+                results.removeAttribute('aria-busy');
+              };
+              return true;
+            })()"#,
+            &page.session,
+        )?;
+        let target = offered_control(&page.snapshot()?, "Category")?.expect("missing select");
+        let before = page.phase_timings().settle;
+        page.watch_next_input();
+        page.act("select", &target, Some("B"))?;
+        assert!(!page.input_window.as_ref().expect("missing probe").fast);
+        let state = page.snapshot_guarded(&|| Ok(()))?;
+        assert!(state["text"].as_str().unwrap().contains("Cached"));
+        assert!(page.phase_timings().settle - before >= Duration::from_millis(300));
+        Ok(())
+    })
 }
 
 #[test]

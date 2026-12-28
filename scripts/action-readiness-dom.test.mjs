@@ -20,18 +20,20 @@ test('an abandoned isolated-world probe expires without deleting a later probe',
     },
     clearTimeout() {}
   };
-  const install = runInNewContext(script, context);
+  const [install, world] = runInNewContext(`[${script}, globalThis]`, context);
   const field = Object.assign(new context.HTMLInputElement(), {closest: () => null, getAttribute: () => null});
   install(field, 'fill', 'test');
   install(field, 'fill', 'test');
   timers[0]();
-  assert.equal(context.__matrixReadiness.progress(), 'unrelated');
+  const key = Symbol.for('decision-browser.matrixReadiness');
+  assert.equal(world[key].progress(), 'unrelated');
   timers[1]();
-  assert.equal(context.__matrixReadiness, undefined);
+  assert.equal(world[key], undefined);
 });
 
 // A local document exercises native visibility, hit tests and mutation records.
 function exercise(install, observe) {
+  const key = Symbol.for('decision-browser.matrixReadiness');
   const check = (condition, name) => {
     if (!condition) throw Error(name);
   };
@@ -52,9 +54,39 @@ function exercise(install, observe) {
     };
     const start = () => {
       check(install(field, select ? 'select' : 'fill', location.href), 'install');
-      return globalThis.__matrixReadiness;
+      return globalThis[key];
     };
     return {field, list, show, input, start};
+  }
+  for (const hiddenAt of ['install', 'focus', 'both']) {
+    const {list, input, start} = fixture(true);
+    list.hidden = hiddenAt !== 'focus';
+    list.textContent = list.hidden ? 'Cached' : 'Initial';
+    const probe = start();
+    list.hidden = hiddenAt !== 'install';
+    list.textContent = list.hidden ? 'Cached' : 'Focus result';
+    probe.before('B');
+    input();
+    list.setAttribute('aria-busy', 'true');
+    list.hidden = false;
+    if (hiddenAt === 'install') list.textContent = 'Cached';
+    list.removeAttribute('aria-busy');
+    check(probe.sample() === 'pending' && probe.progress() === 'pending'
+      && !probe.matches('Cached'), 'revealing a prefilled select result must not grant credit');
+  }
+  {
+    const {start, input, show} = fixture();
+    const named = document.createElement('form');
+    named.id = '__matrixReadiness';
+    named.innerHTML = '<input name="stop"><input name="sample">';
+    document.body.append(named);
+    const probe = start();
+    check(probe.before('B'), 'named form must not block input');
+    input();
+    show('Fresh');
+    check(probe.sample() === 'ready', 'named form must not intercept samples');
+    probe.stop();
+    check(globalThis[key] === undefined && named.isConnected, 'cleanup preserves the form');
   }
   {
     const {field, show} = fixture();
@@ -99,7 +131,7 @@ function exercise(install, observe) {
     check(!probe.matches('New First Second After') && probe.sample() === 'lost', 'never rearm');
     check(probe.progress() === 'pending' && probe.progress() === 'ready' && !probe.matches('New First Second After'), 'new result only ends conservative wait');
     probe.stop();
-    check(!globalThis.__matrixReadiness, 'stop');
+    check(!globalThis[key], 'stop');
   }
   for (const initiallyHidden of [true, false]) {
     const {list, input, show, start} = fixture();
