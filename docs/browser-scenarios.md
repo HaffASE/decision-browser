@@ -75,8 +75,10 @@ operating systems. See [the A/B build and verification procedure](verification.m
 
 ## Action readiness A/B
 
-The [current comparison](benchmarks/2026-12-27-g3-reverse/README.md)
-includes a separate G3-reverse run on each platform. It also retains the
+The [current comparison](benchmarks/2026-12-27-input-observation/README.md)
+includes separate G4, G6 and N3 runs against the previous P1 build and
+the original baseline. Both platforms also repeat G3-reverse. The
+[previous report](benchmarks/2026-12-27-g3-reverse/README.md) retains the
 [controlled reproduction](benchmarks/2026-12-27-g3-reverse/diagnostic/README.md)
 of a UI probe expiring during the original wait.
 

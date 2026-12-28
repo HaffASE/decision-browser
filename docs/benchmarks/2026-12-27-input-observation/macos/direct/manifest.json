@@ -1,0 +1,30 @@
+{
+  "mode": "smoke",
+  "cases": [
+    "G4",
+    "G6",
+    "N3"
+  ],
+  "pairs": 20,
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v26.15.1",
+  "chrome": "Google Chrome 159.0.8154.113",
+  "rust": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "sha256": {
+    "A": "a40a396ca218349d71e2cbf82d92acda875f6a473e27dc538a31265b3a3a3c9f",
+    "B": "b9d829da2cb274315f619225bb9fa45c269bba4b1b2974582f5927d93ac20ce3",
+    "driver": "14bd085fb4ac7729e0cc6de67782cfbe0607dfa43e90579bc689bd78a393509d",
+    "fixtures": "3cb437c8c171db642b84c1112162aa6655d6031d03c4376903dc3050313df97d",
+    "verifier": "0300042c6748b52cbfd85ed1b2d117ed4fcf75724d846ce099bf0c85cb93793c",
+    "chrome": "e0c92936cb30387f11e6e008f8b488c32fdc806ca8b322ad3860b0c6eec2c468"
+  },
+  "limits": {
+    "max_provider_calls": 8,
+    "max_steps": 6
+  },
+  "source": {
+    "A": "e8f4730b5d8fd1973a376066162240c5d2eda292",
+    "B": "1235dbf79610e39a2bafd5b1d4bf0d972efbd8ad"
+  }
+}

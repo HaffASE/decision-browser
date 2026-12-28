@@ -177,8 +177,8 @@ live-model matrix.
 
 ## Action readiness acceptance
 
-The [qualified candidate](benchmarks/2026-12-27-g3-reverse/README.md)
-is `e8f4730b5d8fd1973a376066162240c5d2eda292`. Use that exact checkout
+The [measured candidate](benchmarks/2026-12-27-input-observation/README.md)
+is `1235dbf79610e39a2bafd5b1d4bf0d972efbd8ad`. Use that exact checkout
 for both release comparisons to reproduce the measurements. Each new
 candidate needs a fresh full run. The earlier rejected comparison used
 `301881bb4b8a8c635380d696ec408fb9f0e4b43d`.
@@ -247,6 +247,7 @@ for ref in "$base" "$candidate_ref"; do
   node "$repo/scripts/instrument-action-readiness.mjs" "$ref" "$path"
   (
     cd "$path"
+    export CARGO_TARGET_DIR="$PWD/target"
     DECISION_BROWSER_SOURCE_REVISION="$ref" DECISION_BROWSER_SOURCE_DIRTY=true \
       cargo test --locked --lib trace_action_readiness_pair -- \
       --ignored --nocapture --test-threads=1
@@ -315,6 +316,15 @@ node scripts/verify-action-readiness.mjs --ui "$results/ui/report.json"
 ```
 
 Recompute the current comparison from the repository root with
+
+```bash
+node docs/benchmarks/2026-12-27-input-observation/verify.mjs
+```
+
+This includes the [focused comparisons](benchmarks/2026-12-27-input-observation/measurements.md#input-snapshots)
+and the recorded task time overruns under load. To verify the
+[previous G3-reverse repair](benchmarks/2026-12-27-g3-reverse/README.md)
+separately, run
 
 ```bash
 node docs/benchmarks/2026-12-27-g3-reverse/verify.mjs

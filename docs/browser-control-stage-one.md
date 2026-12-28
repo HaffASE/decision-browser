@@ -105,9 +105,9 @@ transport and accounts for its response.
 
 ### Readiness after fill and select
 
-The [paired comparison](benchmarks/2026-12-27-g3-reverse/README.md)
-qualified this path on macOS and Linux after a repair to optional UI
-probes. There is no task, page or environment switch for this behavior.
+The [paired comparison](benchmarks/2026-12-27-input-observation/README.md)
+covers macOS and Linux, including the cost of reading the page again.
+There is no task, page or environment switch for this behavior.
 
 In simple navigation, an ordinary native `fill` or `select` without an
 action approval can reuse one quiet interval for its next snapshot. The
@@ -143,7 +143,11 @@ An incomplete write at the deadline still stops the task. The client
 never replays the input to recover a missing observation.
 
 Before exposing the observation, the runner checks the document, network
-activity and public snapshot again. A race can cause one full local reread
+activity and public snapshot again. For watched inputs the isolated world
+keeps the observation function on its target resolver. Each invocation
+scans the live DOM with fresh target maps and visibility checks. If the
+resolver is missing, the runner sends the full script. An evaluation error
+still stops the read. A race can cause one full local reread
 shared by DOM and network changes. Further instability stops observation.
 This check sends no model request, repeats no input and leaves the task's
 stale-choice retry intact. Readiness affects timing only. A timer that
