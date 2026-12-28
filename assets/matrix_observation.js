@@ -501,13 +501,19 @@
     }
   }
   const query = matchText(clean(goal));
+  const wordAt = index => {
+    const point = query.codePointAt(index);
+    return point !== undefined && /^[\p{L}\p{N}\p{M}\p{Pc}]$/u.test(String.fromCodePoint(point));
+  };
   const namedInGoal = label => {
     const needle = matchText(label);
+    // A malformed DOM label must never match just half of a surrogate pair.
+    if (/[\uD800-\uDFFF]/u.test(needle)) return false;
     for (let at = query.indexOf(needle); at !== -1; at = query.indexOf(needle, at + 1)) {
-      // Include both UTF-16 units of a possible adjacent non-BMP character.
-      const end = at + needle.length;
-      if (!/[\p{L}\p{N}\p{M}\p{Pc}]$/u.test(query.slice(Math.max(0, at - 2), at))
-        && !/^[\p{L}\p{N}\p{M}\p{Pc}]/u.test(query.slice(end, end + 2))) return true;
+      // indexOf returns UTF-16 offsets. Classify one whole code point on each
+      // side, since a suffix regex can miss a non-BMP letter in Chromium.
+      const before = query.codePointAt(at - 2) > 0xffff ? at - 2 : at - 1;
+      if (!wordAt(before) && !wordAt(at + needle.length)) return true;
     }
     return false;
   };

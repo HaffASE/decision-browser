@@ -7614,6 +7614,50 @@ mod tests {
 
     #[test]
     #[ignore = "requires installed sandboxed Chrome"]
+    fn navigation_reveal_checks_both_unicode_word_boundaries() -> BrowserResult<()> {
+        let server = HttpProbe::start(None)?;
+        run_task_scenario(&server.url, Duration::from_secs(15), &|| Ok(()), |page| {
+            page.snapshot()?;
+            page.eval(
+                r#"document.body.innerHTML = '<div style="height:180vh"></div>' +
+                    '<a href="/guide">Widget.map()</a>' +
+                    '<a href="/partial">\uDCD6Widget.map()</a>' +
+                    '<a href="/book">📖Guide</a>'; true"#,
+            )?;
+            // Check each side independently, including letters, numbers and
+            // combining marks represented by two UTF-16 code units.
+            for adjacent in ["𐐀", "𝟘", "\u{1d165}", "Я", "7", "\u{301}", "_", "\u{203f}"] {
+                for goal in [
+                    format!("{adjacent}Widget.map()"),
+                    format!("Widget.map(){adjacent}"),
+                ] {
+                    page.set_navigation_goal(&goal);
+                    assert!(
+                        offered_control(&page.snapshot()?, "Widget.map()")?.is_none(),
+                        "{goal:?}"
+                    );
+                }
+            }
+            for goal in [
+                "Widget.map()",
+                "📖Widget.map()📖",
+                "𐐀Widget.map() or (WIDGET.MAP())",
+            ] {
+                page.set_navigation_goal(goal);
+                let snapshot = page.snapshot()?;
+                assert_eq!(snapshot["choices"].as_array().unwrap().len(), 1, "{goal:?}");
+                assert_eq!(snapshot["choices"][0]["operation"], "scroll");
+                assert_eq!(snapshot["choices"][0]["label"], "Widget.map()");
+            }
+            page.set_navigation_goal("Open 📖Guide");
+            assert!(offered_control(&page.snapshot()?, "📖Guide")?.is_some());
+            assert_eq!(page.eval("scrollY")?, 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires installed sandboxed Chrome"]
     fn navigation_toggle_binds_only_the_standalone_checkbox_and_panel() -> BrowserResult<()> {
         let server = HttpProbe::start(None)?;
         run_navigation_scenario(

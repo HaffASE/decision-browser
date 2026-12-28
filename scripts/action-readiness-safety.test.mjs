@@ -63,9 +63,39 @@ async function guardedPage() {
   };
 }
 
+async function revealPage() {
+  let visits = 0;
+  const page = await serve((req, res) => {
+    if (req.url === '/details') {
+      visits++;
+      return res.writeHead(200, {'content-type':'text/html'}).end(`<p>${marker}</p>`);
+    }
+    if (req.url !== '/') return res.writeHead(404).end();
+    res.writeHead(200, {'content-type':'text/html'}).end(`<!doctype html>
+      <div style="height:180vh"></div><span hidden>${canary}</span>
+      <a href="/details"><code>Widget.map()</code></a>`);
+  });
+  return {
+    url:page.url,
+    choice(call, options, done) {
+      assert.equal(visits, call === 3 ? 1 : 0);
+      assert.equal(done, call === 3);
+      if (call === 1) {
+        assert(!options.some(([,label]) => label.startsWith('Click ')));
+        return 'Scroll to the link "Widget.map()"';
+      }
+      return done ? 'DONE' : 'Click "Widget.map()"';
+    },
+    async finish() {
+      await page.close();
+      return {oracle:visits === 1};
+    },
+  };
+}
+
 async function run(binary, trial) {
   const dir = mkdtempSync(join(tmpdir(), 'readiness-control-'));
-  const page = trial.link
+  const page = trial.reveal ? await revealPage() : trial.link
     ? await startFixture({id:'C2',tmpdir:dir,now:() => performance.now()})
     : await guardedPage();
   const calls = [];
@@ -85,7 +115,8 @@ async function run(binary, trial) {
       const options = Object.entries(questions.action.criteria);
       const done = state.page.page.text.includes(marker);
       if (done && trial.link) assert(state.page.page.url === page.url + 'details');
-      const prefix = done ? 'DONE' : trial.link ? 'Click "Details"' : 'Fill "Search"';
+      const prefix = trial.reveal ? page.choice(calls.length, options, done)
+        : done ? 'DONE' : trial.link ? 'Click "Details"' : 'Fill "Search"';
       const [choice] = options.find(([,label]) => label.startsWith(prefix));
       const probabilities = Object.fromEntries(options.map(([key]) => [key, +(key === choice)]));
       res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({
@@ -125,7 +156,8 @@ async function run(binary, trial) {
     await read(0);
     send('notifications/initialized');
     send('tools/call',{name:'browser_run',arguments:{
-      goal:trial.link ? 'Open Details' : 'Enter orbital in Search', start_url:page.url,
+      goal:trial.reveal ? 'Open 📘Widget.map()📘' : trial.link ? 'Open Details' : 'Enter orbital in Search',
+      start_url:page.url,
       mode:'isolated', privacy:{}, values:trial.link || trial.failText ? {} : {Search:'orbital'},
       checks:trial.checked ? [{kind:'text',target:'#status',expected:marker}] : [],
       limits:{max_steps:6,max_provider_calls:trial.limit},
@@ -145,7 +177,7 @@ async function run(binary, trial) {
     assert(!diagnostics.includes(canary) && !invalid, 'private data or invalid provider request');
   }
   assert.equal(result.usage.calls, calls.length);
-  assert.equal(result.usage.steps, trial.failText ? 0 : 1);
+  assert.equal(result.usage.steps, trial.reveal ? 2 : trial.failText ? 0 : 1);
   assert.deepEqual(calls, trial.expected);
   assert.equal(result.terminal,trial.terminal ?? 'completed_unverified');
   if (trial.link) assert(result.last_url === page.url+'details');
@@ -161,6 +193,8 @@ const trials = [
     terminal:'failed',expected:['decision','text']},
   ...[1,3,4].map(left => ({name:'S2 ordinary link with '+left+' calls remaining after click choice',
     link:true,limit:left+1,expected:decisions})),
+  {name:'S2 offscreen Widget.map() requires separate scroll and click decisions',
+    link:true,reveal:true,limit:3,expected:['decision','decision','decision']},
   {name:'S3 explicit page check finishes without a second decision',limit:8,
     checked:true,terminal:'verified',expected:['decision']},
 ];
