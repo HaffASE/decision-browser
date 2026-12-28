@@ -235,6 +235,9 @@ N3. The F2 median gap between 0 and 120 ms must stay within 50 ms.
 The paired safety tests require both executable paths. They check the
 cross-origin sink and a synthetic privacy marker, text endpoint failure,
 three remaining-call budgets and a task with an explicit page check.
+The [offscreen link test](benchmarks/2026-12-28-widget-link/README.md)
+requires three separate decisions to scroll, click and finish. It checks
+the actual request count, reported usage and a single destination visit.
 Run the following optional trace on the same host to inspect the timing
 mechanism independently of the release measurements. Each new directory
 contains a separate archived source tree with test-only timestamps.

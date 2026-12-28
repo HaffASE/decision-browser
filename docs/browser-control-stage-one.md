@@ -63,7 +63,10 @@ the approval.
 The runner can also offer up to four scroll choices for rendered same-origin
 links named in the goal, including links to other fragments of the page.
 The observer matches rendered text or a public accessible name inside the
-isolated world. Links outside either viewport axis can qualify. The scroll
+isolated world. It normalizes the name and goal to NFC and lowercase.
+An adjacent letter, number, combining mark or connector punctuation on
+either side rules out that occurrence, including characters represented
+by two UTF-16 code units. Links outside either viewport axis can qualify. The scroll
 choice exports the matching label and an opaque ID. It cannot activate
 the link. Clicking requires a fresh visible target, a separate model decision
 and the usual policy and geometry checks. A stale link refused before scrolling
