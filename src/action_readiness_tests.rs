@@ -390,6 +390,35 @@ fn run_input_race(race: InputRace) -> BrowserResult<()> {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn input_snapshot_preserves_strict_form_checks_after_input() -> BrowserResult<()> {
+    with_timing_page(|page| {
+        page.enable_strict_forms();
+        page.cdp.evaluate(
+            r#"(() => {
+              document.body.innerHTML = '<form><label>Search<input required></label><button>Save</button></form>';
+              document.querySelector('input').oninput = () => {
+                document.querySelector('button').disabled = true;
+              };
+              return true;
+            })()"#,
+            &page.session,
+        )?;
+        let state = page.snapshot()?;
+        let field = offered_control(&state, "Search")?.expect("missing field");
+        let button = offered_control(&state, "Save")?.expect("missing submit");
+        assert!(page.strict_submit_available(&button) && page.strict_enter_available(&field));
+        page.watch_next_input();
+        page.act("fill", &field, Some("example"))?;
+        assert!(page.input_window.is_none() && page.cdp.action_reads.is_none());
+        let state = page.snapshot_guarded(&|| Ok(()))?;
+        assert!(!page.strict_submit_available(&button) && !page.strict_enter_available(&field));
+        assert!(state.get("submitTargets").is_none() && state.get("enterTargets").is_none());
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn input_snapshot_keeps_both_windows_for_a_revealed_select_result() -> BrowserResult<()> {
     with_timing_page(|page| {
         page.cdp.evaluate(

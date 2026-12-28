@@ -113,7 +113,9 @@ covers macOS and Linux, including the cost of reading the page again.
 There is no task, page or environment switch for this behavior.
 
 In simple navigation, an ordinary native `fill` or `select` without an
-action approval can reuse one quiet interval for its next snapshot. The
+action approval can reuse one quiet interval for its next snapshot.
+Tasks with strict form checks keep both intervals and refresh their
+private form bindings on each snapshot. The
 browser tracks main-frame Fetch and XHR GETs from before focus. It samples
 the control and its linked region again just before changing the value.
 This distinguishes suggestions shown on focus from a response to input.

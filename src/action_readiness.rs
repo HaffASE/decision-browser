@@ -35,7 +35,9 @@ impl MatrixPage {
         target: &str,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
-        if !self.task_scope
+        // Strict forms need their own complete snapshot and submit bindings.
+        if self.strict_forms
+            || !self.task_scope
             || !self.cdp.track_announcements
             || self.cdp.confirm_snapshot_after.is_some()
             || !matches!(operation, "fill" | "select")
