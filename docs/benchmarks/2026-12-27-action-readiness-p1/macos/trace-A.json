@@ -1,0 +1,236 @@
+[
+  {
+    "case": "F1",
+    "first_useful": true,
+    "timeline_us": [
+      [
+        "dispatch",
+        0
+      ],
+      [
+        "fresh",
+        757
+      ],
+      [
+        "fresh",
+        153303
+      ],
+      [
+        "read",
+        304667
+      ],
+      [
+        "resume",
+        308196
+      ]
+    ]
+  },
+  {
+    "case": "F2-0",
+    "first_useful": true,
+    "timeline_us": [
+      [
+        "dispatch",
+        0
+      ],
+      [
+        "fresh",
+        645
+      ],
+      [
+        "fresh",
+        151578
+      ],
+      [
+        "read",
+        304087
+      ],
+      [
+        "resume",
+        312874
+      ]
+    ]
+  },
+  {
+    "case": "F2-120",
+    "first_useful": true,
+    "timeline_us": [
+      [
+        "dispatch",
+        0
+      ],
+      [
+        "fresh",
+        129358
+      ],
+      [
+        "fresh",
+        279521
+      ],
+      [
+        "read",
+        431989
+      ],
+      [
+        "resume",
+        439564
+      ]
+    ]
+  },
+  {
+    "case": "F3",
+    "first_useful": true,
+    "timeline_us": [
+      [
+        "dispatch",
+        0
+      ],
+      [
+        "fresh",
+        28265
+      ],
+      [
+        "fresh",
+        179414
+      ],
+      [
+        "read",
+        330923
+      ],
+      [
+        "resume",
+        338378
+      ]
+    ]
+  },
+  {
+    "case": "G4",
+    "first_useful": true,
+    "timeline_us": [
+      [
+        "dispatch",
+        0
+      ],
+      [
+        "fresh",
+        667
+      ],
+      [
+        "fresh",
+        152648
+      ],
+      [
+        "read",
+        303598
+      ],
+      [
+        "resume",
+        311918
+      ]
+    ]
+  },
+  {
+    "case": "N3",
+    "first_useful": true,
+    "timeline_us": [
+      [
+        "dispatch",
+        0
+      ],
+      [
+        "fresh",
+        1002
+      ],
+      [
+        "fresh",
+        152402
+      ],
+      [
+        "read",
+        303402
+      ],
+      [
+        "resume",
+        309730
+      ]
+    ]
+  },
+  {
+    "case": "timer250",
+    "first_useful": true,
+    "timeline_us": [
+      [
+        "dispatch",
+        0
+      ],
+      [
+        "fresh",
+        193570
+      ],
+      [
+        "fresh",
+        343974
+      ],
+      [
+        "read",
+        496002
+      ],
+      [
+        "resume",
+        502748
+      ]
+    ]
+  },
+  {
+    "case": "timer450",
+    "first_useful": true,
+    "timeline_us": [
+      [
+        "dispatch",
+        0
+      ],
+      [
+        "fresh",
+        200299
+      ],
+      [
+        "fresh",
+        352579
+      ],
+      [
+        "read",
+        505112
+      ],
+      [
+        "resume",
+        515138
+      ]
+    ]
+  },
+  {
+    "case": "timer750",
+    "first_useful": false,
+    "timeline_us": [
+      [
+        "dispatch",
+        0
+      ],
+      [
+        "fresh",
+        192826
+      ],
+      [
+        "fresh",
+        343423
+      ],
+      [
+        "read",
+        493865
+      ],
+      [
+        "resume",
+        503030
+      ]
+    ]
+  }
+]

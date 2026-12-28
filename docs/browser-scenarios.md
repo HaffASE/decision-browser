@@ -73,6 +73,43 @@ publishes p95 diagnostics, but p95 does not decide pass or fail. These
 thresholds do not establish a speed claim until the comparison passes on both
 operating systems. See [the A/B build and verification procedure](verification.md#ui-settlement-ab-acceptance).
 
+## Action readiness A/B
+
+The [current comparison](benchmarks/2026-12-27-input-observation/README.md)
+includes separate G4, G6 and N3 runs against the previous P1 build and
+the original baseline. Both platforms also repeat G3-reverse. The
+[previous report](benchmarks/2026-12-27-g3-reverse/README.md) retains the
+[controlled reproduction](benchmarks/2026-12-27-g3-reverse/diagnostic/README.md)
+of a UI probe expiring during the original wait.
+
+The [loopback fixtures](../scripts/action-readiness-fixtures.mjs) exercise
+the [simple isolated path](browser-control-stage-one.md#readiness-after-fill-and-select)
+through MCP with no requested checks. A local adapter chooses from the
+actual action menu and receives the same public observation a provider
+would see. A separate browser session observes fixture events. The local
+HTTP servers record requests, overlapping responses and cancellations.
+Each run uses a fresh browser profile.
+
+| Cases | Trigger | What the first decision after input should see |
+| --- | --- | --- |
+| F1, F2-0, F2-120 | Combobox updates synchronously or on a 0 or 120 ms timer | New suggestions |
+| F3 | Native selection, linked panel busy for 25 ms | Updated panel |
+| G1, G2 | Fetch with a 700 ms response or XHR after a 300 ms debounce and 400 ms response | Final suggestions |
+| G3, G3-reverse | Two overlapping GETs in both completion orders | Latest generation after the busy state clears |
+| G4, G5, G6 | An open GET replaces a local list, focus opens an old list, or temporary options disappear | Final options, with exactly one input |
+| N1, N2, N3 | Plain field, pre-existing long poll with SSE and hidden mutations, or new hanging GET | Filled field, new suggestions, or stable local choices after both waits |
+| C1 | Fill from the local text endpoint | New suggestions after exactly one generation |
+| C2, C2-spa | Native link or delayed same-document route | Expected URL and destination text after one click |
+
+Each operating system runs 20 alternating pairs per variant, 340 pairs
+in all. The driver measures time from sending the action response (the
+generated text for C1) to the first decision request and to the first
+request containing the expected result. A wait before useful data arrives
+counts as a real local decision. This separates promptness from usefulness.
+See [qualification commands and thresholds](verification.md#action-readiness-acceptance).
+These fixtures measure a deterministic adapter. They cannot predict how a
+live model will choose actions on other pages.
+
 ## Recorded results
 
 ### 0.3.0 qualification

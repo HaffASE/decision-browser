@@ -13,6 +13,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::handshake::HandshakeError;
 use tungstenite::{Message, WebSocket};
 
+// One internal switch controls the observer and both advisory network hooks.
+const INPUT_READINESS_ENABLED: bool = true;
+
+mod action_reads;
+use action_reads::{ActionReads, ReadTracker};
 #[path = "matrix_browser.rs"]
 mod matrix_browser;
 #[cfg(test)]
@@ -200,14 +205,26 @@ impl Error for CdpWriteNotStarted {}
 struct ProbeLimits<'a> {
     deadline: Instant,
     guard: &'a dyn Fn() -> BrowserResult<()>,
-    require_reply_session: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CommandKind {
+    Regular,
+    RouteProbe,
+    UiProbe,
 }
 
 enum NetworkWait<'a> {
     Fresh,
+    // Count the time spent polling the renderer only for an input that has
+    // seen no mandatory activity, including inside a CDP command.
+    Input(Instant),
+    // A new window started at this instant. An advisory probe may have
+    // serviced part of it, never a previous action or the first window.
+    FreshFrom(Instant),
     Navigation(Instant),
     Resume,
-    DuringDecision(&'a dyn Fn() -> bool),
+    ServeUntil(&'a dyn Fn() -> bool),
 }
 
 impl NetworkWait<'_> {
@@ -511,6 +528,8 @@ struct Cdp {
     document_responses: std::collections::HashMap<u64, Value>,
     pending_network: std::collections::HashMap<String, PendingNetwork>,
     track_announcements: bool,
+    read_tracker: ReadTracker,
+    action_reads: Option<ActionReads>,
     navigation_activity: u64,
     settled_activity: u64,
     // An early read may overlap the next decision, never its execution.
@@ -1391,6 +1410,8 @@ impl Cdp {
             document_responses: std::collections::HashMap::new(),
             pending_network: std::collections::HashMap::new(),
             track_announcements: false,
+            read_tracker: ReadTracker::default(),
+            action_reads: None,
             navigation_activity: 0,
             settled_activity: 0,
             confirm_snapshot_after: None,
@@ -1399,6 +1420,12 @@ impl Cdp {
             extraction: None,
             route_navigation: None,
         })
+    }
+
+    fn begin_action_reads(&mut self, frame: &str, loader: &str) {
+        self.action_reads = self
+            .track_announcements
+            .then(|| self.read_tracker.begin(frame, loader));
     }
 
     fn restrict_origin(
@@ -1530,6 +1557,7 @@ impl Cdp {
         &mut self,
         message: Message,
         limits: Option<ProbeLimits<'_>>,
+        kind: CommandKind,
     ) -> BrowserResult<()> {
         let Some(limits) = limits else {
             self.socket.send(message)?;
@@ -1541,7 +1569,17 @@ impl Cdp {
         }
         // A nonblocking write can retain a partially sent frame. Queue it only
         // once, then flush that same frame until complete or the deadline.
-        match self.socket.write(message) {
+        // For an optional UI poll, perform the first nonblocking flush as
+        // part of send. A slow guard between queueing and flushing can expire
+        // the short poll with a frame still buffered. Once fully sent, a late
+        // reply can be ignored by ID. Fetch and input retain both checks.
+        let result = if kind == CommandKind::UiProbe {
+            self.socket.send(message)
+        } else {
+            self.socket.write(message)
+        };
+        match result {
+            Ok(()) if kind == CommandKind::UiProbe => return Ok(()),
             Ok(()) => {}
             Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::TimedOut => {
@@ -1620,6 +1658,14 @@ impl Cdp {
                     && url.origin().ascii_serialization() == *origin
             });
         let request = NetworkGuardRequest::from_paused(event, allow);
+        if INPUT_READINESS_ENABLED && self.track_announcements {
+            self.read_tracker.observe(
+                self.action_reads.as_mut(),
+                "Fetch.requestPaused",
+                &event["params"],
+                Some(allow),
+            );
+        }
         if self.filter_commands.len() >= 4096 {
             return Err(failure("network guard queue limit"));
         }
@@ -1765,6 +1811,7 @@ impl Cdp {
                     .into(),
             ),
             limits,
+            CommandKind::Regular,
         )?;
         let command = if aborted_initial_document {
             FilterCommand::ResumeAbortedInitialDocument
@@ -1834,9 +1881,24 @@ impl Cdp {
                 .origin_filter
                 .as_ref()
                 .is_some_and(|(session, _)| event["sessionId"] == *session)
-            && self.starts_activity(event)
         {
-            self.navigation_activity = self.navigation_activity.wrapping_add(1);
+            if self.starts_activity(event) {
+                self.navigation_activity = self.navigation_activity.wrapping_add(1);
+                if let Some(reads) = self.action_reads.as_mut() {
+                    reads.invalid = true;
+                }
+            }
+            if INPUT_READINESS_ENABLED
+                && let Some(method) = event["method"].as_str()
+                && method.starts_with("Network.")
+            {
+                self.read_tracker.observe(
+                    self.action_reads.as_mut(),
+                    method,
+                    &event["params"],
+                    None,
+                );
+            }
         }
         // Chrome can share a Network ID across redirect hops. Keep a matching
         // cancellation as diagnostic evidence for the network chain.
@@ -1968,7 +2030,7 @@ impl Cdp {
             response["body"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
             self.next_id += 1;
             let id = self.next_id;
-            self.send_message(Message::Text(json!({"id":id,"method":"Fetch.fulfillRequest","params":response,"sessionId":self.origin_filter.as_ref().unwrap().0}).to_string().into()), limits)?;
+            self.send_message(Message::Text(json!({"id":id,"method":"Fetch.fulfillRequest","params":response,"sessionId":self.origin_filter.as_ref().unwrap().0}).to_string().into()), limits, CommandKind::Regular)?;
             command.command = FilterCommand::Required("Fetch.fulfillRequest");
             self.filter_commands.insert(id, command);
             return Ok(true);
@@ -2132,7 +2194,6 @@ impl Cdp {
         let limits = ProbeLimits {
             deadline: self.deadline.min(deadline),
             guard,
-            require_reply_session: false,
         };
         self.socket.get_ref().set_nonblocking(true)?;
         self.socket.get_mut().deadline = Some(limits.deadline);
@@ -2305,15 +2366,22 @@ impl Cdp {
         let deadline = limits.deadline;
         // Immediately after action settlement, drain queued events before
         // reusing that quiet window. New effects always start a fresh one.
-        let mut quiet_since = (matches!(wait, NetworkWait::Fresh | NetworkWait::Navigation(_))
-            || !self.still_settled())
-        .then(Instant::now);
+        let mut quiet_since = match wait {
+            NetworkWait::Input(start) | NetworkWait::FreshFrom(start)
+                if self.still_settled()
+                    && self.action_reads.as_ref().is_some_and(|r| !r.invalid) =>
+            {
+                Some(start)
+            }
+            NetworkWait::Resume | NetworkWait::ServeUntil(_) if self.still_settled() => None,
+            _ => Some(Instant::now()),
+        };
         loop {
             (limits.guard)()?;
-            // The provider can finish mid-write. Only a drained quiet window
+            // A decision or a probe timer can finish mid-write. Only a drained quiet window
             // below may advance settled_activity. The caller still revalidates
             // the page and resumes any incomplete wait before input or finish.
-            if let NetworkWait::DuringDecision(done) = wait
+            if let NetworkWait::ServeUntil(done) = wait
                 && done()
             {
                 return Ok(());
@@ -2349,12 +2417,20 @@ impl Cdp {
                             }
                         }
                         self.settled_activity = self.navigation_activity;
-                        if !matches!(wait, NetworkWait::DuringDecision(_)) {
+                        if !matches!(wait, NetworkWait::ServeUntil(_)) {
                             return Ok(());
                         }
                         quiet_since = None;
                     }
-                    self.socket.get_ref().wait_readable(deadline)?;
+                    // On watched inputs wake at the end of the quiet interval,
+                    // even when less than one socket poll remains. Only the
+                    // next guarded read and drain above can finish the wait.
+                    let wake = quiet_since
+                        .filter(|_| self.action_reads.is_some())
+                        .map(|since| since + NETWORK_QUIET_WINDOW)
+                        .filter(|end| *end > Instant::now())
+                        .map_or(deadline, |end| deadline.min(end));
+                    self.socket.get_ref().wait_readable(wake)?;
                     continue;
                 }
                 Err(error) => return Err(error.into()),
@@ -2368,15 +2444,17 @@ impl Cdp {
                 // A decision may take longer than a settlement window. A
                 // single blocked Fetch reply must still respect that window.
                 let mut event_limits = limits;
-                if matches!(wait, NetworkWait::DuringDecision(_)) {
+                if matches!(wait, NetworkWait::ServeUntil(_)) {
                     event_limits.deadline = deadline.min(Instant::now() + NETWORK_SETTLE_TIMEOUT);
                 }
                 self.process_call_event(&event, Some(event_limits))?;
                 if completing || effect {
                     quiet_since = Some(Instant::now());
                 }
-                if !matches!(wait, NetworkWait::DuringDecision(_))
-                    && self.network_idle()
+                if !matches!(
+                    wait,
+                    NetworkWait::ServeUntil(_) | NetworkWait::Input(_) | NetworkWait::FreshFrom(_)
+                ) && self.network_idle()
                     && quiet_since.is_some_and(|t| {
                         wait.quiet_window_complete(
                             Instant::now(),
@@ -2398,7 +2476,14 @@ impl Cdp {
         if Instant::now() >= deadline {
             return Err(failure("CDP run deadline exceeded"));
         }
-        self.call_with_limits(method, params, session, deadline, None)
+        self.call_with_limits(
+            method,
+            params,
+            session,
+            deadline,
+            None,
+            CommandKind::Regular,
+        )
     }
 
     fn call_with_guard(
@@ -2421,6 +2506,7 @@ impl Cdp {
         session: Option<&str>,
         deadline: Instant,
         network_limits: Option<ProbeLimits<'_>>,
+        kind: CommandKind,
     ) -> BrowserResult<Value> {
         let limits = network_limits.map(|limits| ProbeLimits { deadline, ..limits });
         self.next_id += 1;
@@ -2429,7 +2515,7 @@ impl Cdp {
         if let Some(session_id) = session {
             request["sessionId"] = Value::String(session_id.to_owned());
         }
-        self.send_message(Message::Text(request.to_string().into()), limits)
+        self.send_message(Message::Text(request.to_string().into()), limits, kind)
             .map_err(|error| {
                 // A read-only probe may expire before it enters the socket
                 // buffer. Partial writes and Fetch follow-ups still fail.
@@ -2475,9 +2561,7 @@ impl Cdp {
             if response.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }
-            if limits.is_some_and(|limits| limits.require_reply_session)
-                && response["sessionId"].as_str() != session
-            {
+            if kind == CommandKind::RouteProbe && response["sessionId"].as_str() != session {
                 return Err(failure("CDP reply session mismatch"));
             }
             if let Some(error) = response.get("error") {
@@ -2538,11 +2622,8 @@ impl Cdp {
             params,
             session,
             deadline,
-            ProbeLimits {
-                deadline,
-                guard,
-                require_reply_session: false,
-            },
+            ProbeLimits { deadline, guard },
+            CommandKind::Regular,
         )
     }
 
@@ -2559,11 +2640,8 @@ impl Cdp {
             params,
             Some(session),
             deadline,
-            ProbeLimits {
-                deadline,
-                guard,
-                require_reply_session: true,
-            },
+            ProbeLimits { deadline, guard },
+            CommandKind::RouteProbe,
         )
     }
 
@@ -2582,8 +2660,8 @@ impl Cdp {
             ProbeLimits {
                 deadline: Instant::now() + NETWORK_SETTLE_TIMEOUT,
                 guard,
-                require_reply_session: false,
             },
+            CommandKind::UiProbe,
         )
     }
 
@@ -2594,6 +2672,7 @@ impl Cdp {
         session: Option<&str>,
         deadline: Instant,
         limits: ProbeLimits<'_>,
+        kind: CommandKind,
     ) -> BrowserResult<Value> {
         let deadline = deadline.min(self.deadline);
         let limits = ProbeLimits {
@@ -2606,7 +2685,7 @@ impl Cdp {
         }
         self.socket.get_ref().set_nonblocking(true)?;
         self.socket.get_mut().deadline = Some(deadline);
-        let result = self.call_with_limits(method, params, session, deadline, Some(limits));
+        let result = self.call_with_limits(method, params, session, deadline, Some(limits), kind);
         self.socket.get_mut().deadline = None;
         self.socket.get_ref().set_nonblocking(false)?;
         result
@@ -3242,7 +3321,7 @@ mod cdp_connection_tests {
             None,
         )?;
         assert!(cdp.network_idle());
-        cdp.wait_for_network(deadline, &|| Ok(()), NetworkWait::DuringDecision(&|| true))?;
+        cdp.wait_for_network(deadline, &|| Ok(()), NetworkWait::ServeUntil(&|| true))?;
         assert!(!cdp.still_settled());
         let started = Instant::now();
         cdp.resume_network_settlement(&|| Ok(()))?;
@@ -5362,7 +5441,6 @@ mod cdp_probe_tests {
         let limits = ProbeLimits {
             deadline: Instant::now() + Duration::from_secs(1),
             guard: &guard,
-            require_reply_session: false,
         };
         assert!(cdp.process_call_event(
             &json!({"id":response_id,"result":{
@@ -5419,7 +5497,6 @@ mod cdp_probe_tests {
         let limits = ProbeLimits {
             deadline: Instant::now() + Duration::from_secs(1),
             guard: &cancelled,
-            require_reply_session: false,
         };
         let error = cdp
             .process_call_event(
@@ -5478,6 +5555,48 @@ mod cdp_probe_tests {
         )?;
         assert_eq!(result["value"], true);
         assert!(cdp.filter_commands.is_empty());
+        peer.join().expect("test WebSocket peer panicked")
+    }
+
+    #[test]
+    fn ui_probe_expiring_at_the_next_guard_keeps_the_session_usable() -> BrowserResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
+        let peer = thread::spawn(move || -> BrowserResult<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut socket = tungstenite::accept(stream)?;
+            for (expression, value) in [("poll", "late"), ("observe", "current")] {
+                let request: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(request["params"]["expression"], expression);
+                socket.send(Message::Text(
+                    json!({"id":request["id"],"result":{"value":value}})
+                        .to_string()
+                        .into(),
+                ))?;
+            }
+            Ok(())
+        });
+        let mut cdp = Cdp::connect(&endpoint, Instant::now() + Duration::from_secs(4))?;
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let calls = std::cell::Cell::new(0);
+        let error = cdp
+            .call_ui_probe(json!({"expression":"poll"}), "owned", deadline, &|| {
+                calls.set(calls.get() + 1);
+                // Entry and the pre-write check pass. Deschedule at the next check.
+                if calls.get() == 3 {
+                    thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.is::<CdpProbeTimeout>(), "{error}");
+        let next = cdp.call(
+            "Runtime.evaluate",
+            json!({"expression":"observe"}),
+            Some("owned"),
+        )?;
+        assert_eq!(next["value"], "current");
         peer.join().expect("test WebSocket peer panicked")
     }
 
@@ -5603,7 +5722,7 @@ mod cdp_probe_tests {
         set_socket_buffer(cdp.socket.get_ref(), libc::SO_SNDBUF)?;
         cdp.origin_filter = Some(("owned".to_owned(), "https://example.test".to_owned()));
         let error = cdp
-            .wait_for_network(deadline, &|| Ok(()), NetworkWait::DuringDecision(&|| false))
+            .wait_for_network(deadline, &|| Ok(()), NetworkWait::ServeUntil(&|| false))
             .unwrap_err();
         release.send(())?;
         peer.join().expect("test WebSocket peer panicked")?;
@@ -5615,6 +5734,12 @@ mod cdp_probe_tests {
     #[cfg(unix)]
     #[test]
     fn short_probe_bounds_blocked_writes_and_preserves_uncertainty() -> BrowserResult<()> {
+        check_blocked_probe(false)?;
+        check_blocked_probe(true)
+    }
+
+    #[cfg(unix)]
+    fn check_blocked_probe(ui: bool) -> BrowserResult<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let endpoint = format!("ws://{}/devtools/browser/test", listener.local_addr()?);
         let (ready, wait_ready) = std::sync::mpsc::channel();
@@ -5655,15 +5780,13 @@ mod cdp_probe_tests {
         }
         let params = json!({"expression":"true"});
         let started = Instant::now();
-        let error = cdp
-            .call_until(
-                "Runtime.evaluate",
-                params,
-                None,
-                started + Duration::from_millis(50),
-                &|| Ok(()),
-            )
-            .unwrap_err();
+        let deadline = started + Duration::from_millis(50);
+        let error = if ui {
+            cdp.call_ui_probe(params, "owned", deadline, &|| Ok(()))
+        } else {
+            cdp.call_until("Runtime.evaluate", params, None, deadline, &|| Ok(()))
+        }
+        .unwrap_err();
         let elapsed = started.elapsed();
         release.send(queued)?;
         cdp.socket.flush()?;

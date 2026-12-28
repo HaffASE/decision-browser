@@ -2646,6 +2646,13 @@ pub(crate) fn execute_with_policy(
                     if let Some(trace) = &action_trace {
                         trace.record(&mut outcome.evidence, "dispatch", "started");
                     }
+                    if simple
+                        && action_expires.is_none()
+                        && scope["classification"] == "ordinary"
+                        && matches!(selected.operation.as_str(), "fill" | "select")
+                    {
+                        page.watch_next_input();
+                    }
                     if let Err(error) = page.act_guarded_with_precondition(
                         &selected.operation,
                         &selected.target,
