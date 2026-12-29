@@ -18,6 +18,7 @@ mod action_batches;
 mod batch_execution;
 mod find;
 mod preparation;
+mod scroll_wait;
 
 pub(crate) use batch_execution::BatchMode;
 use batch_execution::{BatchRun, DecisionSource};
@@ -387,7 +388,7 @@ struct BrowserStepCounts {
 #[derive(Clone, Copy)]
 enum BrowserStep {
     Wait,
-    Scroll,
+    Scroll(Option<&'static str>),
     Submit,
     Enter,
     Click,
@@ -399,7 +400,7 @@ impl BrowserStepCounts {
     fn count(&mut self, step: BrowserStep) {
         match step {
             BrowserStep::Wait => self.wait += 1,
-            BrowserStep::Scroll => self.scroll += 1,
+            BrowserStep::Scroll(_) => self.scroll += 1,
             BrowserStep::Submit => self.submit += 1,
             BrowserStep::Enter => self.enter += 1,
             BrowserStep::Click => self.click += 1,
@@ -420,6 +421,7 @@ struct BudgetProgress {
     unchanged: u64,
     repeated: BrowserStepCounts,
     streak: u64,
+    scroll_wait: scroll_wait::Progress,
     unchanged_wait_streak: u64,
     last_shown_find: Option<String>,
     longest_unchanged: u64,
@@ -448,6 +450,13 @@ impl BudgetProgress {
         };
         let pending = self.pending.take();
         let unchanged = state.is_some() && state == self.state;
+        self.scroll_wait.observe(
+            snapshot,
+            context.filter(|_| complete),
+            pending.as_ref().map(|p| p.0),
+            self.unchanged_wait_streak,
+            unchanged,
+        );
         let waited = matches!(pending, Some((BrowserStep::Wait, _)));
         // A click can start a delayed change while the page still looks the same.
         self.unchanged_wait_streak = if unchanged && waited {
@@ -479,15 +488,23 @@ impl BudgetProgress {
         state: &Value,
         offered: &[Action],
         labels: &mut [String],
+        loading: bool,
         fits: impl FnOnce(&[String]) -> BrowserResult<bool>,
     ) -> BrowserResult<()> {
         let shown = state.get("find");
         let digest = shown.map(|v| crate::sha256_hex(v.to_string().as_bytes()));
         if self.last_shown_find != digest {
             self.last_shown_find = digest;
+            self.scroll_wait
+                .matches_changed(self.unchanged_wait_streak > 0);
             self.unchanged_wait_streak = 0;
         }
-        if self.unchanged_wait_streak < 2 {
+        if loading {
+            self.scroll_wait = Default::default();
+            self.unchanged_wait_streak = 0;
+            return Ok(());
+        }
+        if self.unchanged_wait_streak < 2 && self.scroll_wait.latest.is_none() {
             return Ok(());
         }
         let Some(index) = offered.iter().position(|a| a.operation == "wait") else {
@@ -498,18 +515,24 @@ impl BudgetProgress {
             return Ok(());
         }
         let matches = shown.is_some_and(|v| v["matches"].as_array().is_some_and(|m| !m.is_empty()));
-        let scroll = offered.iter().any(|a| a.operation == "scroll");
-        let advice = match (matches, scroll) {
-            (true, true) => "Use relevant find matches. If details are missing, scroll.",
-            (true, false) => "Use relevant find matches to choose the next action.",
-            (false, true) => {
-                "If details are missing, scroll. Otherwise use an appropriate control."
-            }
-            (false, false) => "Use an offered control if it can advance the goal.",
+        let hint = if let Some(scroll) = &self.scroll_wait.latest {
+            scroll.hint(offered, matches, self.unchanged_wait_streak >= 2)
+        } else {
+            let scroll = offered.iter().any(|a| {
+                a.operation == "scroll" && matches!(a.value.as_deref(), Some("up" | "down"))
+            });
+            let advice = match (matches, scroll) {
+                (true, true) => "Use relevant find matches. If details are missing, scroll.",
+                (true, false) => "Use relevant find matches to choose the next action.",
+                (false, true) => {
+                    "If details are missing, scroll. Otherwise use an appropriate control."
+                }
+                (false, false) => "Use an offered control if it can advance the goal.",
+            };
+            format!(
+                "Wait again only for pending changes. Two waits left the observation unchanged. {advice}"
+            )
         };
-        let hint = format!(
-            "Wait again only for pending changes. Two waits left the observation unchanged. {advice}"
-        );
         let original = std::mem::replace(&mut labels[index], hint);
         if !fits(labels)? {
             labels[index] = original;
@@ -520,7 +543,11 @@ impl BudgetProgress {
     fn start_browser_step(&mut self, action: &Action) -> BrowserResult<()> {
         let step = match action.operation.as_str() {
             "wait" => BrowserStep::Wait,
-            "scroll" => BrowserStep::Scroll,
+            "scroll" => BrowserStep::Scroll(match action.value.as_deref() {
+                Some("down") => Some("down"),
+                Some("up") => Some("up"),
+                _ => None, // A targeted reveal is not a directional scroll.
+            }),
             "submit" => BrowserStep::Submit,
             "enter" => BrowserStep::Enter,
             "click" => BrowserStep::Click,
@@ -2109,15 +2136,17 @@ pub(crate) fn execute_with_policy(
                     } else if let Some(session) = &session {
                         let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
                         let calls_left = (budget.max_calls - budget.calls) as usize;
+                        let loading = page.content_pending();
                         let mut labels = decision_labels(
                             &offered,
                             snapshot["choices"].as_array().ok_or("observation_failed")?,
                             values,
                             reconsidering_done,
-                            progress
-                                .unchanged_actions
-                                .get(&BudgetProgress::action_key("wait", "", None)?)
-                                .is_some_and(|n| *n >= 2),
+                            !loading
+                                && progress
+                                    .unchanged_actions
+                                    .get(&BudgetProgress::action_key("wait", "", None)?)
+                                    .is_some_and(|n| *n >= 2),
                         );
                         if labels != base_labels && private_text(&json!(labels), &blocked).is_err()
                         {
@@ -2166,11 +2195,18 @@ pub(crate) fn execute_with_policy(
                             }
                             state
                         };
-                        progress.guide_wait(&state, &offered, &mut labels, |candidate| {
-                            let bytes = session.decision_request_bytes(goal, &state, candidate)?;
-                            Ok(bytes.len() <= remaining_input / calls_left
-                                && find::check_request(&state, &bytes, &blocked).is_ok())
-                        })?;
+                        progress.guide_wait(
+                            &state,
+                            &offered,
+                            &mut labels,
+                            loading,
+                            |candidate| {
+                                let bytes =
+                                    session.decision_request_bytes(goal, &state, candidate)?;
+                                Ok(bytes.len() <= remaining_input / calls_left
+                                    && find::check_request(&state, &bytes, &blocked).is_ok())
+                            },
+                        )?;
                         if reconsidering_ordered_unable
                             && (private_text(&state, &blocked).is_err()
                                 || session.decision_request_bytes(goal, &state, &labels)?.len()
@@ -3776,6 +3812,42 @@ mod tests {
     }
 
     #[test]
+    fn scroll_wait_checks_direction_bounds_budget_and_document() {
+        let mut progress = BudgetProgress::default();
+        let mut page = progress_snapshot();
+        let mut step = |direction: &str, y: i32, loader: &str, offer_up: bool, fits: bool| {
+            if !direction.is_empty() {
+                progress
+                    .start_browser_step(&progress_action("scroll", "", Some(direction)))
+                    .unwrap();
+            }
+            page["scroll"]["y"] = json!(y);
+            progress.observe(&page, Some((1, loader))).unwrap();
+            let mut menu = vec![
+                progress_action("wait", "", None),
+                progress_action("scroll", "", Some("down")),
+            ];
+            if offer_up {
+                menu.push(progress_action("scroll", "", Some("up")));
+            }
+            let mut labels = base_labels(&menu, false);
+            progress
+                .guide_wait(&json!({}), &menu, &mut labels, false, |_| Ok(fits))
+                .unwrap();
+            labels.remove(0)
+        };
+        let base = step("", 500, "a", true, true);
+        assert!(step("up", 400, "a", true, true).contains("scroll up"));
+        let edge = step("up", 0, "a", false, true);
+        assert!(!edge.contains("scroll up") && !edge.contains("scroll down"));
+        let stuck = step("down", 0, "a", true, true);
+        assert!(stuck.contains("did not advance") && !stuck.contains("scroll down"));
+        assert_eq!(step("down", 200, "a", true, false), base);
+        assert_eq!(step("down", 400, "b", true, true), base);
+        assert_eq!(step("reveal", 600, "b", true, true), base);
+    }
+
+    #[test]
     fn wait_guidance_uses_only_stable_shown_evidence_and_offered_actions() {
         let mut page = progress_snapshot();
         page["choices"] = json!([{"id":"sections","operation":"click","label":"Sections","tag":"BUTTON","effect":{}}]);
@@ -3794,7 +3866,7 @@ mod tests {
                 progress.observe(&page, context).unwrap();
                 let mut labels = base_labels(offered, false);
                 progress
-                    .guide_wait(&state, offered, &mut labels, |_| Ok(fits))
+                    .guide_wait(&state, offered, &mut labels, false, |_| Ok(fits))
                     .unwrap();
                 labels
             };

@@ -499,7 +499,36 @@ fn run_counter_on_page(
 
 mod batch_activity;
 
+// Advisory reads never extend network settlement. Keep only bounded CDP identifiers.
+#[derive(Default)]
+struct PendingReads(std::collections::HashMap<String, String>);
+
+impl PendingReads {
+    fn observe(&mut self, method: &str, id: &str, params: &Value) {
+        match method {
+            "Network.requestWillBeSent" => {
+                self.0.remove(id);
+                if matches!(params["type"].as_str(), Some("Fetch" | "XHR"))
+                    && self.0.len() < 256
+                    && let Some(loader) = params["loaderId"].as_str()
+                {
+                    self.0.insert(id.to_owned(), loader.to_owned());
+                }
+            }
+            "Network.loadingFinished" | "Network.loadingFailed" => {
+                self.0.remove(id);
+            }
+            _ => {}
+        }
+    }
+
+    fn pending(&self, loader: &str) -> bool {
+        self.0.values().any(|l| l == loader)
+    }
+}
+
 struct Cdp {
+    pending_reads: PendingReads,
     batch_observer: batch_activity::Observer,
     #[cfg(test)]
     batch_journal: Option<matrix_browser::batch_qualification::Journal>,
@@ -1383,6 +1412,7 @@ impl Cdp {
             socket,
             next_id: 0,
             deadline,
+            pending_reads: PendingReads::default(),
             batch_observer: batch_activity::Observer::default(),
             #[cfg(test)]
             batch_journal: None,
@@ -1985,6 +2015,7 @@ impl Cdp {
             && let Some(id) = event["params"]["requestId"].as_str()
             && method.starts_with("Network.")
         {
+            self.pending_reads.observe(method, id, &event["params"]);
             if let Some(pending) = self.pending_network.get_mut(id) {
                 if method == "Network.requestWillBeSent"
                     && let Some(route) = &self.route_navigation
@@ -3324,6 +3355,24 @@ mod cdp_connection_tests {
 #[cfg(test)]
 mod cdp_probe_tests {
     use super::*;
+
+    #[test]
+    fn scroll_wait_tracks_only_live_fetch_and_xhr_in_the_observed_loader() {
+        let mut reads = PendingReads::default();
+        for kind in ["Fetch", "XHR", "Image", "EventSource"] {
+            reads.observe(
+                "Network.requestWillBeSent",
+                kind,
+                &json!({"type":kind,"loaderId":"a"}),
+            );
+        }
+        assert!(reads.pending("a"));
+        assert!(!reads.pending("b"));
+        reads.observe("Network.loadingFinished", "Fetch", &Value::Null);
+        assert!(reads.pending("a"));
+        reads.observe("Network.loadingFailed", "XHR", &Value::Null);
+        assert!(!reads.pending("a"));
+    }
 
     #[test]
     fn network_guard_errors_identify_commands_without_response_details() -> BrowserResult<()> {

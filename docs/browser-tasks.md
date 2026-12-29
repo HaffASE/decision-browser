@@ -89,6 +89,12 @@ is available. The hint must fit the request budget and privacy rules. A change
 in the displayed search results resets the wait counter even if the viewport
 stays the same. The model can still wait for a pending update.
 
+After a scroll, the runner asks the model to inspect the new view and any
+current matches. If a detail is missing, it can suggest continuing in the
+same direction when the viewport moved and that action is still available.
+The runner never scrolls automatically. It leaves the ordinary wait option
+in place during detected loading.
+
 Check that `tools/list` advertises `find` before using it. With `start_task`,
 place `find` inside `request`. Review the [search limits](mcp-tool-metadata.md#find-after-actions)
 and [provider access](context-evidence-privacy.md#offscreen-text).

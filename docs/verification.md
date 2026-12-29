@@ -56,10 +56,14 @@ admission and browser regressions with a sandboxed Chrome installation.
 ```sh
 cargo test --locked --lib find_ -- --include-ignored --test-threads=1
 cargo test --locked --test product_mcp find_ -- --include-ignored --test-threads=1
+cargo test --locked --lib scroll_wait -- --test-threads=1
+cargo test --locked --test product_mcp scroll_wait:: -- --ignored --test-threads=1
 ```
 
 Check the executed test counts. The local tests cover validation, keyed
-startup, scope disclosure, privacy and post-action observations. Measuring
+startup, scope disclosure, privacy and post-action observations. The scroll
+tests cover a delayed update, a pending fetch without a loading indicator,
+an expanding feed and a virtualized table with recycled rows. Measuring
 changes in token use and task success requires separate provider measurements.
 
 ## Page extraction fixtures

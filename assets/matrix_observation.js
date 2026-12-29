@@ -378,11 +378,15 @@
     const rect = element.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && !intersectsViewport(rect);
   };
+  // Advisory only. Reuse the bounded public traversal rather than scanning the DOM again.
+  const busyIndicator = '[aria-busy="true" i],progress:not([value]),[role="progressbar"]:not([aria-valuenow])';
+  let loading = document.readyState !== 'complete' || document.documentElement.matches(busyIndicator);
   const formOwners = new Map();
   let snapshotSize = 0;
   try {
     for (const element of descendants(document.documentElement)) {
       if (!(element instanceof Element)) continue;
+      if (!loading && !inspectOnly && element.matches(busyIndicator)) loading = true;
       const toggle = goal && disclosure(element);
       if (!toggle && !element.matches(controlSelector)) continue;
       if (oversized) break;
@@ -552,6 +556,7 @@
     };
   }
   return {url: location.href, text: textParts.map(clean).filter(Boolean).join('\n').slice(0, MAX_TEXT),
+    ...(!inspectOnly && loading ? {loading: true} : {}),
     textTruncated, depthTruncated, choices, oversized,
     scroll: {x: scrollX, y: scrollY, up: scrollY > 0, down: scrollY + innerHeight < document.documentElement.scrollHeight}};
 })

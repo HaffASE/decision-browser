@@ -216,6 +216,22 @@ displayed search results resets this streak. The model can still wait for
 pending changes. Additional wording uses the existing input-byte and privacy
 checks.
 
+After a directional scroll, the runner compares the vertical offset on
+complete observations of the same document and URL. It suggests continuing
+only when the offset advanced in the requested direction and that option
+is still offered. Two successive sequences of at least two unchanged waits
+and a scroll in the same direction trigger a cycle reminder. Updated search
+results, a change while waiting or another kind of action breaks the cycle.
+A virtualized table may replace rows without moving the scroll position.
+
+A pending document, unsettled network activity, a tracked Fetch or XHR in
+the current loader, `aria-busy="true"` or an indeterminate progress indicator
+can suppress this guidance. The existing bounded page scan collects the DOM
+signals. The runner tracks up to 256 concurrent data requests for this hint
+without extending network settlement. These signals are approximate. A timer
+may have no indicator, and a background request may keep the ordinary wait
+label in place. The model always retains the wait choice.
+
 ## Optional model-free extraction
 
 Page extraction uses the optional `extract` request field in `start_task`

@@ -400,6 +400,7 @@ pub struct MatrixPage {
     world_loader: Option<String>,
     observed_url: String,
     observed_choices: Vec<Value>,
+    observed_loading: bool,
     find: find::Find,
     navigation_goal: String,
     task_scope: bool,
@@ -878,6 +879,7 @@ fn run_existing_endpoint_with_access<T>(
             world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
+            observed_loading: false,
             find: find::Find::default(),
             navigation_goal: String::new(),
             task_scope: true,
@@ -1038,6 +1040,7 @@ fn run_page_with_access<T>(
             world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
+            observed_loading: false,
             find: find::Find::default(),
             navigation_goal: navigation.map_or_else(String::new, |nav| nav.goal.to_owned()),
             task_scope,
@@ -2076,6 +2079,16 @@ impl MatrixPage {
         }
     }
 
+    pub(crate) fn content_pending(&self) -> bool {
+        self.observed_loading
+            || self.cdp.confirm_snapshot_after.is_some()
+            || !self.cdp.network_idle()
+            || self
+                .world_loader
+                .as_deref()
+                .is_some_and(|loader| self.cdp.pending_reads.pending(loader))
+    }
+
     pub(crate) fn observation_context(&self) -> Option<(i64, &str)> {
         // Chrome may reuse numeric isolated-world IDs when the renderer changes.
         self.world.zip(self.world_loader.as_deref())
@@ -2354,6 +2367,9 @@ impl MatrixPage {
             format!("{OBSERVE}({goal})")
         };
         let mut state = self.observe_with_find(&expression, guard)?;
+        // The signal only gates optional advice. Keep the snapshot and wire format stable.
+        self.observed_loading =
+            state.as_object_mut().and_then(|v| v.remove("loading")) == Some(Value::Bool(true));
         if self.strict_forms {
             self.submit_targets = serde_json::from_value(
                 state
@@ -4220,6 +4236,7 @@ mod tests {
                 world_loader: None,
                 observed_url: String::new(),
                 observed_choices: Vec::new(),
+                observed_loading: false,
                 find: find::Find::default(),
                 navigation_goal: String::new(),
                 task_scope: true,
@@ -4582,6 +4599,7 @@ mod tests {
             world_loader: None,
             observed_url: format!("{ORIGIN}/"),
             observed_choices: Vec::new(),
+            observed_loading: false,
             find: find::Find::default(),
             navigation_goal: String::new(),
             task_scope: true,
