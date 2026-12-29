@@ -543,7 +543,7 @@ fn native_sort(stream: &mut TcpStream, method: &str, body: &str, state: &mut Sta
         _ => ("Not sorted", " selected", ""),
     };
     let page = format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Benchmark select</title>
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><link rel="icon" href="data:,"><title>Benchmark select</title>
 <h1>Results ordering</h1><form action="/select/" method="post">
 <label for="sort">Sort order</label> <select id="sort" name="sort">
 <option value="oldest"{oldest}>Oldest first</option>

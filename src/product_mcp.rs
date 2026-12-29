@@ -3,7 +3,7 @@ use crate::{
     browser::{ExistingTabPresentation, PageGrant, explicit_existing_chrome_available},
     provider::Provider,
     sha256_hex as sha,
-    task_runner::{self, ActionMenu, RunControl, TaskExecution, TaskOutcome},
+    task_runner::{self, ActionMenu, BatchMode, RunControl, TaskExecution, TaskOutcome},
     tool_contracts,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -319,6 +319,7 @@ impl PageRules {
 }
 
 struct Server {
+    batch_mode: BatchMode,
     initialized: bool,
     received_initialize: bool,
     form: bool,
@@ -338,6 +339,7 @@ struct IdempotencyRecord {
 impl Server {
     fn new(mode: &str, events: mpsc::Sender<Event>) -> Self {
         Self {
+            batch_mode: BatchMode::Off,
             initialized: false,
             received_initialize: false,
             form: false,
@@ -631,6 +633,7 @@ impl Server {
                 ),
         });
         let presentation = existing_tab_presentation(&self.mode, request);
+        let batch_mode = self.batch_mode;
         let menu = if self.mode == "task_scope" && !self.form {
             ActionMenu::WithoutOpaque
         } else {
@@ -652,12 +655,13 @@ impl Server {
         let events = self.events.clone();
         let worker = thread::spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                task_runner::execute_with_existing_tab(
+                task_runner::execute_with_policy(
                     &request,
                     execution,
                     worker_gate.as_ref(),
                     presentation,
                     menu,
+                    batch_mode,
                 )
             })).unwrap_or_else(|_| TaskOutcome {
                 terminal:"outcome_unknown".to_owned(), functional:"failed".to_owned(), visual_diagnostic:if request["visual"]==true {"not_run".to_owned()} else {"not_requested".to_owned()},
@@ -1192,6 +1196,20 @@ pub fn serve(admission_mode: &str) -> io::Result<()> {
             "invalid admission mode",
         ));
     }
+    let batch_mode = std::env::var_os("DECISION_BROWSER_ACTION_BATCHES")
+        .map(|raw| {
+            raw.to_str().and_then(BatchMode::parse).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid DECISION_BROWSER_ACTION_BATCHES",
+                )
+            })
+        })
+        .transpose()?
+        .unwrap_or(BatchMode::Off);
+    if batch_mode != BatchMode::Off {
+        eprintln!("action_batches: {batch_mode:?}");
+    }
     let page_rules = std::env::var_os("DECISION_BROWSER_PAGE_RULES")
         .map(|raw| {
             raw.to_str().and_then(PageRules::parse).ok_or_else(|| {
@@ -1213,6 +1231,7 @@ pub fn serve(admission_mode: &str) -> io::Result<()> {
         let _ = reader.send(Event::Closed);
     });
     let mut server = Server::new(admission_mode, sender);
+    server.batch_mode = batch_mode;
     server.page_rules = page_rules.unwrap_or_default();
     let mut output = io::stdout().lock();
     let mut connected = true;

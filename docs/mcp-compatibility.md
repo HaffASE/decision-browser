@@ -169,6 +169,15 @@ ready to submit. The actual submission requires its own decision and step.
 Direct fills, buttons on other forms and buttons that bypass native validation
 remain available. Field values stay out of the preparatory caption.
 
+The optional [guarded action batches](action-batches.md) experiment preserves
+that single-field choice. A server started with
+`DECISION_BROWSER_ACTION_BATCHES=fields` or `mixed` can also offer one
+explicit list of two to five edits. Each edit still needs its own admission,
+browser step and fresh observation. A native submit or Enter always needs a
+separate current model choice in these modes and in the `strict` control.
+The default `off` keeps the existing completion rules, including the
+documented continuation after DONE.
+
 The model's submit choice can also show the current settings of that form.
 When these settings are visible in the caption, the native button's
 `Submit` choice explains that it applies the displayed settings. The
