@@ -91,7 +91,9 @@ stays the same. The model can still wait for a pending update.
 
 When a scroll moves the viewport, the matching scroll option can suggest
 continuing in that direction if the new view and search results still lack
-the answer. The model decides whether to scroll. The wait option keeps its
+the answer. After two unchanged waits and one successful scroll, the option
+suggests continuing immediately if needed and keeping one decision for the
+answer. The model decides whether to scroll. The wait option keeps its
 ordinary wording until two unchanged waits. During detected loading both
 options keep their ordinary wording. The count restarts when loading ends.
 

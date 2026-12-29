@@ -363,7 +363,22 @@ struct Budget {
     max_stored: usize,
 }
 
+struct DecisionWindow {
+    loading: bool,
+    remaining: u64,
+}
+
 impl Budget {
+    fn decision_window(&self, loading: bool) -> DecisionWindow {
+        DecisionWindow {
+            loading,
+            remaining: self
+                .max_steps
+                .saturating_sub(self.steps)
+                .min(self.max_calls.saturating_sub(self.calls)),
+        }
+    }
+
     fn decision_limit(&self) -> Option<&'static str> {
         match (self.steps >= self.max_steps, self.calls >= self.max_calls) {
             (true, true) => Some("steps+provider_calls"),
@@ -489,7 +504,7 @@ impl BudgetProgress {
         state: &Value,
         offered: &[Action],
         labels: &mut [String],
-        loading: bool,
+        window: DecisionWindow,
         choices: &[Value],
         mut fits: impl FnMut(&[String]) -> BrowserResult<bool>,
     ) -> BrowserResult<()> {
@@ -497,6 +512,7 @@ impl BudgetProgress {
         let digest = shown.map(|v| crate::sha256_hex(v.to_string().as_bytes()));
         // A wait that spans the end of loading is not an idle wait, even
         // when the completed request leaves the visible snapshot unchanged.
+        let DecisionWindow { loading, remaining } = window;
         let was_loading = std::mem::replace(&mut self.was_loading, loading);
         if loading || was_loading || self.last_shown_find != digest {
             self.last_shown_find = digest;
@@ -526,9 +542,10 @@ impl BudgetProgress {
             if let Some(repair) = wait_repair(offered, choices) {
                 return suggest(wait, repair);
             }
-            let scroll = offered.iter().any(|a| {
-                a.operation == "scroll" && matches!(a.value.as_deref(), Some("up" | "down"))
-            });
+            let scroll = remaining > 1
+                && offered.iter().any(|a| {
+                    a.operation == "scroll" && matches!(a.value.as_deref(), Some("up" | "down"))
+                });
             let advice = match (matches, scroll) {
                 (true, true) => "Use relevant find matches. If details are missing, scroll.",
                 (true, false) => "Use relevant find matches to choose the next action.",
@@ -545,7 +562,7 @@ impl BudgetProgress {
             )?;
         }
         if let Some(scroll) = &self.scroll_wait.latest
-            && let Some((index, hint)) = scroll.hint(offered, matches)
+            && let Some((index, hint)) = scroll.hint(offered, matches, remaining)
         {
             suggest(index, hint)?;
         }
@@ -2147,7 +2164,7 @@ pub(crate) fn execute_with_policy(
                     } else if let Some(session) = &session {
                         let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
                         let calls_left = (budget.max_calls - budget.calls) as usize;
-                        let loading = page.content_pending();
+                        let window = budget.decision_window(page.content_pending());
                         let choices = snapshot["choices"].as_array().ok_or("observation_failed")?;
                         let mut labels =
                             decision_labels(&offered, choices, values, reconsidering_done);
@@ -2202,7 +2219,7 @@ pub(crate) fn execute_with_policy(
                             &state,
                             &offered,
                             &mut labels,
-                            loading,
+                            window,
                             choices,
                             |candidate| {
                                 if !blocked.is_empty()
@@ -3760,6 +3777,13 @@ mod tests {
         }
     }
 
+    fn idle_window() -> DecisionWindow {
+        DecisionWindow {
+            loading: false,
+            remaining: 8,
+        }
+    }
+
     #[test]
     fn decision_labels_explain_failed_done_and_repeated_wait_without_removing_choices() {
         let page = invalid_form_snapshot();
@@ -3784,9 +3808,14 @@ mod tests {
             ..Default::default()
         };
         progress
-            .guide_wait(&json!({}), &menu, &mut guidance, false, choices, |_| {
-                Ok(true)
-            })
+            .guide_wait(
+                &json!({}),
+                &menu,
+                &mut guidance,
+                idle_window(),
+                choices,
+                |_| Ok(true),
+            )
             .unwrap();
         assert_eq!(guidance.len(), ordinary.len());
         assert_eq!(
@@ -3821,13 +3850,54 @@ mod tests {
                 &json!({"find":{"matches":[{"text":"new delivery price"}]}}),
                 &menu,
                 &mut changed,
-                false,
+                idle_window(),
                 choices,
                 |_| Ok(true),
             )
             .unwrap();
         assert_eq!(changed, ordinary);
         assert_eq!(progress.unchanged_wait_streak, 0);
+    }
+
+    #[test]
+    fn scroll_wait_reserves_a_decision_under_both_limits() {
+        let mut budget = Budget {
+            deadline: Instant::now() + Duration::from_secs(1),
+            steps: 4,
+            calls: 5,
+            input_bytes: 0,
+            output_bytes: 0,
+            max_steps: 6,
+            max_calls: 12,
+            max_input: 4096,
+            max_output: 4096,
+            max_stored: 1,
+        };
+        assert_eq!(budget.decision_window(false).remaining, 2);
+        budget.max_calls = 6;
+        let last = budget.decision_window(false);
+        assert_eq!(last.remaining, 1);
+        let mut page = progress_snapshot();
+        page["scroll"]["down"] = json!(true);
+        let menu = actions(&page, &json!({}), false).unwrap();
+        let mut progress = BudgetProgress::default();
+        let context = Some((1, "doc"));
+        progress.observe(&page, context).unwrap();
+        for op in ["wait", "wait", "scroll", "wait", "wait"] {
+            let action = menu.iter().find(|a| a.operation == op).unwrap();
+            progress.start_browser_step(action).unwrap();
+            if op == "scroll" {
+                page["scroll"]["y"] = json!(500);
+            }
+            progress.observe(&page, context).unwrap();
+        }
+        let mut labels = base_labels(&menu, false);
+        progress
+            .guide_wait(&json!({}), &menu, &mut labels, last, &[], |_| Ok(true))
+            .unwrap();
+        assert!(labels.iter().any(|l| l == "Scroll down"));
+        let wait = labels.iter().find(|l| l.starts_with("Wait")).unwrap();
+        assert!(wait.contains("unchanged") && !wait.contains("scroll"));
     }
 
     #[test]
@@ -3852,7 +3922,9 @@ mod tests {
             let mut labels = base_labels(&menu, false);
             let base = labels.clone();
             progress
-                .guide_wait(&json!({}), &menu, &mut labels, false, &[], |_| Ok(fits))
+                .guide_wait(&json!({}), &menu, &mut labels, idle_window(), &[], |_| {
+                    Ok(fits)
+                })
                 .unwrap();
             assert_eq!(labels[0], base[0]);
             labels.iter().position(|label| label.contains("continue"))
@@ -3885,9 +3957,17 @@ mod tests {
             progress.observe(&page, Some((1, "doc"))).unwrap();
             let mut labels = base.clone();
             progress
-                .guide_wait(state, &menu, &mut labels, busy, &[], |proposed| {
-                    Ok(allow_scroll || proposed[down] == base[down])
-                })
+                .guide_wait(
+                    state,
+                    &menu,
+                    &mut labels,
+                    DecisionWindow {
+                        loading: busy,
+                        ..idle_window()
+                    },
+                    &[],
+                    |proposed| Ok(allow_scroll || proposed[down] == base[down]),
+                )
                 .unwrap();
             labels
         };
@@ -3906,6 +3986,8 @@ mod tests {
         assert_eq!(moved[wait], base[wait]);
         assert!(moved[down].starts_with("Scroll down") && moved[down].contains("continue"));
         assert!(!moved[down].contains("cycle"));
+        assert!(moved[down].contains("continue now") && moved[down].contains("Two waits"));
+        assert!(moved[down].contains("8 decisions"));
         assert_eq!(step(w, 100, false, &empty, true), moved);
         assert_eq!(step(w, 100, false, &empty, false), original);
         let cycle = step(s, 200, false, &empty, true);
@@ -3921,7 +4003,12 @@ mod tests {
         assert_eq!(step(w, 300, false, &hit, true), base);
         assert_eq!(step(w, 300, false, &hit, true), base);
         assert!(step(w, 300, false, &hit, true)[wait].contains("find matches"));
-        assert_eq!(step(s, 400, false, &empty, true), base);
+        // A stable match can be a distractor. Leave relevance to the model.
+        let matched = step(s, 400, false, &hit, true);
+        assert!(matched[down].contains("continue now"));
+        assert!(matched[down].contains("find matches"));
+        assert!(!matched[down].contains("new result"));
+        assert_eq!(step(s, 500, false, &empty, true), base);
     }
 
     #[test]
@@ -3943,7 +4030,9 @@ mod tests {
                 progress.observe(&page, context).unwrap();
                 let mut labels = base_labels(offered, false);
                 progress
-                    .guide_wait(&state, offered, &mut labels, false, &[], |_| Ok(fits))
+                    .guide_wait(&state, offered, &mut labels, idle_window(), &[], |_| {
+                        Ok(fits)
+                    })
                     .unwrap();
                 labels
             };

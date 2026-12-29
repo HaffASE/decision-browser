@@ -229,10 +229,10 @@ fn pending_fetch_without_a_busy_indicator_keeps_wait_available() {
     let mut call = 0;
     let adapter = Adapter::new(move |options| {
         call += 1;
-        if call == 4 {
+        if call == 6 {
             release.send(()).unwrap();
         }
-        choose(options, if call == 1 { "Scroll down" } else { "Wait" })
+        choose(options, if call == 3 { "Scroll down" } else { "Wait" })
     });
     let mut client = adapter.client();
     let observed = run(
@@ -242,8 +242,12 @@ fn pending_fetch_without_a_busy_indicator_keeps_wait_available() {
     );
     assert_verified(&mut client, &observed);
     let calls = adapter.decisions.lock().unwrap();
-    assert!(calls.len() >= 4);
-    for call in &calls[1..4] {
+    assert!(calls.len() >= 6);
+    assert!(label(&calls[2], "Wait").contains("unchanged"));
+    assert_eq!(calls[2]["selected"], "Scroll down");
+    // The first WWS started a real request. Suppress continuation
+    // even while the visible page is still byte-for-byte unchanged.
+    for call in &calls[3..6] {
         assert_ordinary(call);
         assert_eq!(call["selected"], "Wait for a changing page");
     }
@@ -332,7 +336,7 @@ fn delayed_xhr_restarts_the_unchanged_wait_streak_after_results_arrive() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
-fn static_page_can_continue_from_a_cycle_to_the_missing_row() {
+fn static_page_can_continue_after_the_first_wait_wait_scroll() {
     let page = Page::new(
         r#"<!doctype html><body style="height:calc(100vh + 2000px)">
         <p id="status" style="position:fixed">Choose the last fare</p>
@@ -341,8 +345,9 @@ fn static_page_can_continue_from_a_cycle_to_the_missing_row() {
           Last fare
         </label>"#,
     );
-    // Reproduce two WWS blocks. Only the provider can choose the next scroll.
-    let mut script = ["Wait", "Wait", "Scroll down", "Wait", "Wait", "Scroll down"].into_iter();
+    // Only the provider can choose the next scroll. Reserve the last
+    // decision for the newly revealed row.
+    let mut script = ["Wait", "Wait", "Scroll down"].into_iter();
     let adapter = Adapter::new(move |options| {
         if let Some(prefix) = script.next() {
             return choose(options, prefix);
@@ -355,21 +360,25 @@ fn static_page_can_continue_from_a_cycle_to_the_missing_row() {
         }
         options
             .iter()
-            .position(|(_, label)| label.starts_with("Scroll down") && label.contains("cycle"))
-            .expect("cycle hint on the offered scroll")
+            .position(|(_, label)| label.starts_with("Scroll down") && label.contains("continue"))
+            .expect("continuation on the offered scroll")
     });
     let mut client = adapter.client();
-    let outcome = run(
-        &mut client,
-        page.request("Choose the last fare.", json!({})),
-        &[],
-    );
+    let mut request = page.request("Choose the last fare.", json!({}));
+    request["limits"]["max_provider_calls"] = json!(6);
+    let outcome = run(&mut client, request, &[]);
     assert_verified(&mut client, &outcome);
     let calls = adapter.decisions.lock().unwrap();
-    assert_eq!(calls.len(), 8);
-    assert_eq!(calls[6]["selected"], label(&calls[6], "Scroll down"));
-    assert_eq!(label(&calls[6], "Wait"), "Wait for a changing page");
-    assert!(!label(&calls[7], "Scroll down").contains("cycle"));
+    assert_eq!(calls.len(), 6);
+    let first = label(&calls[3], "Scroll down");
+    assert!(
+        first.contains("continue now") && first.contains("3 decisions"),
+        "{first}"
+    );
+    assert_eq!(calls[3]["selected"], first);
+    assert_eq!(label(&calls[3], "Wait"), "Wait for a changing page");
+    assert!(!label(&calls[4], "Scroll down").contains("Two waits"));
+    assert_ordinary(&calls[5]);
     assert!(
         calls
             .iter()

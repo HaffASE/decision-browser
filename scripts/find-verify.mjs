@@ -42,9 +42,13 @@ const sum = numbers => numbers.reduce((a, b) => a + b, 0);
 function observations(group, ok) {
   const click = group.findIndex(c => c.received.action === 'click');
   const sequence = group.map(c => ({wait:'W', scroll:'S'})[c.received.action] ?? '-').join('');
+  const shown = group.slice(0, click < 0 ? group.length : click + 1).some(c => c.start.fact_present);
+  const first = sequence.indexOf('WWS');
   return {
-    success_with_fact: ok && click >= 0 && group.slice(0, click + 1).some(c => c.start.fact_present),
-    wws: sequence.includes('WWS'),
+    shown, choice_without_fact: click >= 0 && !shown,
+    success_with_fact: ok && click >= 0 && shown,
+    wws: first >= 0,
+    first_wws_next: first < 0 ? null : group[first + 3]?.received.action ?? 'end',
     double_wws: sequence.includes('WWSWWS'),
     extended_cycle: /WW+SWW+S/.test(sequence),
   };
@@ -54,9 +58,14 @@ function aggregate(rows) {
   const count = rows.length;
   const successes = rows.filter(row => row.ok).length;
   const total = field => sum(rows.map(row => row[field]));
+  const shown = total('shown'), withFact = total('success_with_fact');
+  const next = action => rows.filter(row => row.first_wws_next === action).length;
   const sorted = rows.map(row => row.ms).filter(Number.isFinite).sort((a,b) => a - b);
   return { count, successes, success_rate:successes / count, calls:total('calls'), mean_calls:total('calls') / count,
-    successes_with_fact:total('success_with_fact'), wws_attempts:total('wws'),
+    fact_shown:shown, choices_without_fact:total('choice_without_fact'),
+    successes_with_fact:withFact, success_with_fact_rate:withFact / count,
+    success_given_fact_rate:shown ? withFact / shown : null,
+    wws_attempts:total('wws'), wait_after_first_wws:next('wait'), scroll_after_first_wws:next('scroll'),
     double_wws_attempts:total('double_wws'), extended_cycle_attempts:total('extended_cycle'),
     input_bytes:total('bytes'), output_bytes:total('output'), scroll_proposals:total('scrolls'), wait_proposals:total('waits'),
     mcp_calls:total('mcp_calls'), steps:total('steps'), reobservations:total('reobservations'),
@@ -166,6 +175,7 @@ export function summarize(manifest, { attempts, calls, oracle }) {
       losses:left.filter((r,i) => !r.ok && right[i].ok).length, common:both.filter(Boolean).length,
       both_failed:left.filter((r,i) => !r.ok && !right[i].ok).length,
       success_delta_pp:100 * (groups.all[a].success_rate - groups.all[b].success_rate),
+      success_with_fact_delta_pp:100 * (groups.all[a].success_with_fact_rate - groups.all[b].success_with_fact_rate),
       call_delta_pct:groups.all[b].calls ? 100 * (groups.all[a].calls / groups.all[b].calls - 1) : null,
       shared_call_delta:sum(left.map((r,i) => both[i] ? r.calls - right[i].calls : 0)) };
   }
@@ -176,10 +186,14 @@ export function summarize(manifest, { attempts, calls, oracle }) {
 export function report(summary) {
   return ['# Post-action find · loopback fixtures', '', summary.passed ? 'PASS' : 'FAIL', '',
     'The policy is scripted. Input bytes and calls were observed. Sentinel usage cannot establish model quality, token savings or cost.', '',
-    '| Set | Arm | Verified first choices | With fact | Calls | Scroll proposals | WWS | WWSWWS | Extended cycle | Input bytes |',
-    '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|',
+    '| Set | Arm | Verified first choices | Successes with fact | Fact shown | Choices without fact | Calls | Input bytes |',
+    '|---|---|---:|---:|---:|---:|---:|---:|',
     ...Object.entries(summary.groups).flatMap(([group, arms]) => Object.entries(arms).map(([arm, r]) =>
-      `| ${group} | ${arm} | ${r.successes}/${r.count} | ${r.successes_with_fact} | ${r.calls} | ${r.scroll_proposals} | ${r.wws_attempts} | ${r.double_wws_attempts} | ${r.extended_cycle_attempts} | ${r.input_bytes} |`)), ''].join('\n');
+      `| ${group} | ${arm} | ${r.successes}/${r.count} | ${r.successes_with_fact}/${r.count} | ${r.fact_shown} | ${r.choices_without_fact} | ${r.calls} | ${r.input_bytes} |`)), '',
+    '| Set | Arm | Scroll proposals | WWS | Next WAIT | Next Scroll | WWSWWS | Extended cycle |',
+    '|---|---|---:|---:|---:|---:|---:|---:|',
+    ...Object.entries(summary.groups).flatMap(([group, arms]) => Object.entries(arms).map(([arm, r]) =>
+      `| ${group} | ${arm} | ${r.scroll_proposals} | ${r.wws_attempts} | ${r.wait_after_first_wws} | ${r.scroll_after_first_wws} | ${r.double_wws_attempts} | ${r.extended_cycle_attempts} |`)), ''].join('\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -207,15 +221,36 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       received:{action:({W:'wait', S:'scroll', C:'click'})[ch]}, start:{fact_present:i === factAt},
     })), ok);
     assert.deepEqual(trace('WWSWWSWWSC', 9), {
+      shown:true, choice_without_fact:false, first_wws_next:'wait',
       success_with_fact:true, wws:true, double_wws:true, extended_cycle:true,
     });
     assert.deepEqual(trace('WWSWWWSC', 6, false), {
+      shown:true, choice_without_fact:false, first_wws_next:'wait',
       success_with_fact:false, wws:true, double_wws:false, extended_cycle:true,
     });
+    assert(trace('WWSCWWS', 5).choice_without_fact);
     assert(!trace('WWSCWWS', 5).success_with_fact);
+    assert.equal(trace('WWSSWWSC', 7).first_wws_next, 'scroll');
+    assert.equal(trace('WWS', 1).first_wws_next, 'end');
+    assert.equal(trace('WSC', 1).first_wws_next, null);
+    assert(!trace('WWS', -1, false).choice_without_fact);
     assert(!trace('WWSCWWS', 5).extended_cycle);
     assert(trace('WSC', 1).success_with_fact);
     assert(!trace('WWS', 1).success_with_fact);
+    const choice = (seq, factAt, ok) => ({
+      ok, calls:seq.length, waits:2, scrolls:seq.split('S').length - 1,
+      bytes:0, output:0, mcp_calls:0, steps:seq.length, reobservations:0,
+      provider_ms:0, startup_ms:0, ms:0, ...trace(seq, factAt, ok),
+    });
+    const unseen = choice('WWSC', -1, true);
+    const mixed = aggregate([unseen, choice('WWSSC', 4, true), choice('WWSWC', 3, false)]);
+    assert.equal(mixed.success_rate, 2 / 3);
+    assert.equal(mixed.success_with_fact_rate, 1 / 3);
+    assert.equal(mixed.success_given_fact_rate, 1 / 2);
+    assert.equal(mixed.choices_without_fact, 1);
+    assert.equal(mixed.wait_after_first_wws, 1);
+    assert.equal(mixed.scroll_after_first_wws, 1);
+    assert.equal(aggregate([unseen]).success_given_fact_rate, null);
     for (const field of ['revision','binary_sha256']) {
       const changed = manifest[field].replace(/^./, c => c === 'a' ? 'b' : 'a');
       assert.throws(() => checkBuild({...manifest, [field]:changed}, expected, args.diagnostic));

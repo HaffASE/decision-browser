@@ -220,8 +220,14 @@ After a directional scroll, the runner compares the vertical offset on
 complete observations of the same document and URL. Only the matching
 scroll option can suggest continuing if information is missing. The offset
 must advance in that direction and the option must still be offered.
-Two successive sequences of at least two unchanged waits and an advancing
-scroll in the same direction add a cycle reminder to that option. Updated
+The first advancing scroll after at least two unchanged waits can prompt
+the model to continue now if the current evidence is insufficient. The
+hint gives the smaller of remaining step and provider call counts, including
+the current decision. Other limits can end the task sooner. It suggests
+keeping a decision for the answer. With only one decision left, the runner
+does not encourage another scroll. It never reserves or dispatches an action
+on the model's behalf. A second such sequence in the same direction adds
+a cycle reminder. Updated
 search results, a change while waiting, a stalled scroll or another kind
 of action breaks the cycle. A virtualized table may replace rows without
 moving the scroll position. The two-wait reminder takes priority if the

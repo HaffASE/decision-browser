@@ -67,23 +67,37 @@ impl Progress {
 }
 
 impl Scroll {
-    pub(super) fn hint(&self, offered: &[Action], matches: bool) -> Option<(usize, String)> {
+    pub(super) fn hint(
+        &self,
+        offered: &[Action],
+        matches: bool,
+        remaining: u64,
+    ) -> Option<(usize, String)> {
+        // A scroll can reveal the answer, but a selection needs another decision.
+        if remaining <= 1 {
+            return None;
+        }
         let index = offered
             .iter()
             .position(|a| a.operation == "scroll" && a.value.as_deref() == Some(self.direction))?;
-        let reason = if self.cycle {
-            "break the wait cycle and "
-        } else {
-            ""
-        };
         let condition = if matches {
             "if the current view and find matches lack the needed details"
         } else {
             "if details are still missing"
         };
-        Some((
-            index,
-            format!("Scroll {} — {reason}continue {condition}.", self.direction),
-        ))
+        let direction = self.direction;
+        let label = if self.after_waits {
+            let reason = if self.cycle {
+                "Break the wait cycle."
+            } else {
+                "Two waits showed no change."
+            };
+            format!(
+                "Scroll {direction} — continue now {condition}. {reason} Up to {remaining} decisions left. Save one for your choice."
+            )
+        } else {
+            format!("Scroll {direction} — continue {condition}.")
+        };
+        Some((index, label))
     }
 }
