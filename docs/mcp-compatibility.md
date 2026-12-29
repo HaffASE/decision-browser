@@ -217,18 +217,23 @@ pending changes. Additional wording uses the existing input-byte and privacy
 checks.
 
 After a directional scroll, the runner compares the vertical offset on
-complete observations of the same document and URL. It suggests continuing
-only when the offset advanced in the requested direction and that option
-is still offered. Two successive sequences of at least two unchanged waits
-and a scroll in the same direction trigger a cycle reminder. Updated search
-results, a change while waiting or another kind of action breaks the cycle.
-A virtualized table may replace rows without moving the scroll position.
+complete observations of the same document and URL. Only the matching
+scroll option can suggest continuing if information is missing. The offset
+must advance in that direction and the option must still be offered.
+Two successive sequences of at least two unchanged waits and an advancing
+scroll in the same direction add a cycle reminder to that option. Updated
+search results, a change while waiting, a stalled scroll or another kind
+of action breaks the cycle. A virtualized table may replace rows without
+moving the scroll position. The two-wait reminder takes priority if the
+request budget cannot accommodate both hints.
 
 A pending document, unsettled network activity, a tracked Fetch or XHR in
 the current loader, `aria-busy="true"` or an indeterminate progress indicator
 can suppress this guidance. The existing bounded page scan collects the DOM
 signals. The runner tracks up to 256 concurrent data requests for this hint
-without extending network settlement. These signals are approximate. A timer
+without extending network settlement. A wait spanning the end of loading
+does not count toward the next two unchanged waits, even if the viewport
+looks the same. These signals are approximate. A timer
 may have no indicator, and a background request may keep the ordinary wait
 label in place. The model always retains the wait choice.
 

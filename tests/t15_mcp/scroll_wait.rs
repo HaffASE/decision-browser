@@ -1,14 +1,19 @@
-//! Inspect the WAIT choice sent to the local provider after real wheel input.
+//! Inspect WAIT and scroll choices sent to the local provider after real wheel input.
 use super::*;
 
-fn wait_label(call: &Value) -> &str {
+fn label<'a>(call: &'a Value, prefix: &str) -> &'a str {
     call["request"]["questions"]["action"]["criteria"]
         .as_object()
         .unwrap()
         .values()
         .filter_map(Value::as_str)
-        .find(|label| label.starts_with("Wait"))
+        .find(|label| label.starts_with(prefix))
         .unwrap()
+}
+
+fn assert_ordinary(call: &Value) {
+    assert_eq!(label(call, "Wait"), "Wait for a changing page");
+    assert_eq!(label(call, "Scroll down"), "Scroll down");
 }
 
 fn choose(options: &[(String, String)], prefix: &str) -> usize {
@@ -69,6 +74,7 @@ fn delayed_results_keep_wait_ordinary_until_loading_finishes() {
     let calls = adapter.decisions.lock().unwrap();
     assert_eq!(calls.len(), 4);
     for call in &calls[1..] {
+        assert_ordinary(call);
         assert_eq!(call["selected"], "Wait for a changing page");
     }
 }
@@ -119,24 +125,20 @@ fn infinite_scroll_appends_content_and_flags_a_repeated_wait_scroll_cycle() {
     assert_verified(&mut client, &observed);
     let calls = adapter.decisions.lock().unwrap();
     assert_eq!(calls.len(), 7);
-    assert!(wait_label(&calls[5]).contains("unchanged"));
+    for i in [2, 5] {
+        assert!(label(&calls[i], "Wait").contains("unchanged"));
+        assert_eq!(calls[i]["selected"], label(&calls[i], "Scroll down"));
+    }
     for (index, batch) in [(3, "Batch 2"), (6, "Batch 3")] {
-        assert_eq!(calls[index - 1]["selected"], "Scroll down");
         let call = &calls[index];
         let text = call["request"]["state"]["page"]["page"]["text"]
             .as_str()
             .unwrap();
         assert!(text.contains(batch), "{text}");
-        let label = wait_label(call);
-        assert!(label.contains("scroll down"), "{label}");
-        assert_eq!(label.contains("cycle"), index == 6, "{label}");
-        assert!(
-            call["request"]["questions"]["action"]["criteria"]
-                .as_object()
-                .unwrap()
-                .values()
-                .any(|v| v == "Scroll down")
-        );
+        assert_eq!(label(call, "Wait"), "Wait for a changing page");
+        let scroll = label(call, "Scroll down");
+        assert!(scroll.contains("continue"), "{scroll}");
+        assert_eq!(scroll.contains("cycle"), index == 6, "{scroll}");
     }
 }
 
@@ -195,15 +197,7 @@ fn virtual_table_replaces_old_find_matches_on_scroll() {
         assert!(hits.contains(current) && !hits.contains(stale), "{hits}");
         assert!(!state["page"]["text"].as_str().unwrap().contains(current));
     }
-    let label = wait_label(&calls[2]);
-    assert!(
-        label.contains("scroll position") && !label.contains("scroll down"),
-        "{label}"
-    );
-    assert!(
-        label.contains("find matches") && !label.contains("cycle"),
-        "{label}"
-    );
+    assert_ordinary(&calls[2]);
 }
 
 #[test]
@@ -250,6 +244,135 @@ fn pending_fetch_without_a_busy_indicator_keeps_wait_available() {
     let calls = adapter.decisions.lock().unwrap();
     assert!(calls.len() >= 4);
     for call in &calls[1..4] {
+        assert_ordinary(call);
         assert_eq!(call["selected"], "Wait for a changing page");
     }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn delayed_xhr_restarts_the_unchanged_wait_streak_after_results_arrive() {
+    let (release, ready) = std::sync::mpsc::channel();
+    let server = Loopback::serve(move |path, _| {
+        if path == "/results" {
+            ready.recv_timeout(Duration::from_secs(12)).unwrap();
+            return ("text/plain".into(), "Results ready".into());
+        }
+        (
+            "text/html".into(),
+            r#"<!doctype html><link rel="icon" href="data:,">
+            <body style="height:400vh"><aside style="position:fixed">
+                <p id="status">Pending</p>
+                <label hidden><input type="checkbox">Confirm results</label>
+            </aside>
+            <script>
+            const statusText = document.querySelector('#status');
+            addEventListener('scroll', () => {
+                const xhr = new XMLHttpRequest();
+                xhr.open('GET', '/results');
+                xhr.onload = () => {
+                    statusText.textContent = xhr.responseText;
+                    document.querySelector('label').hidden = false;
+                };
+                xhr.send();
+            }, {once:true});
+            document.querySelector('input').onchange = () => statusText.textContent = 'Complete';
+            </script>"#
+                .into(),
+        )
+    });
+    let page = Page {
+        server,
+        events: Default::default(),
+    };
+    let mut call = 0;
+    let mut loaded = 0;
+    let adapter = Adapter::with_request(move |request, options| {
+        call += 1;
+        if call == 4 {
+            // Hold the actual XHR through two unchanged WAITs. Count fresh
+            // observations from the rendered response, independent of timing.
+            release.send(()).unwrap();
+        }
+        if request["state"]["page"]["page"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Results ready")
+        {
+            loaded += 1;
+        }
+        choose(
+            options,
+            if call == 1 {
+                "Scroll down"
+            } else if loaded == 3 {
+                r#"Check "Confirm results""#
+            } else {
+                "Wait"
+            },
+        )
+    });
+    let mut client = adapter.client();
+    let observed = run(
+        &mut client,
+        page.request("Scroll, wait for results, then confirm them.", json!({})),
+        &[],
+    );
+    assert_verified(&mut client, &observed);
+    let calls = adapter.decisions.lock().unwrap();
+    assert!(calls.len() >= 7);
+    for call in &calls[1..calls.len() - 1] {
+        assert_ordinary(call);
+        assert_eq!(call["selected"], "Wait for a changing page");
+    }
+    let last = calls.last().unwrap();
+    assert!(label(last, "Wait").contains("Two waits left the observation unchanged"));
+    assert_eq!(label(last, "Scroll down"), "Scroll down");
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn static_page_can_continue_from_a_cycle_to_the_missing_row() {
+    let page = Page::new(
+        r#"<!doctype html><body style="height:calc(100vh + 2000px)">
+        <p id="status" style="position:fixed">Choose the last fare</p>
+        <label style="position:absolute;top:calc(100vh + 1200px)">
+          <input type="checkbox" onchange="document.querySelector('#status').textContent='Complete'">
+          Last fare
+        </label>"#,
+    );
+    // Reproduce two WWS blocks. Only the provider can choose the next scroll.
+    let mut script = ["Wait", "Wait", "Scroll down", "Wait", "Wait", "Scroll down"].into_iter();
+    let adapter = Adapter::new(move |options| {
+        if let Some(prefix) = script.next() {
+            return choose(options, prefix);
+        }
+        if let Some(index) = options
+            .iter()
+            .position(|(_, label)| label.starts_with("Check ") && label.contains("Last fare"))
+        {
+            return index;
+        }
+        options
+            .iter()
+            .position(|(_, label)| label.starts_with("Scroll down") && label.contains("cycle"))
+            .expect("cycle hint on the offered scroll")
+    });
+    let mut client = adapter.client();
+    let outcome = run(
+        &mut client,
+        page.request("Choose the last fare.", json!({})),
+        &[],
+    );
+    assert_verified(&mut client, &outcome);
+    let calls = adapter.decisions.lock().unwrap();
+    assert_eq!(calls.len(), 8);
+    assert_eq!(calls[6]["selected"], label(&calls[6], "Scroll down"));
+    assert_eq!(label(&calls[6], "Wait"), "Wait for a changing page");
+    assert!(!label(&calls[7], "Scroll down").contains("cycle"));
+    assert!(
+        calls
+            .iter()
+            .all(|c| c["request"]["state"]["page"].get("find").is_none())
+    );
 }

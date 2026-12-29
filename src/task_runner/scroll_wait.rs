@@ -10,15 +10,13 @@ struct Position {
 
 pub(super) struct Scroll {
     direction: &'static str,
-    moved: bool,
+    after_waits: bool,
     cycle: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Progress {
     previous: Option<Position>,
-    // Direction of the last scroll preceded by at least two unchanged waits.
-    after_waits: Option<&'static str>,
     pub(super) latest: Option<Scroll>,
 }
 
@@ -48,64 +46,44 @@ impl Progress {
             url: url.to_owned(),
             y,
         });
-        let prior_direction = self.after_waits.take();
-        self.latest = None;
+        let last = self.latest.take();
         if let Some(BrowserStep::Scroll(Some(direction))) = step
             && let Some(start) = previous
             && (world, loader, url) == (start.world, start.loader.as_str(), start.url.as_str())
+            && match direction {
+                "down" => y > start.y,
+                "up" => y < start.y,
+                _ => false,
+            }
         {
-            self.after_waits = (waits >= 2).then_some(direction);
             self.latest = Some(Scroll {
                 direction,
-                moved: if direction == "down" {
-                    y > start.y
-                } else {
-                    y < start.y
-                },
-                cycle: waits >= 2 && prior_direction == Some(direction),
+                after_waits: waits >= 2,
+                cycle: waits >= 2
+                    && last.is_some_and(|s| s.after_waits && s.direction == direction),
             });
-        }
-    }
-
-    pub(super) fn matches_changed(&mut self, waited: bool) {
-        self.after_waits = None;
-        if waited {
-            self.latest = None;
-        } else if let Some(scroll) = &mut self.latest {
-            // Keep the just-observed movement, but new evidence breaks a cycle.
-            scroll.cycle = false;
         }
     }
 }
 
 impl Scroll {
-    pub(super) fn hint(&self, offered: &[Action], matches: bool, repeated_wait: bool) -> String {
-        let mut hint = String::from(if repeated_wait {
-            "Wait again only for pending changes. Two waits left the observation unchanged. "
+    pub(super) fn hint(&self, offered: &[Action], matches: bool) -> Option<(usize, String)> {
+        let index = offered
+            .iter()
+            .position(|a| a.operation == "scroll" && a.value.as_deref() == Some(self.direction))?;
+        let reason = if self.cycle {
+            "break the wait cycle and "
         } else {
-            "Wait only for pending changes. "
-        });
-        if self.cycle {
-            hint.push_str("Break the wait-wait-scroll cycle. ");
-        }
-        if !self.moved {
-            hint.push_str("The scroll position did not advance in that direction. ");
-        }
-        hint.push_str(if matches {
-            "Check the current view and relevant find matches."
+            ""
+        };
+        let condition = if matches {
+            "if the current view and find matches lack the needed details"
         } else {
-            "Check the current view."
-        });
-        if self.moved
-            && offered
-                .iter()
-                .any(|a| a.operation == "scroll" && a.value.as_deref() == Some(self.direction))
-        {
-            hint.push_str(&format!(
-                " If details are missing, scroll {} again.",
-                self.direction
-            ));
-        }
-        hint
+            "if details are still missing"
+        };
+        Some((
+            index,
+            format!("Scroll {} — {reason}continue {condition}.", self.direction),
+        ))
     }
 }
