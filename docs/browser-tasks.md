@@ -62,8 +62,11 @@ page state if you need a pass or fail result.
 
 ### Find text after an action
 
-Use `find` when the next choice depends on information that an action
-reveals. For example, on a test page with a delivery selector, the rates
+Search is opt-in. Use `find` on long pages, tables, catalogs and documentation
+when the next choice depends on text that may be offscreen after an action.
+Omit it when the necessary details are already visible.
+
+For example, on a test page with a delivery selector, the rates
 might appear several screens below the **Show details** button. Replace the
 example URL with your own page and call `browser_run`.
 
@@ -79,6 +82,12 @@ The model can see matches for either word with nearby text, even outside
 the viewport. The search runs locally after browser actions. It keeps the
 page open, leaves the scroll position alone and needs no extra model call
 of its own. The model still chooses from the available controls.
+
+After two consecutive waits with no observed change, the runner can remind
+the model to use relevant matches or scroll for missing details when scrolling
+is available. The hint must fit the request budget and privacy rules. A change
+in the displayed search results resets the wait counter even if the viewport
+stays the same. The model can still wait for a pending update.
 
 Check that `tools/list` advertises `find` before using it. With `start_task`,
 place `find` inside `request`. Review the [search limits](mcp-tool-metadata.md#find-after-actions)

@@ -199,8 +199,13 @@ counts the submit options omitted across decisions.
 
 After two waits leave the same complete observation unchanged, the wait option
 can mention a visible invalid form field when the current menu offers a
-concrete action to edit it. The model can still wait. Additional wording
-uses the existing input-byte and privacy checks.
+concrete action to edit it. Otherwise, two consecutive waits with unchanged
+observations can prompt the model to use relevant search matches or scroll
+for missing information. The runner only mentions matches included in the
+current request and only suggests scrolling when offered. A change in the
+displayed search results resets this streak. The model can still wait for
+pending changes. Additional wording uses the existing input-byte and privacy
+checks.
 
 ## Optional model-free extraction
 

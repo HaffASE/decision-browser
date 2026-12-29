@@ -182,3 +182,92 @@ fn find_reobserves_once_and_never_dispatches_a_stale_decision() {
         std::fs::remove_dir_all(temporary).unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_repeated_wait_guidance_tracks_the_offered_page_context() {
+    for with_find in [true, false] {
+        let page = Page::new(
+            r#"<!doctype html>
+            <button onclick="this.hidden=true; document.querySelector('section').hidden=false">Details</button>
+            <p id="status">Choose delivery</p>
+            <section hidden>
+                <button>Standard</button>
+                <button onclick="document.querySelector('#status').textContent='Complete'">Pickup</button>
+                <h2>Shipping options</h2>
+                <p style="margin-top:200vh">Shipping $8</p>
+            </section>"#,
+        );
+        let mut script = [
+            r#"Click "Details""#,
+            "Wait",
+            "Wait",
+            "Wait",
+            r#"Click "Pickup""#,
+        ]
+        .into_iter();
+        let adapter = Adapter::new(move |options| {
+            let prefix = script.next().expect("unexpected extra decision");
+            options
+                .iter()
+                .position(|(_, label)| label.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{prefix}: {options:?}"))
+        });
+        let mut client = adapter.client();
+        let mut request = page.request(
+            "Show details. Use standard shipping if free, otherwise use pickup.",
+            json!({}),
+        );
+        if with_find {
+            request["find"] = json!("shipping");
+        }
+        let observed = run(
+            &mut client,
+            request,
+            &[r#"Click "Details""#, r#"Click "Pickup""#],
+        );
+        assert_verified(&mut client, &observed);
+        let calls = adapter.decisions.lock().unwrap();
+        assert_eq!(calls.len(), 5);
+        for call in &calls[1..3] {
+            assert_eq!(call["selected"], "Wait for a changing page");
+        }
+        let repeated = &calls[3];
+        let label = repeated["selected"].as_str().unwrap();
+        assert!(
+            label.starts_with("Wait again") && label.contains("pending"),
+            "{label}"
+        );
+        let criteria = &repeated["request"]["questions"]["action"]["criteria"];
+        for prefix in [r#"Click "Standard""#, r#"Click "Pickup""#, "Scroll down"] {
+            assert!(
+                criteria
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|v| v.as_str().unwrap().starts_with(prefix)),
+                "{criteria}"
+            );
+        }
+        let state = &repeated["request"]["state"]["page"];
+        assert!(
+            !state["page"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Shipping $8")
+        );
+        if with_find {
+            assert!(label.contains("find matches"), "{label}");
+            let hits = state["find"]["matches"].as_array().unwrap();
+            for text in ["Shipping options", "Shipping options — Shipping $8"] {
+                assert!(hits.iter().any(|hit| hit["text"] == text), "{hits:?}");
+            }
+        } else {
+            assert!(state.get("find").is_none());
+            assert!(
+                label.contains("scroll") && !label.contains("find matches"),
+                "{label}"
+            );
+        }
+    }
+}

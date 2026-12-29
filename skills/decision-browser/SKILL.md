@@ -32,8 +32,9 @@ completion after cleanup, pending human admission or 60 seconds of waiting.
 Retain `result.run_id`. A nonfinal snapshot means the same task continues
 within its original limits.
 
-If the advertised schema supports `find`, use it when a later choice depends
-on text revealed by an action. Supply a string such as `"price | shipping"`
+If the advertised schema supports `find`, use it for a later decision that
+needs offscreen text on a long page, table, catalog or documentation page.
+Omit it when the relevant details are visible. Supply a string such as `"price | shipping"`
 on `browser_run` or inside `start_task.request`. Use one to eight literal
 terms. Matches and nearby offscreen text can reach the model provider,
 including signed-in content. Keep the terms within the authorized task.

@@ -416,6 +416,7 @@ struct BudgetProgress {
     repeated: BrowserStepCounts,
     streak: u64,
     unchanged_wait_streak: u64,
+    last_shown_find: Option<String>,
     longest_unchanged: u64,
     omitted_invalid_submits: u64,
     // Keys are local to one run and never included in evidence or model input.
@@ -463,6 +464,51 @@ impl BudgetProgress {
             }
         }
         self.state = state;
+        Ok(())
+    }
+
+    // Use only the search evidence that survived projection. A new offscreen
+    // match is progress even when the viewport itself hasn't moved.
+    fn guide_wait(
+        &mut self,
+        state: &Value,
+        offered: &[Action],
+        labels: &mut [String],
+        fits: impl FnOnce(&[String]) -> BrowserResult<bool>,
+    ) -> BrowserResult<()> {
+        let shown = state.get("find");
+        let digest = shown.map(|v| crate::sha256_hex(v.to_string().as_bytes()));
+        if self.last_shown_find != digest {
+            self.last_shown_find = digest;
+            self.unchanged_wait_streak = 0;
+        }
+        if self.unchanged_wait_streak < 2 {
+            return Ok(());
+        }
+        let Some(index) = offered.iter().position(|a| a.operation == "wait") else {
+            return Ok(());
+        };
+        // Keep more specific advice for an invalid native form field.
+        if labels[index] != offered[index].description {
+            return Ok(());
+        }
+        let matches = shown.is_some_and(|v| v["matches"].as_array().is_some_and(|m| !m.is_empty()));
+        let scroll = offered.iter().any(|a| a.operation == "scroll");
+        let advice = match (matches, scroll) {
+            (true, true) => "Use relevant find matches. If details are missing, scroll.",
+            (true, false) => "Use relevant find matches to choose the next action.",
+            (false, true) => {
+                "If details are missing, scroll. Otherwise use an appropriate control."
+            }
+            (false, false) => "Use an offered control if it can advance the goal.",
+        };
+        let hint = format!(
+            "Wait again only for pending changes. Two waits left the observation unchanged. {advice}"
+        );
+        let original = std::mem::replace(&mut labels[index], hint);
+        if !fits(labels)? {
+            labels[index] = original;
+        }
         Ok(())
     }
 
@@ -903,7 +949,6 @@ fn decision_labels(
     values: &serde_json::Map<String, Value>,
     reconsidering_done: bool,
     repeated_wait: bool,
-    consecutive_unchanged_waits: bool,
 ) -> Vec<String> {
     let repair = if repeated_wait {
         offered.iter().find_map(|action| {
@@ -929,20 +974,6 @@ fn decision_labels(
     } else {
         None
     };
-    let click_is_only_control = if consecutive_unchanged_waits && repair.is_none() {
-        let mut controls = offered.iter().filter(|action| {
-            !matches!(
-                action.operation.as_str(),
-                "wait" | "scroll" | "done" | "unable"
-            )
-        });
-        controls
-            .next()
-            .is_some_and(|action| action.operation == "click")
-            && controls.next().is_none()
-    } else {
-        false
-    };
     offered
         .iter()
         .map(|action| {
@@ -954,9 +985,6 @@ fn decision_labels(
             }
             if action.operation == "wait" && let Some((operation, field)) = repair {
                 return format!("Wait again — two waits left the page unchanged. Field {field:?} is invalid; an offered {operation} action can change its value.");
-            }
-            if action.operation == "wait" && click_is_only_control {
-                return "Wait again. Two waits left the observed page unchanged. If an offered control can advance the goal, choose it to initiate the next change.".to_owned();
             }
             if action.operation == "fill"
                 && action.value.as_deref().is_some_and(|value| !value.is_empty())
@@ -1977,7 +2005,6 @@ pub(crate) fn execute_with_existing_tab(
                                 .unchanged_actions
                                 .get(&BudgetProgress::action_key("wait", "", None)?)
                                 .is_some_and(|n| *n >= 2),
-                            progress.unchanged_wait_streak >= 2,
                         );
                         if labels != base_labels && private_text(&json!(labels), &blocked).is_err()
                         {
@@ -2026,6 +2053,11 @@ pub(crate) fn execute_with_existing_tab(
                             }
                             state
                         };
+                        progress.guide_wait(&state, &offered, &mut labels, |candidate| {
+                            let bytes = session.decision_request_bytes(goal, &state, candidate)?;
+                            Ok(bytes.len() <= remaining_input / calls_left
+                                && find::check_request(&state, &bytes, &blocked).is_ok())
+                        })?;
                         if reconsidering_ordered_unable
                             && (private_text(&state, &blocked).is_err()
                                 || session.decision_request_bytes(goal, &state, &labels)?.len()
@@ -3344,7 +3376,6 @@ mod tests {
             supplied.as_object().unwrap(),
             false,
             false,
-            false,
         );
         assert_eq!(
             labels[2],
@@ -3472,7 +3503,7 @@ mod tests {
         let label = |labels: &[String], op: &str| {
             labels[menu.iter().position(|a| a.operation == op).unwrap()].clone()
         };
-        let ordinary = decision_labels(&menu, choices, &Default::default(), false, false, false);
+        let ordinary = decision_labels(&menu, choices, &Default::default(), false, false);
         assert_eq!(
             label(&ordinary, "select"),
             r#"Select "Window" for "Seat"; selected "Pick""#
@@ -3482,7 +3513,7 @@ mod tests {
             label(&ordinary, "done"),
             "DONE — the requested goal is complete"
         );
-        let guidance = decision_labels(&menu, choices, &Default::default(), true, true, false);
+        let guidance = decision_labels(&menu, choices, &Default::default(), true, true);
         assert_eq!(guidance.len(), ordinary.len());
         assert_eq!(
             label(&guidance, "done"),
@@ -3509,7 +3540,6 @@ mod tests {
                     &Default::default(),
                     false,
                     true,
-                    false,
                 ),
                 "wait"
             ),
@@ -3520,76 +3550,63 @@ mod tests {
             .filter(|a| a.operation != "select")
             .cloned()
             .collect();
-        let paged_labels = decision_labels(&paged, choices, &Default::default(), false, true, true);
+        let paged_labels = decision_labels(&paged, choices, &Default::default(), false, true);
         assert!(paged_labels.iter().any(|s| s == "Wait for a changing page"));
     }
 
     #[test]
-    fn unchanged_waits_explain_how_to_activate_the_only_offered_control() {
+    fn wait_guidance_uses_only_stable_shown_evidence_and_offered_actions() {
         let mut page = progress_snapshot();
-        page["choices"] = json!([{
-            "id":"sections", "operation":"click", "label":"Sections", "tag":"BUTTON",
-            "effect":{}
-        }]);
+        page["choices"] = json!([{"id":"sections","operation":"click","label":"Sections","tag":"BUTTON","effect":{}}]);
         page["scroll"]["down"] = json!(true);
-        let values = json!({});
-        let menu = actions(&page, &values, false).unwrap();
-        let choices = page["choices"].as_array().unwrap();
-        let wait_key = BudgetProgress::action_key("wait", "", None).unwrap();
-        let labels = |offered: &[Action], progress: &BudgetProgress| {
-            decision_labels(
-                offered,
-                choices,
-                values.as_object().unwrap(),
-                false,
-                progress
-                    .unchanged_actions
-                    .get(&wait_key)
-                    .is_some_and(|count| *count >= 2),
-                progress.unchanged_wait_streak >= 2,
-            )
-        };
-        let mut progress = BudgetProgress::default();
-        let context = Some((1, "first-loader"));
-        progress.observe(&page, context).unwrap();
-        let wait = menu.iter().position(|a| a.operation == "wait").unwrap();
+        let menu = actions(&page, &json!({}), false).unwrap();
         let base = base_labels(&menu, false);
-        assert_eq!(labels(&menu, &progress), base);
-
-        for _ in 0..2 {
-            progress.start_browser_step(&menu[wait]).unwrap();
-            progress.observe(&page, context).unwrap();
-        }
-        let mut expected = base.clone();
-        expected[wait] = "Wait again. Two waits left the observed page unchanged. If an offered control can advance the goal, choose it to initiate the next change.".to_owned();
-        assert_eq!(labels(&menu, &progress), expected);
-
+        let wait = menu.iter().position(|a| a.operation == "wait").unwrap();
         let click = menu.iter().position(|a| a.operation == "click").unwrap();
-        let mut without_click = menu.clone();
-        without_click.remove(click);
-        assert_eq!(
-            labels(&without_click, &progress),
-            base_labels(&without_click, false)
-        );
-
-        for operation in ["click", "more_controls"] {
-            let mut other_controls = menu.clone();
-            other_controls.push(progress_action(operation, "other", None));
-            assert_eq!(
-                labels(&other_controls, &progress),
-                base_labels(&other_controls, false)
-            );
-        }
-
-        // A click can start a delayed change before it affects the observation.
-        progress.start_browser_step(&menu[click]).unwrap();
-        progress.observe(&page, context).unwrap();
-        assert_eq!(progress.unchanged_actions.get(&wait_key), Some(&2));
-        assert_eq!(labels(&menu, &progress), base);
-
-        progress.start_browser_step(&menu[wait]).unwrap();
-        progress.observe(&page, context).unwrap();
-        assert_eq!(labels(&menu, &progress), base);
+        let context = Some((1, "first-loader"));
+        let mut progress = BudgetProgress::default();
+        let mut observe =
+            |action: Option<&Action>, state: Value, offered: &[Action], fits: bool| {
+                if let Some(a) = action {
+                    progress.start_browser_step(a).unwrap();
+                }
+                progress.observe(&page, context).unwrap();
+                let mut labels = base_labels(offered, false);
+                progress
+                    .guide_wait(&state, offered, &mut labels, |_| Ok(fits))
+                    .unwrap();
+                labels
+            };
+        let waited = Some(&menu[wait]);
+        assert_eq!(observe(None, json!({}), &menu, true), base);
+        assert_eq!(observe(waited, json!({}), &menu, true), base);
+        let mut labels = observe(waited, json!({}), &menu, true);
+        assert!(labels[wait].contains("scroll"));
+        assert!(labels[wait].contains("pending"));
+        assert!(!labels[wait].contains("find"));
+        labels[wait].clone_from(&base[wait]);
+        assert_eq!(labels, base);
+        assert_eq!(observe(waited, json!({}), &menu, false), base);
+        // A click may start a delayed change before it affects the screen.
+        assert_eq!(observe(Some(&menu[click]), json!({}), &menu, true), base);
+        assert_eq!(observe(waited, json!({}), &menu, true), base);
+        let hit = json!({"find":{"matches":[{"text":"private example"}]}});
+        assert_eq!(observe(waited, hit.clone(), &menu, true), base);
+        assert_eq!(observe(waited, hit.clone(), &menu, true), base);
+        let labels = observe(waited, hit.clone(), &menu, true);
+        assert!(labels[wait].contains("find matches"));
+        assert!(!labels[wait].contains("private example"));
+        let only_wait = std::slice::from_ref(&menu[wait]);
+        let labels = observe(waited, hit, only_wait, true);
+        assert!(labels[0].contains("find matches"));
+        assert!(!labels[0].contains("scroll"));
+        let empty = json!({"find":{"matches":[],"coverage":"partial"}});
+        assert_eq!(observe(waited, empty.clone(), &menu, true), base);
+        observe(waited, empty.clone(), &menu, true);
+        let labels = observe(waited, empty, only_wait, true);
+        assert!(labels[0].contains("unchanged"));
+        assert!(!labels[0].contains("find"));
+        assert!(!labels[0].contains("scroll"));
     }
 
     #[test]
@@ -3607,7 +3624,6 @@ mod tests {
                 menu,
                 page["choices"].as_array().unwrap(),
                 values.as_object().unwrap(),
-                false,
                 false,
                 false,
             )
@@ -4256,7 +4272,6 @@ mod tests {
                 supplied.as_object().unwrap(),
                 false,
                 false,
-                false,
             );
             assert_eq!(
                 labels[fill_index],
@@ -4303,7 +4318,6 @@ mod tests {
                 supplied.as_object().unwrap(),
                 false,
                 false,
-                false,
             );
             let index = menu
                 .iter()
@@ -4322,7 +4336,6 @@ mod tests {
                 &menu,
                 original["choices"].as_array().unwrap(),
                 supplied.as_object().unwrap(),
-                false,
                 false,
                 false,
             );
@@ -4357,7 +4370,6 @@ mod tests {
             &menu,
             page["choices"].as_array().unwrap(),
             supplied.as_object().unwrap(),
-            false,
             false,
             false,
         );
@@ -4400,7 +4412,6 @@ mod tests {
             &Default::default(),
             false,
             false,
-            false,
         );
         assert_eq!(
             labels[index],
@@ -4428,7 +4439,6 @@ mod tests {
                 &menu,
                 page["choices"].as_array().unwrap(),
                 &Default::default(),
-                false,
                 false,
                 false,
             );
@@ -4545,7 +4555,6 @@ mod tests {
             &offered,
             snapshot["choices"].as_array().unwrap(),
             &Default::default(),
-            false,
             false,
             false,
         );
