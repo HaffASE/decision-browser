@@ -37,12 +37,27 @@ function checkBuild(manifest, expected, diagnostic) {
   }
 }
 const sum = numbers => numbers.reduce((a, b) => a + b, 0);
+// Count each attempt once, including attempts which ended at a call limit.
+// Evidence shown only after the first proposed answer cannot explain it.
+function observations(group, ok) {
+  const click = group.findIndex(c => c.received.action === 'click');
+  const sequence = group.map(c => ({wait:'W', scroll:'S'})[c.received.action] ?? '-').join('');
+  return {
+    success_with_fact: ok && click >= 0 && group.slice(0, click + 1).some(c => c.start.fact_present),
+    wws: sequence.includes('WWS'),
+    double_wws: sequence.includes('WWSWWS'),
+    extended_cycle: /WW+SWW+S/.test(sequence),
+  };
+}
+
 function aggregate(rows) {
   const count = rows.length;
   const successes = rows.filter(row => row.ok).length;
   const total = field => sum(rows.map(row => row[field]));
   const sorted = rows.map(row => row.ms).filter(Number.isFinite).sort((a,b) => a - b);
   return { count, successes, success_rate:successes / count, calls:total('calls'), mean_calls:total('calls') / count,
+    successes_with_fact:total('success_with_fact'), wws_attempts:total('wws'),
+    double_wws_attempts:total('double_wws'), extended_cycle_attempts:total('extended_cycle'),
     input_bytes:total('bytes'), output_bytes:total('output'), scroll_proposals:total('scrolls'), wait_proposals:total('waits'),
     mcp_calls:total('mcp_calls'), steps:total('steps'), reobservations:total('reobservations'),
     provider_ms:total('provider_ms'), startup_ms:total('startup_ms'), task_ms:total('ms'),
@@ -90,6 +105,7 @@ export function summarize(manifest, { attempts, calls, oracle }) {
       assert(start.at_us >= previous && end.at_us >= start.at_us);
       previous = end.at_us;
       assert(received && received.input === start.input_bytes && received.output === end.output_bytes);
+      assert(['none','viewport','find','both'].includes(received.fact));
       assert.equal(received.fact, start.fact_channel);
       assert.equal(start.fact_present, received.fact !== 'none');
       assert.equal(received.scope, !i || arm === 'A' ? null : arm === 'B' ? 'viewport' : 'loaded_document');
@@ -129,7 +145,7 @@ export function summarize(manifest, { attempts, calls, oracle }) {
       const expectedFact = name.startsWith('screen-') && arm !== 'A' ? 'both' : 'viewport';
       qualified = group.length === 2 && events[1].y === 0 && second.fact === expectedFact;
     }
-    rows.push({ id, arm, ok, qualified, calls:group.length, scrolls, bytes, output, control,
+    rows.push({ id, arm, ok, qualified, ...observations(group, ok), calls:group.length, scrolls, bytes, output, control,
       waits:actions.filter(a => a === 'wait').length, mcp_calls:row.mcp_calls ?? 0,
       steps:usage?.steps ?? null, reobservations:row.reobservations ?? null,
       startup_ms:row.startup_ms ?? 0, ms:row.task_ms ?? null,
@@ -160,10 +176,10 @@ export function summarize(manifest, { attempts, calls, oracle }) {
 export function report(summary) {
   return ['# Post-action find · loopback fixtures', '', summary.passed ? 'PASS' : 'FAIL', '',
     'The policy is scripted. Input bytes and calls were observed. Sentinel usage cannot establish model quality, token savings or cost.', '',
-    '| Set | Arm | Verified first choices | Calls | Scroll proposals | Input bytes |',
-    '|---|---|---:|---:|---:|---:|',
+    '| Set | Arm | Verified first choices | With fact | Calls | Scroll proposals | WWS | WWSWWS | Extended cycle | Input bytes |',
+    '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|',
     ...Object.entries(summary.groups).flatMap(([group, arms]) => Object.entries(arms).map(([arm, r]) =>
-      `| ${group} | ${arm} | ${r.successes}/${r.count} | ${r.calls} | ${r.scroll_proposals} | ${r.input_bytes} |`)), ''].join('\n');
+      `| ${group} | ${arm} | ${r.successes}/${r.count} | ${r.successes_with_fact} | ${r.calls} | ${r.scroll_proposals} | ${r.wws_attempts} | ${r.double_wws_attempts} | ${r.extended_cycle_attempts} | ${r.input_bytes} |`)), ''].join('\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -187,6 +203,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   assert.equal(report(result), read('report.md'));
   assert(result.passed, 'fixture qualification failed');
   if (args['self-test']) {
+    const trace = (seq, factAt, ok = true) => observations([...seq].map((ch, i) => ({
+      received:{action:({W:'wait', S:'scroll', C:'click'})[ch]}, start:{fact_present:i === factAt},
+    })), ok);
+    assert.deepEqual(trace('WWSWWSWWSC', 9), {
+      success_with_fact:true, wws:true, double_wws:true, extended_cycle:true,
+    });
+    assert.deepEqual(trace('WWSWWWSC', 6, false), {
+      success_with_fact:false, wws:true, double_wws:false, extended_cycle:true,
+    });
+    assert(!trace('WWSCWWS', 5).success_with_fact);
+    assert(!trace('WWSCWWS', 5).extended_cycle);
+    assert(trace('WSC', 1).success_with_fact);
+    assert(!trace('WWS', 1).success_with_fact);
     for (const field of ['revision','binary_sha256']) {
       const changed = manifest[field].replace(/^./, c => c === 'a' ? 'b' : 'a');
       assert.throws(() => checkBuild({...manifest, [field]:changed}, expected, args.diagnostic));

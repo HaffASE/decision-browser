@@ -23,6 +23,15 @@ The measurement feature enables arm B only in this local build. The driver start
 
 The output includes the schedule and build hashes in `manifest.json`, browser and task results in `attempts.jsonl`, paired transport events and independent HTTP measurements in `calls.jsonl`, and native input events in `oracle.jsonl`. The verifier recomputes `summary.json` and `report.md`, checks checksums, verifies the first request is identical within each triple, and checks the actual fact location against the transport log. `--self-test` rejects corrupted evidence and a wrong initial choice followed by correction. The summary keeps failed and unverified attempts in the denominator, reports calls spent on those attempts, and counts paired gains and losses separately from pairs where both succeeded. Missing or inconsistent transport records invalidate qualification. Interrupted output cannot pass. The journals omit raw payloads. Elapsed task time excludes MCP startup. Provider time and byte counts include each actual scripted call. Keep the benchmark binary separate from normal installations.
 
+The **With fact** column counts verified first choices for which the viewport
+or search results contained the expected fact by the first proposed answer,
+including the request that produced that answer. This measures availability.
+It cannot establish that a model used the fact. Show the same breakdown for
+hosted studies. WWS counts attempts containing two consecutive wait proposals
+followed by a scroll. WWSWWS counts the contiguous sequence twice in a row.
+An extended cycle allows two or more waits before each of the two scrolls.
+These columns include unsuccessful attempts and count each attempt once.
+
 The fixture variants share templates. Do not treat them as independent samples of websites. A hosted comparison requires its own authorized budget, pinned providers, additional independent scenarios, complete API usage and paired analysis of successes and failures. The local command cannot invoke that campaign.
 
 ## Browser read overhead
