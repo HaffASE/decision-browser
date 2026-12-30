@@ -109,7 +109,9 @@
     const label = !header && labels?.length === row.cells.length ? labels.caption : null;
     offer('row', raw, sources, label);
     if (header && table.headers !== null) {
-      table.headers = {length: row.cells.length, caption: caption(raw, sources)};
+      const title = caption(raw, sources);
+      if (title && row.cells.length >= 3) title.columns = row.cells.length;
+      table.headers = {length: row.cells.length, caption: title};
     }
   };
   // Repeated short, similarly shaped panels often have one child for the
@@ -280,7 +282,17 @@
     }
     return halo(raw, start, end);
   };
-  const excerpt = ({record: {raw, body, key, kind, label}, offset, term}) => {
+  // Bind each value to its column only after matching, without changing
+  // the literal search or inferring columns from an incomplete snippet.
+  const pairColumns = (label, body, count) => {
+    const headers = label.split('|').map(clean);
+    const cells = body.split('|').map(clean);
+    if (headers.length !== count || cells.length !== count
+        || !headers.every(Boolean) || !cells.every(Boolean)) return null;
+    const paired = cells.map((value, i) => headers[i] + ': ' + value).join(' | ');
+    return [...paired].length <= MAX_SNIPPET ? paired : null;
+  };
+  const excerpt = ({record: {raw, body, key, kind, label, caption}, offset, term}) => {
     const prefix = label ? clean(label) + ' — ' : '';
     const room = MAX_SNIPPET - [...prefix].length;
     let start = 0, end = body.length;
@@ -300,7 +312,9 @@
     if (!margins) return null;
     const [nfc, folded] = margins;
     const local = prefix + halo(body, start, end);
-    const shown = prefix + text;
+    const paired = caption?.columns && !start && end === body.length
+      ? pairColumns(label, body, caption.columns) : null;
+    const shown = paired || prefix + text;
     const checks = new Set([local, prefix.normalize('NFC') + nfc, fold(prefix) + folded,
       shown.normalize('NFC'), fold(shown)]);
     return {hit, item: {kind, text: shown,

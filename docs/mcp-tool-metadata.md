@@ -107,6 +107,8 @@ offscreen text, open shadow roots and slotted content. Search skips hidden
 content, field values, editable areas, frames and closed shadow roots. It
 does not load missing rows or other pages. It can include headings and
 neighboring table cells to clarify which value belongs to which item.
+A complete row with at least three unambiguous columns can show each
+value beside its column heading. Matching still uses the original text.
 
 The scan is bounded by 10,000 node visits, depth 128, 1,000,000 UTF-16 units
 of input text and 4,096 geometry checks. The model can receive up to six

@@ -226,9 +226,10 @@ hint gives the smaller of remaining step and provider call counts, including
 the current decision. Other limits can end the task sooner. It suggests
 keeping a decision for the answer. With only one decision left, the runner
 does not encourage another scroll. It never reserves or dispatches an action
-on the model's behalf. A second such sequence in the same direction adds
-a cycle reminder. Updated
-search results, a change while waiting, a stalled scroll or another kind
+on the model's behalf. Further movement in the same direction refreshes
+the hint with the remaining budget. A new pair of unchanged waits followed
+by another advancing scroll adds a cycle reminder. Reversing direction,
+updated search results, a change while waiting, a stalled scroll or another kind
 of action breaks the cycle. A virtualized table may replace rows without
 moving the scroll position. The two-wait reminder takes priority if the
 request budget cannot accommodate both hints.

@@ -93,9 +93,15 @@ When a scroll moves the viewport, the matching scroll option can suggest
 continuing in that direction if the new view and search results still lack
 the answer. After two unchanged waits and one successful scroll, the option
 suggests continuing immediately if needed and keeping one decision for the
-answer. The model decides whether to scroll. The wait option keeps its
+answer. Each subsequent scroll that advances in the same direction can
+refresh that advice with the remaining decision count. Reversing direction
+ends the sequence. The model decides whether to scroll. The wait option keeps its
 ordinary wording until two unchanged waits. During detected loading both
 options keep their ordinary wording. The count restarts when loading ends.
+
+After an action exposes multiple radio options on a scrollable page, the
+model can receive a reminder to verify conditional choices against the
+facts. A missing detail alone cannot establish that a condition is false.
 
 Check that `tools/list` advertises `find` before using it. With `start_task`,
 place `find` inside `request`. Review the [search limits](mcp-tool-metadata.md#find-after-actions)

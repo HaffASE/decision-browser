@@ -1004,6 +1004,40 @@ fn base_labels(offered: &[Action], reconsidering_done: bool) -> Vec<String> {
         .collect()
 }
 
+// Unchecked alternatives can be offered before the evidence below the fold.
+// Their order, including the order in a conditional goal, is not evidence.
+fn guide_alternatives(
+    state: &mut Value,
+    choices: &[Value],
+    offered: &[Action],
+    fits: impl FnOnce(&Value) -> BrowserResult<bool>,
+) -> BrowserResult<()> {
+    if !offered
+        .iter()
+        .any(|a| a.operation == "scroll" && matches!(a.value.as_deref(), Some("up" | "down")))
+    {
+        return Ok(());
+    }
+    let mut alternatives = choices.iter().filter(|c| {
+        (c["inputType"] == "radio" || c["role"] == "radio")
+            && offered
+                .iter()
+                .any(|a| a.operation == "click" && c["id"] == a.target)
+    });
+    if alternatives.nth(1).is_none() {
+        return Ok(());
+    }
+    state["choice_guidance"] = json!(
+        "For a conditional choice, verify the condition from page facts. Do not infer it from option order or missing details. Scroll if needed."
+    );
+    if !fits(state)?
+        && let Some(fields) = state.as_object_mut()
+    {
+        fields.remove("choice_guidance");
+    }
+    Ok(())
+}
+
 fn wait_repair(offered: &[Action], choices: &[Value]) -> Option<String> {
     offered.iter().find_map(|action| {
         if !matches!(action.operation.as_str(), "fill" | "select")
@@ -2165,6 +2199,10 @@ pub(crate) fn execute_with_policy(
                         let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
                         let calls_left = (budget.max_calls - budget.calls) as usize;
                         let window = budget.decision_window(page.content_pending());
+                        let guide_choice = !history.is_empty()
+                            && !window.loading
+                            && !progress.was_loading
+                            && window.remaining > 1;
                         let choices = snapshot["choices"].as_array().ok_or("observation_failed")?;
                         let mut labels =
                             decision_labels(&offered, choices, values, reconsidering_done);
@@ -2190,7 +2228,7 @@ pub(crate) fn execute_with_policy(
                         {
                             labels = base_labels;
                         }
-                        let state = if let Some(observation) = page.find_observation() {
+                        let mut state = if let Some(observation) = page.find_observation() {
                             let projected = find::project(
                                 state,
                                 observation,
@@ -2233,6 +2271,15 @@ pub(crate) fn execute_with_policy(
                                     && find::check_request(&state, &bytes, &blocked).is_ok())
                             },
                         )?;
+                        // Preserve the initial request, projected evidence and recovery advice.
+                        if guide_choice {
+                            guide_alternatives(&mut state, choices, &offered, |candidate| {
+                                let bytes =
+                                    session.decision_request_bytes(goal, candidate, &labels)?;
+                                Ok(bytes.len() <= remaining_input / calls_left
+                                    && find::check_request(candidate, &bytes, &blocked).is_ok())
+                            })?;
+                        }
                         if reconsidering_ordered_unable
                             && (private_text(&state, &blocked).is_err()
                                 || session.decision_request_bytes(goal, &state, &labels)?.len()
@@ -3860,6 +3907,37 @@ mod tests {
     }
 
     #[test]
+    fn radio_guidance_preserves_evidence_and_ignores_order() {
+        let mut choices = vec![
+            json!({"id":"a","inputType":"radio"}),
+            json!({"id":"b","role":"radio"}),
+        ];
+        let menu = [
+            progress_action("click", "a", None),
+            progress_action("click", "b", None),
+            progress_action("scroll", "", Some("down")),
+        ];
+        let base = json!({"find":{"matches":[{"text":"Arrival Saturday"}]}});
+        let mut state = base.clone();
+        guide_alternatives(&mut state, &choices, &menu[1..], |_| panic!()).unwrap();
+        guide_alternatives(&mut state, &choices, &menu[..2], |_| panic!()).unwrap();
+        guide_alternatives(&mut state, &choices, &menu, |_| Ok(false)).unwrap();
+        assert_eq!(state, base);
+        guide_alternatives(&mut state, &choices, &menu, |_| Ok(true)).unwrap();
+        assert!(
+            state["choice_guidance"]
+                .as_str()
+                .unwrap()
+                .contains("missing details")
+        );
+        assert_eq!(state["find"], base["find"]);
+        choices.reverse();
+        let mut reversed = base;
+        guide_alternatives(&mut reversed, &choices, &menu, |_| Ok(true)).unwrap();
+        assert_eq!(state, reversed);
+    }
+
+    #[test]
     fn scroll_wait_reserves_a_decision_under_both_limits() {
         let mut budget = Budget {
             deadline: Instant::now() + Duration::from_secs(1),
@@ -3944,7 +4022,9 @@ mod tests {
     fn scroll_wait_keeps_original_wait_first_and_resets_on_loading_or_new_results() {
         let mut page = progress_snapshot();
         page["scroll"]["down"] = json!(true);
-        let menu = actions(&page, &json!({}), false).unwrap();
+        let mut menu = actions(&page, &json!({}), false).unwrap();
+        let up = menu.len();
+        menu.push(progress_action("scroll", "", Some("up")));
         let base = base_labels(&menu, false);
         let wait = menu.iter().position(|a| a.operation == "wait").unwrap();
         let down = menu.iter().position(|a| a.operation == "scroll").unwrap();
@@ -4008,7 +4088,21 @@ mod tests {
         assert!(matched[down].contains("continue now"));
         assert!(matched[down].contains("find matches"));
         assert!(!matched[down].contains("new result"));
-        assert_eq!(step(s, 500, false, &empty, true), base);
+        for y in [500, 600, 700] {
+            let continued = step(s, y, false, &hit, true);
+            assert!(continued[down].contains("continue now"));
+            assert!(continued[down].contains("find matches"));
+            assert!(!continued[down].contains("Two waits"));
+        }
+        assert_eq!(step(Some(up), 600, false, &hit, true), base);
+        assert_eq!(step(s, 800, false, &empty, true), base);
+        assert!(!step(s, 900, false, &empty, true)[down].contains("continue now"));
+        step(w, 900, false, &empty, true);
+        step(w, 900, false, &empty, true);
+        assert!(step(s, 1000, false, &empty, true)[down].contains("continue now"));
+        assert_eq!(step(s, 1100, true, &empty, true), base);
+        assert_eq!(step(s, 1200, false, &empty, true), base);
+        assert!(!step(s, 1300, false, &empty, true)[down].contains("continue now"));
     }
 
     #[test]

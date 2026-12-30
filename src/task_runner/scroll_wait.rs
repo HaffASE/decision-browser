@@ -10,8 +10,13 @@ struct Position {
 
 pub(super) struct Scroll {
     direction: &'static str,
-    after_waits: bool,
-    cycle: bool,
+    recovery: Option<Recovery>,
+}
+
+enum Recovery {
+    First,
+    Continued,
+    Repeated,
 }
 
 #[derive(Default)]
@@ -56,11 +61,20 @@ impl Progress {
                 _ => false,
             }
         {
+            let recovering = last.as_ref().is_some_and(|s| s.recovery.is_some());
+            if recovering && last.is_some_and(|s| s.direction != direction) {
+                // Do not encourage oscillation on a reversal.
+                return;
+            }
+            let recovery = match (recovering, waits >= 2) {
+                (false, false) => None,
+                (false, true) => Some(Recovery::First),
+                (true, false) => Some(Recovery::Continued),
+                (true, true) => Some(Recovery::Repeated),
+            };
             self.latest = Some(Scroll {
                 direction,
-                after_waits: waits >= 2,
-                cycle: waits >= 2
-                    && last.is_some_and(|s| s.after_waits && s.direction == direction),
+                recovery,
             });
         }
     }
@@ -86,11 +100,11 @@ impl Scroll {
             "if details are still missing"
         };
         let direction = self.direction;
-        let label = if self.after_waits {
-            let reason = if self.cycle {
-                "Break the wait cycle."
-            } else {
-                "Two waits showed no change."
+        let label = if let Some(recovery) = &self.recovery {
+            let reason = match recovery {
+                Recovery::First => "Two waits showed no change.",
+                Recovery::Continued => "Use visible facts first. Wait only for pending changes.",
+                Recovery::Repeated => "Break the wait cycle.",
             };
             format!(
                 "Scroll {direction} — continue now {condition}. {reason} Up to {remaining} decisions left. Save one for your choice."

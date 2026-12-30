@@ -203,6 +203,12 @@ fn virtual_table_replaces_old_find_matches_on_scroll() {
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
 fn pending_fetch_without_a_busy_indicator_keeps_wait_available() {
+    for trigger in [1, 2] {
+        pending_fetch_after_scroll(trigger);
+    }
+}
+
+fn pending_fetch_after_scroll(trigger: usize) {
     let (release, ready) = std::sync::mpsc::channel();
     let server = Loopback::serve(move |path, _| {
         if path == "/results" {
@@ -214,12 +220,15 @@ fn pending_fetch_without_a_busy_indicator_keeps_wait_available() {
             r#"<!doctype html><link rel="icon" href="data:,">
             <body style="height:400vh"><p style="position:fixed" id="status">Pending</p>
             <script>
+            let started = false;
             addEventListener('scroll', async () => {
+                if (started || scrollY < TRIGGER) return;
+                started = true;
                 const response = await fetch('/results');
                 document.querySelector('#status').textContent = await response.text();
-            }, {once:true});
+            });
             </script>"#
-                .into(),
+                .replace("TRIGGER", &(trigger * 500 - 250).to_string()),
         )
     });
     let page = Page {
@@ -229,10 +238,17 @@ fn pending_fetch_without_a_busy_indicator_keeps_wait_available() {
     let mut call = 0;
     let adapter = Adapter::new(move |options| {
         call += 1;
-        if call == 6 {
+        if call == 5 + trigger {
             release.send(()).unwrap();
         }
-        choose(options, if call == 3 { "Scroll down" } else { "Wait" })
+        choose(
+            options,
+            if (3..=2 + trigger).contains(&call) {
+                "Scroll down"
+            } else {
+                "Wait"
+            },
+        )
     });
     let mut client = adapter.client();
     let observed = run(
@@ -242,12 +258,15 @@ fn pending_fetch_without_a_busy_indicator_keeps_wait_available() {
     );
     assert_verified(&mut client, &observed);
     let calls = adapter.decisions.lock().unwrap();
-    assert!(calls.len() >= 6);
+    assert!(calls.len() >= 5 + trigger);
     assert!(label(&calls[2], "Wait").contains("unchanged"));
     assert_eq!(calls[2]["selected"], "Scroll down");
-    // The first WWS started a real request. Suppress continuation
+    if trigger == 2 {
+        assert!(label(&calls[3], "Scroll down").contains("continue now"));
+    }
+    // The triggering scroll started a real request. Suppress continuation
     // even while the visible page is still byte-for-byte unchanged.
-    for call in &calls[3..6] {
+    for call in &calls[2 + trigger..5 + trigger] {
         assert_ordinary(call);
         assert_eq!(call["selected"], "Wait for a changing page");
     }
@@ -377,11 +396,52 @@ fn static_page_can_continue_after_the_first_wait_wait_scroll() {
     );
     assert_eq!(calls[3]["selected"], first);
     assert_eq!(label(&calls[3], "Wait"), "Wait for a changing page");
-    assert!(!label(&calls[4], "Scroll down").contains("Two waits"));
+    let continued = label(&calls[4], "Scroll down");
+    assert!(continued.contains("continue now") && continued.contains("2 decisions"));
+    assert!(!continued.contains("Two waits"));
     assert_ordinary(&calls[5]);
     assert!(
         calls
             .iter()
             .all(|c| c["request"]["state"]["page"].get("find").is_none())
     );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn conditional_radio_choice_keeps_the_same_advice_across_order_and_goal_changes() {
+    let air = r#"<label><input type="radio" name="ship" onchange="document.querySelector('#status').textContent='Complete'">Air</label>"#;
+    let ground = r#"<label><input type="radio" name="ship">Ground</label>"#;
+    let mut guidance = None;
+    for (first, second) in [(air, ground), (ground, air)] {
+        for goal in [
+            "Choose Ground if it arrives by Friday, otherwise Air.",
+            "Choose Air if Ground arrives after Friday, otherwise Ground.",
+        ] {
+            let page = Page::new(&format!(
+                r#"<!doctype html>
+              <label><input type="checkbox" onchange="document.querySelector('main').hidden=false">Details</label>
+              <output id="status">Ready</output>
+              <main hidden>{first}{second}<p style="margin-top:200vh">Ground arrives Saturday</p></main>"#
+            ));
+            let adapter = Adapter::priorities(vec![r#"Check "Details""#, r#"Click "Air""#]);
+            let mut client = adapter.client();
+            let mut request = page.request(&format!("Open Details. {goal}"), json!({}));
+            request["find"] = json!("arrives");
+            let outcome = run(&mut client, request, &[]);
+            assert_verified(&mut client, &outcome);
+            let calls = adapter.decisions.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert!(
+                calls[0]["request"]["state"]["page"]
+                    .get("choice_guidance")
+                    .is_none()
+            );
+            let state = &calls[1]["request"]["state"]["page"];
+            assert!(state["find"]["matches"].to_string().contains("Saturday"));
+            let advice = state["choice_guidance"].as_str().unwrap();
+            assert_eq!(guidance.get_or_insert_with(|| advice.to_owned()), advice);
+            assert!(!advice.contains("Air") && !advice.contains("Ground"));
+        }
+    }
 }

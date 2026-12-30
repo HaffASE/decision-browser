@@ -487,3 +487,64 @@ fn find_composes_with_generated_fill_and_rechecks_after_focus() -> BrowserResult
         Ok(())
     })
 }
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_pairs_columns_only_on_matching_unambiguous_rows() -> BrowserResult<()> {
+    with_page(|page| {
+        page.eval(
+            r#"document.body.innerHTML = `<table style="margin-top:250vh">
+                <thead><tr><th>Room</th><th>Day</th><th>Seats</th><th>Projector</th><th>Audio</th></tr></thead>
+                <tbody>
+                <tr><td>Other</td><td>Monday</td><td>40</td><td>Yes</td><td>No</td></tr>
+                <tr><td>Ocean</td><td>Tuesday</td><td>28 seats</td><td>Yes</td><td>No</td></tr>
+                <tr><td>Hill</td><td>Tuesday</td><td>32 seats</td><td>No</td><td>Yes</td></tr>
+                </tbody></table>`; true"#,
+        )?;
+        let result = search(page, &["Tuesday", "projector"])?;
+        assert_eq!(
+            texts(&result),
+            [
+                "Room: Ocean | Day: Tuesday | Seats: 28 seats | Projector: Yes | Audio: No",
+                "Room | Day | Seats | Projector | Audio",
+                "Room: Hill | Day: Tuesday | Seats: 32 seats | Projector: No | Audio: Yes",
+            ]
+        );
+        assert!(
+            result["matches"][0]["raw"]
+                .as_str()
+                .unwrap()
+                .contains("28 seats | Yes | No")
+        );
+        // Even when only the first row fits, a change to its header must invalidate it.
+        let shown = json!({"coverage":"complete","truncated":true,
+            "matches":[{"kind":"row","text":result["matches"][0]["text"]}]});
+        page.bind_find(&shown);
+        assert!(page.find_is_current(&|| Ok(()))?);
+        page.eval("document.querySelector('th:nth-child(4)').textContent='Screen'; true")?;
+        assert!(!page.find_is_current(&|| Ok(()))?);
+        page.clear_find_binding();
+        page.eval("document.querySelector('th:nth-child(4)').hidden=true; true")?;
+        page.snapshot()?;
+        let hidden = page.find_observation().unwrap();
+        assert_eq!(
+            texts(hidden),
+            [
+                "Ocean | Tuesday | 28 seats | Yes | No",
+                "Hill | Tuesday | 32 seats | No | Yes"
+            ]
+        );
+        assert!(!hidden.to_string().contains("Screen"));
+
+        // A separator in a cell must not shift the following columns.
+        page.eval(
+            "document.querySelector('th:nth-child(4)').hidden=false;
+             document.querySelector('tbody tr:nth-child(2) td').textContent='Ocean | Annex'; true",
+        )?;
+        page.snapshot()?;
+        let changed = texts(page.find_observation().unwrap());
+        assert!(changed[0].contains(" — Ocean | Annex | Tuesday"));
+        assert!(changed[1].contains("Screen: No"));
+        Ok(())
+    })
+}
