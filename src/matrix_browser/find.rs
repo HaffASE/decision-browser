@@ -38,9 +38,10 @@ impl MatrixPage {
         if !terms.is_empty() {
             self.find.collect.get_or_insert_with(|| {
                 format!(
-                    "{COLLECT}({}, {}, hosts)",
+                    "{COLLECT}({}, {}, hosts, {})",
                     json!(terms),
-                    Self::find_viewport_only()
+                    Self::find_viewport_only(),
+                    crate::find_change_enabled("tables")
                 )
             });
         }

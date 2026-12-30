@@ -1,4 +1,4 @@
-((terms, viewportOnly = false, hosts) => {
+((terms, viewportOnly = false, hosts, compactTables = true) => {
   // A separate read-only pass. Never install a resolver or assign a control ID.
   const MAX_NODES = 10000;
   const MAX_DEPTH = 128;
@@ -317,7 +317,7 @@
     const shown = paired || prefix + text;
     const checks = new Set([local, prefix.normalize('NFC') + nfc, fold(prefix) + folded,
       shown.normalize('NFC'), fold(shown)]);
-    return {hit, item: {kind, text: shown,
+    return {hit, paired, item: {kind, text: shown,
       raw: (label ? label + ' — ' : '') + sourceWindow(raw, body, start, end),
       normalized: [...checks].join('\n')}};
   };
@@ -345,6 +345,8 @@
     return true;
   };
   const selected = new Map();
+  const sources = [];
+  const represented = new Set();
   if (hosts && overflowSources && !overflowSources.every(attest)) return null;
   const encoder = new TextEncoder();
   let bytes = 128;
@@ -379,7 +381,21 @@
       windows.push(hit);
       selected.set(candidate.record, windows);
       result.matches.push(item);
+      sources.push(candidate.record.sources);
+      if (compactTables && window.paired) {
+        const header = fold(clean(candidate.record.label));
+        const shown = fold(item.text);
+        if (queries.every(q => !header.includes(q) || shown.includes(q))) {
+          represented.add(candidate.record.caption.sources);
+        }
+      }
     }
+  }
+  // A paired row already carries its complete heading and privacy windows.
+  // Compare source identity, not text: other tables may use the same labels.
+  // Leave incomplete scans and the original selection limits untouched.
+  if (represented.size && !result.truncated && result.coverage === 'complete') {
+    result.matches = result.matches.filter((_, i) => !represented.has(sources[i]));
   }
   return result;
 })

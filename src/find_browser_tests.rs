@@ -506,7 +506,6 @@ fn find_pairs_columns_only_on_matching_unambiguous_rows() -> BrowserResult<()> {
             texts(&result),
             [
                 "Room: Ocean | Day: Tuesday | Seats: 28 seats | Projector: Yes | Audio: No",
-                "Room | Day | Seats | Projector | Audio",
                 "Room: Hill | Day: Tuesday | Seats: 32 seats | Projector: No | Audio: Yes",
             ]
         );
@@ -516,6 +515,21 @@ fn find_pairs_columns_only_on_matching_unambiguous_rows() -> BrowserResult<()> {
                 .unwrap()
                 .contains("28 seats | Yes | No")
         );
+        let collector = include_str!("../assets/find_observation.js");
+        let legacy = page.eval(&format!(
+            "({collector})(['Tuesday','projector'],false,undefined,false)"
+        ))?;
+        let header = "Room | Day | Seats | Projector | Audio";
+        let rows = texts(&result);
+        assert_eq!(texts(&legacy), [rows[0], header, rows[1]]);
+        assert_eq!(result["coverage"], legacy["coverage"]);
+        assert_eq!(result["truncated"], legacy["truncated"]);
+        // Matching a header alone must never manufacture matches in its data rows.
+        let only = page.eval(&format!("({collector})(['projector'])"))?;
+        assert_eq!(texts(&only), [header]);
+        // Reformatting cannot erase the only occurrence of a literal.
+        let spanning = page.eval(&format!("({collector})(['Tuesday','Room | Day'])"))?;
+        assert_eq!(texts(&spanning), [rows[0], header, rows[1]]);
         // Even when only the first row fits, a change to its header must invalidate it.
         let shown = json!({"coverage":"complete","truncated":true,
             "matches":[{"kind":"row","text":result["matches"][0]["text"]}]});
@@ -545,6 +559,20 @@ fn find_pairs_columns_only_on_matching_unambiguous_rows() -> BrowserResult<()> {
         let changed = texts(page.find_observation().unwrap());
         assert!(changed[0].contains(" — Ocean | Annex | Tuesday"));
         assert!(changed[1].contains("Screen: No"));
+
+        // An unrelated table has an identical header but no matching data row.
+        page.eval(
+            "const copy = document.querySelector('table').cloneNode(true);
+             copy.querySelector('tbody').remove(); document.body.append(copy); true",
+        )?;
+        let independent = page.eval(&format!("({collector})(['screen','Tuesday'])"))?;
+        assert_eq!(
+            texts(&independent)
+                .iter()
+                .filter(|s| **s == "Room | Day | Seats | Screen | Audio")
+                .count(),
+            1
+        );
         Ok(())
     })
 }
