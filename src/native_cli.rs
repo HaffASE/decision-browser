@@ -257,6 +257,13 @@ fn probe_browser(args: &[String]) -> Result<(), String> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    #[cfg(feature = "find-benchmark")]
+    if crate::find_variant().is_none() {
+        eprintln!(
+            "Invalid DECISION_BROWSER_FIND_VARIANT. Expected baseline, wait, tables, conditions or all."
+        );
+        return ExitCode::FAILURE;
+    }
     let result = match args {
         [] if crate::native_install::interactive_terminal() => {
             crate::native_install::dispatch(&["setup".to_owned()])
