@@ -2148,7 +2148,7 @@ pub(crate) fn execute_with_policy(
                         control_state = state_key;
                     }
                     let menu_len = available.len();
-                    let offered = paginate_actions(
+                    let mut offered = paginate_actions(
                         available,
                         control_offset,
                         session
@@ -2199,7 +2199,7 @@ pub(crate) fn execute_with_policy(
                         let remaining_input = budget.max_input.saturating_sub(budget.input_bytes);
                         let calls_left = (budget.max_calls - budget.calls) as usize;
                         let window = budget.decision_window(page.content_pending());
-                        let guide_choice = !history.is_empty()
+                        let can_advance = !history.is_empty()
                             && !window.loading
                             && !progress.was_loading
                             && window.remaining > 1;
@@ -2271,8 +2271,30 @@ pub(crate) fn execute_with_policy(
                                     && find::check_request(&state, &bytes, &blocked).is_ok())
                             },
                         )?;
+                        // guide_wait resets progress on loading or changed projected results.
+                        // Drop only the repeated idle wait. Keep provider indices aligned, and
+                        // leave paginated menus alone so their offsets remain stable.
+                        if can_advance
+                            && progress.unchanged_wait_streak == 1
+                            && menu_len == offered.len()
+                            && progress
+                                .scroll_wait
+                                .latest
+                                .as_ref()
+                                .is_some_and(|s| s.can_continue(&offered))
+                            && crate::find_change_enabled("wait")
+                            && let Some(index) = offered.iter().position(|a| a.operation == "wait")
+                        {
+                            let wait = labels.remove(index);
+                            let bytes = session.decision_request_bytes(goal, &state, &labels)?;
+                            if find::check_request(&state, &bytes, &blocked).is_ok() {
+                                offered.remove(index);
+                            } else {
+                                labels.insert(index, wait);
+                            }
+                        }
                         // Preserve the initial request, projected evidence and recovery advice.
-                        if guide_choice {
+                        if can_advance {
                             guide_alternatives(&mut state, choices, &offered, |candidate| {
                                 let bytes =
                                     session.decision_request_bytes(goal, candidate, &labels)?;

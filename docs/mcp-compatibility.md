@@ -234,6 +234,15 @@ of action breaks the cycle. A virtualized table may replace rows without
 moving the scroll position. The two-wait reminder takes priority if the
 request budget cannot accommodate both hints.
 
+After two advancing scrolls in a recovery sequence, the first unchanged
+wait can cause Wait to be omitted from the next model decision. This only
+applies to a complete, unpaginated menu with a further scroll in the same
+direction and more than one remaining decision. The runner removes the
+label and its action together after projecting search evidence and checking
+the new request against privacy rules. It keeps the other actions in order.
+The next scroll makes the first wait available again. No extra browser
+input or provider request is issued by the restriction itself.
+
 A pending document, unsettled network activity, a tracked Fetch or XHR in
 the current loader, `aria-busy="true"` or an indeterminate progress indicator
 can suppress this guidance. The existing bounded page scan collects the DOM

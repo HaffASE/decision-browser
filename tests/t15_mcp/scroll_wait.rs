@@ -203,7 +203,7 @@ fn virtual_table_replaces_old_find_matches_on_scroll() {
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
 fn pending_fetch_without_a_busy_indicator_keeps_wait_available() {
-    for trigger in [1, 2] {
+    for trigger in [1, 2, 3] {
         pending_fetch_after_scroll(trigger);
     }
 }
@@ -235,15 +235,27 @@ fn pending_fetch_after_scroll(trigger: usize) {
         server,
         events: Default::default(),
     };
+    // The third scroll follows an idle WAIT after two advancing scrolls.
+    // It starts a request just as the restriction would otherwise be active.
+    let scroll_calls: &[usize] = match trigger {
+        1 => &[3],
+        2 => &[3, 4],
+        3 => &[3, 4, 6],
+        _ => unreachable!(),
+    };
+    let start = *scroll_calls.last().unwrap();
     let mut call = 0;
     let adapter = Adapter::new(move |options| {
         call += 1;
-        if call == 5 + trigger {
+        if trigger == 3 && call == start {
+            assert!(!options.iter().any(|(_, label)| label.starts_with("Wait")));
+        }
+        if call == start + 3 {
             release.send(()).unwrap();
         }
         choose(
             options,
-            if (3..=2 + trigger).contains(&call) {
+            if scroll_calls.contains(&call) {
                 "Scroll down"
             } else {
                 "Wait"
@@ -258,7 +270,7 @@ fn pending_fetch_after_scroll(trigger: usize) {
     );
     assert_verified(&mut client, &observed);
     let calls = adapter.decisions.lock().unwrap();
-    assert!(calls.len() >= 5 + trigger);
+    assert!(calls.len() >= start + 3);
     assert!(label(&calls[2], "Wait").contains("unchanged"));
     assert_eq!(calls[2]["selected"], "Scroll down");
     if trigger == 2 {
@@ -266,7 +278,7 @@ fn pending_fetch_after_scroll(trigger: usize) {
     }
     // The triggering scroll started a real request. Suppress continuation
     // even while the visible page is still byte-for-byte unchanged.
-    for call in &calls[2 + trigger..5 + trigger] {
+    for call in &calls[start..start + 3] {
         assert_ordinary(call);
         assert_eq!(call["selected"], "Wait for a changing page");
     }
@@ -444,4 +456,45 @@ fn conditional_radio_choice_keeps_the_same_advice_across_order_and_goal_changes(
             assert!(!advice.contains("Air") && !advice.contains("Ground"));
         }
     }
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn repeated_idle_wait_is_omitted_only_until_the_next_scroll() {
+    let page = Page::new(
+        r#"<!doctype html><body style="height:500vh">
+        <aside style="position:fixed"><p id="status">Pending</p>
+        <label><input type="checkbox" onchange="document.querySelector('#status').textContent='Complete'">Confirm</label></aside>"#,
+    );
+    let mut script = [
+        "Wait",
+        "Wait",
+        "Scroll down",
+        "Scroll down",
+        "Wait",
+        "Scroll down",
+        "Wait",
+        "Check",
+    ]
+    .into_iter();
+    let adapter = Adapter::new(move |options| choose(options, script.next().unwrap()));
+    let mut client = adapter.client();
+    let observed = run(
+        &mut client,
+        page.request("Inspect results and confirm.", json!({})),
+        &[],
+    );
+    assert_verified(&mut client, &observed);
+    let calls = adapter.decisions.lock().unwrap();
+    assert_eq!(calls.len(), 8);
+    for (i, call) in calls.iter().enumerate() {
+        let has_wait = call["request"]["questions"]["action"]["criteria"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|v| v.as_str().unwrap().starts_with("Wait"));
+        assert_eq!(has_wait, !matches!(i, 5 | 7), "request {}", i + 1);
+    }
+    assert_eq!(calls[5]["selected"], label(&calls[5], "Scroll down"));
+    assert_eq!(calls[7]["selected"], label(&calls[7], "Check"));
 }

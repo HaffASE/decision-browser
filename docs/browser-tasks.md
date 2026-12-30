@@ -95,9 +95,14 @@ the answer. After two unchanged waits and one successful scroll, the option
 suggests continuing immediately if needed and keeping one decision for the
 answer. Each subsequent scroll that advances in the same direction can
 refresh that advice with the remaining decision count. Reversing direction
-ends the sequence. The model decides whether to scroll. The wait option keeps its
-ordinary wording until two unchanged waits. During detected loading both
-options keep their ordinary wording. The count restarts when loading ends.
+ends the sequence. The model decides whether to scroll.
+
+After a second advancing scroll in that sequence, one wait remains available.
+If that wait leaves the observation unchanged, the next menu can omit Wait
+while further scrolling in that direction is available. The runner never
+chooses a replacement action. Detected loading preserves Wait and resets
+the sequence. A delayed update without any observable loading signal
+may still look idle.
 
 After an action exposes multiple radio options on a scrollable page, the
 model can receive a reminder to verify conditional choices against the

@@ -63,7 +63,8 @@ cargo test --locked --test product_mcp scroll_wait:: -- --ignored --test-threads
 Check the executed test counts. The local tests cover validation, keyed
 startup, scope disclosure, privacy and post-action observations. The scroll
 tests cover a delayed update, a pending fetch without a loading
-indicator started on either of the first two scrolls after unchanged waits,
+indicator started on the first, second or third scroll after unchanged waits, including
+a request that starts after a repeated wait was excluded,
 an XHR followed by two fresh waits, an expanding feed and a virtualized
 table with recycled rows. A scripted provider also follows the scroll hint
 to a distant row after the first wait-wait-scroll sequence and uses the

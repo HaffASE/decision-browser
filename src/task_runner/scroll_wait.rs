@@ -1,4 +1,4 @@
-//! Advice is based on observed wheel movement. It never dispatches input.
+//! Recovery is based on observed wheel movement. It never dispatches input.
 use super::{Action, BrowserStep, Value};
 
 struct Position {
@@ -81,6 +81,17 @@ impl Progress {
 }
 
 impl Scroll {
+    // The first idle WAIT after an advancing scroll is still available.
+    // Never suppress WAIT just because a scroll in the opposite direction exists.
+    pub(super) fn can_continue(&self, offered: &[Action]) -> bool {
+        matches!(
+            self.recovery,
+            Some(Recovery::Continued | Recovery::Repeated)
+        ) && offered
+            .iter()
+            .any(|a| a.operation == "scroll" && a.value.as_deref() == Some(self.direction))
+    }
+
     pub(super) fn hint(
         &self,
         offered: &[Action],
