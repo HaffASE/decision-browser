@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { digest, limits, scenario, schedule } from './find-fixtures.mjs';
 
+export const variants = ['baseline', 'wait', 'tables', 'conditions', 'all'];
 export const files = ['manifest.json','attempts.jsonl','calls.jsonl','oracle.jsonl','summary.json','report.md'];
 export function tools() {
   const names = ['find-benchmark.mjs', 'find-fixtures.mjs', 'find-verify.mjs'];
@@ -74,6 +75,7 @@ function aggregate(rows) {
 }
 
 export function summarize(manifest, { attempts, calls, oracle }) {
+  assert(variants.includes(manifest.variant), 'invalid experiment variant');
   assert.equal(manifest.mode, 'fixture');
   assert.equal(manifest.model, 'loopback-script');
   assert.deepEqual(manifest.limits, limits);
@@ -179,12 +181,12 @@ export function summarize(manifest, { attempts, calls, oracle }) {
       call_delta_pct:groups.all[b].calls ? 100 * (groups.all[a].calls / groups.all[b].calls - 1) : null,
       shared_call_delta:sum(left.map((r,i) => both[i] ? r.calls - right[i].calls : 0)) };
   }
-  return { passed:rows.every(row => row.qualified), failed:rows.filter(row => !row.ok).map(row => row.id),
+  return { variant:manifest.variant, passed:rows.every(row => row.qualified), failed:rows.filter(row => !row.ok).map(row => row.id),
     protocol_failures:rows.filter(row => row.ok && !row.qualified).map(row => row.id), groups, pairs };
 }
 
 export function report(summary) {
-  return ['# Post-action find · loopback fixtures', '', summary.passed ? 'PASS' : 'FAIL', '',
+  return ['# Post-action find · loopback fixtures · ' + summary.variant, '', summary.passed ? 'PASS' : 'FAIL', '',
     'The policy is scripted. Input bytes and calls were observed. Sentinel usage cannot establish model quality, token savings or cost.', '',
     '| Set | Arm | Verified first choices | Successes with fact | Fact shown | Choices without fact | Calls | Input bytes |',
     '|---|---|---:|---:|---:|---:|---:|---:|',
@@ -217,6 +219,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   assert.equal(report(result), read('report.md'));
   assert(result.passed, 'fixture qualification failed');
   if (args['self-test']) {
+    assert.throws(() => summarize({...manifest, variant:'unknown'}, data), /invalid experiment variant/);
     const trace = (seq, factAt, ok = true) => observations([...seq].map((ch, i) => ({
       received:{action:({W:'wait', S:'scroll', C:'click'})[ch]}, start:{fact_present:i === factAt},
     })), ok);

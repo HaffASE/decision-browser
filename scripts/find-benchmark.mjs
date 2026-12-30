@@ -10,9 +10,9 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { cases, decide, digest, limits, scenario, schedule } from './find-fixtures.mjs';
-import { builtBinary, files, report, root, source, summarize, tools } from './find-verify.mjs';
+import { builtBinary, files, report, root, source, summarize, tools, variants } from './find-verify.mjs';
 
-const options = Object.fromEntries(['mode','manifest','binary','out','seed','cases','rounds'].map(key => [key, { type:'string' }]));
+const options = Object.fromEntries(['mode','manifest','binary','out','seed','cases','rounds','variant'].map(key => [key, { type:'string' }]));
 const { values:args } = parseArgs({ options });
 assert(args.mode === 'fixture' && args.out, 'Use --mode fixture --out NEW_DIRECTORY');
 const provenance = source();
@@ -31,7 +31,10 @@ const chrome = realpathSync(process.env.DECISION_BROWSER_CHROME);
 const path = name => join(args.out, name);
 const write = (name, text) => writeFileSync(path(name), text);
 const prior = args.manifest && JSON.parse(readFileSync(args.manifest, 'utf8'));
+const variant = args.variant ?? prior?.variant ?? 'all';
+assert(variants.includes(variant), 'invalid experiment variant');
 const manifest = {
+  variant,
   mode:args.mode, model:'loopback-script', limits, tools:tools(),
   chrome:execFileSync(chrome, ['--version'], {encoding:'utf8'}).trim(),
   chrome_sha256:digest(readFileSync(chrome)), binary_sha256:digest(readFileSync(binary)),
@@ -113,7 +116,7 @@ async function run(row, dir, log) {
   const { goal, find, label, value } = trial.fixture;
   const env = { TMPDIR:dir, DECISION_BROWSER_CHROME:chrome, DECISION_BROWSER_PROVIDER:'local',
     DECISION_BROWSER_MODEL:'nimble-latest', DECISION_BROWSER_ENDPOINT:url(provider) + '/v1/systemone',
-    DECISION_BROWSER_FIND_LOG:log, DECISION_BROWSER_FIND_ARM:row.arm,
+    DECISION_BROWSER_FIND_VARIANT:variant, DECISION_BROWSER_FIND_LOG:log, DECISION_BROWSER_FIND_ARM:row.arm,
     DECISION_BROWSER_FIND_FACT:JSON.stringify([label, value]) };
   const start = performance.now();
   const proc = spawn(binary, ['serve','--admission','task_scope'], {env, stdio:['pipe','pipe','ignore']});

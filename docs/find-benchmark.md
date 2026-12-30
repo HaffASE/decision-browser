@@ -63,3 +63,32 @@ Obtain a separate budget and preregister independent tasks, model routes, versio
 Report A, B and C separately for each model and task set. Use every scheduled attempt, including failures and timeouts. Measure mean provider input plus output tokens (T), mean actual requests including helpers and errors (K), and independently verified first-choice success rate (S). Report input, output and cache fields separately, avoid double counting cache and never replace missing usage with zero. Show paired wins, losses, joint successes and failures, joint-success token changes and total calls per success. Incomplete runs or usage cannot support a savings claim.
 
 For the primary C versus A comparison, equally weight the three models' relative T and K changes and S changes in percentage points. Compute 95% intervals from 10,000 seeded bootstrap samples of whole scenarios within each family, keeping all arms, models and rounds together. On targets require T down at least 10% with its upper change bound below zero, K and calls per success no higher, S no lower with its lower change bound at least −3 points, and no T increase on jointly successful pairs. Require nonempty pairs. For each model require no K increase or S decrease on either set, and at most 5% T growth on controls. To attribute gains to coverage, compare C with B across 12 prespecified distant targets. Require better K or S without worsening the other and a correct C choice with a fact present only in C at the first shared post-action observation.
+
+## Isolate a change
+
+The measurement binary accepts an independent variant in addition to the
+A/B/C search arm. Use the same scenarios, seeds, models, arm and budgets,
+and a separate output directory per variant. Compare each change against
+`baseline`. The default `all` run measures their combined behavior.
+
+| Driver option | Change relative to b49704d |
+|---|---|
+| `--variant baseline` | Previous scroll hints, table headers and radio reminders |
+| `--variant wait` | Omit a repeated idle wait during scroll recovery |
+| `--variant tables` | Suppress redundant table headers in complete results |
+| `--variant conditions` | Limit radio reminders to explicit conditional goals |
+| `--variant all` | Enable all three changes |
+
+The driver records the variant in the manifest, report and summary. A
+separate measurement harness must pass the value to the MCP child as
+`DECISION_BROWSER_FIND_VARIANT` and record it in its own manifest. Ordinary
+builds ignore this variable. The variants describe behavior across providers.
+For example, run Jev on both baseline and tables to measure the table change
+without also changing wait handling. Run Luna on baseline and conditions
+with both conditional and ordinary goals.
+
+The scripted fixture chooses scrolling before waiting. It may never enter
+the recovery sequence. Use the Chrome tests in [verification](verification.md)
+to exercise wait suppression and pending responses. For model comparisons,
+count whether the second idle wait was offered, actual next actions, later
+wait pairs, limits, calls, tokens and verified choices with evidence.
