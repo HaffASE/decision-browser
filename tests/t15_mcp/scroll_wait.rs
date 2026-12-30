@@ -429,6 +429,7 @@ fn conditional_radio_choice_keeps_the_same_advice_across_order_and_goal_changes(
         for goal in [
             "Choose Ground if it arrives by Friday, otherwise Air.",
             "Choose Air if Ground arrives after Friday, otherwise Ground.",
+            "Choose the earlier delivery.",
         ] {
             let page = Page::new(&format!(
                 r#"<!doctype html>
@@ -451,6 +452,10 @@ fn conditional_radio_choice_keeps_the_same_advice_across_order_and_goal_changes(
             );
             let state = &calls[1]["request"]["state"]["page"];
             assert!(state["find"]["matches"].to_string().contains("Saturday"));
+            if goal == "Choose the earlier delivery." {
+                assert!(state.get("choice_guidance").is_none());
+                continue;
+            }
             let advice = state["choice_guidance"].as_str().unwrap();
             assert_eq!(guidance.get_or_insert_with(|| advice.to_owned()), advice);
             assert!(!advice.contains("Air") && !advice.contains("Ground"));

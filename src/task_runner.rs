@@ -1004,6 +1004,21 @@ fn base_labels(offered: &[Action], reconsidering_done: bool) -> Vec<String> {
         .collect()
 }
 
+// Only explicit branching in the user's goal warrants a conditional reminder.
+// Do not infer a condition from page text or an option's position.
+fn conditional_goal(goal: &str) -> bool {
+    let lower = goal.to_lowercase();
+    let mut condition = false;
+    for word in lower.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        match word {
+            "if" | "unless" | "если" => condition = true,
+            "otherwise" | "else" | "иначе" if condition => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 // Unchecked alternatives can be offered before the evidence below the fold.
 // Their order, including the order in a conditional goal, is not evidence.
 fn guide_alternatives(
@@ -1852,6 +1867,8 @@ pub(crate) fn execute_with_policy(
         } else {
             Some(provider.session()?)
         };
+        let advise_alternatives =
+            !crate::find_change_enabled("conditions") || conditional_goal(goal);
         let route_only =
             !requested.is_empty() && requested.iter().all(|check| check["kind"] == "route");
         let can_verify_large_destination =
@@ -2294,7 +2311,7 @@ pub(crate) fn execute_with_policy(
                             }
                         }
                         // Preserve the initial request, projected evidence and recovery advice.
-                        if can_advance {
+                        if can_advance && advise_alternatives {
                             guide_alternatives(&mut state, choices, &offered, |candidate| {
                                 let bytes =
                                     session.decision_request_bytes(goal, candidate, &labels)?;
@@ -3926,6 +3943,25 @@ mod tests {
             .unwrap();
         assert_eq!(changed, ordinary);
         assert_eq!(progress.unchanged_wait_streak, 0);
+    }
+
+    #[test]
+    fn conditional_guidance_requires_explicit_branches() {
+        for goal in [
+            "IF ready, choose A. Otherwise B.",
+            "Если есть, выбери А, иначе Б.",
+            "Choose X unless sold out, else Y",
+        ] {
+            assert!(conditional_goal(goal));
+        }
+        for goal in [
+            "Choose the first plan",
+            "Choose Gift, otherwise Cash",
+            "If ready, proceed",
+            "Choose if_available or else_default",
+        ] {
+            assert!(!conditional_goal(goal));
+        }
     }
 
     #[test]
