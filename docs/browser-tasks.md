@@ -60,6 +60,59 @@ This is one of the [benchmark tasks](benchmarks/2026-12-20-navigation/tasks.json
 The configured model chooses the actions. Add a check for a specific
 page state if you need a pass or fail result.
 
+### Find text after an action
+
+Search is opt-in. Use `find` on long pages, tables, catalogs and documentation
+when the next choice depends on text that may be offscreen after an action.
+Omit it when the necessary details are already visible.
+
+For example, on a test page with a delivery selector, the rates
+might appear several screens below the **Show details** button. Replace the
+example URL with your own page and call `browser_run`.
+
+```json
+{
+  "start_url": "https://example.test/product",
+  "goal": "Open Show details. Choose Standard if standard shipping is free, otherwise choose Pickup.",
+  "find": "price | shipping"
+}
+```
+
+The model can see matches for either word with nearby text, even outside
+the viewport. The search runs locally after browser actions. It keeps the
+page open, leaves the scroll position alone and needs no extra model call
+of its own. The model still chooses from the available controls.
+
+After two consecutive waits with no observed change, the runner can remind
+the model to use relevant matches or scroll for missing details when scrolling
+is available. The hint must fit the request budget and privacy rules. A change
+in the displayed search results resets the wait counter even if the viewport
+stays the same. The model can still wait for a pending update.
+
+When a scroll moves the viewport, the matching scroll option can suggest
+continuing in that direction if the new view and search results still lack
+the answer. After two unchanged waits and one successful scroll, the option
+suggests continuing immediately if needed and keeping one decision for the
+answer. Each subsequent scroll that advances in the same direction can
+refresh that advice with the remaining decision count. Reversing direction
+ends the sequence. The model decides whether to scroll.
+
+After a second advancing scroll in that sequence, one wait remains available.
+If that wait leaves the observation unchanged, the next menu can omit Wait
+while further scrolling in that direction is available. The runner never
+chooses a replacement action. Detected loading preserves Wait and resets
+the sequence. A delayed update without any observable loading signal
+may still look idle.
+
+After an action exposes multiple radio options on a scrollable page, the
+model can receive a reminder to verify conditional choices against the
+facts. A missing detail alone cannot establish that a condition is false.
+
+Check that `tools/list` advertises `find` before using it. With `start_task`,
+place `find` inside `request`. Review the [search limits](mcp-tool-metadata.md#find-after-actions)
+and [provider access](context-evidence-privacy.md#offscreen-text).
+For a text artifact from a known URL, use `extract` in a separate task.
+
 ### Read and verify
 
 If you already know the URL, `extract` reads the page without asking a model

@@ -208,8 +208,50 @@ counts the submit options omitted across decisions.
 
 After two waits leave the same complete observation unchanged, the wait option
 can mention a visible invalid form field when the current menu offers a
-concrete action to edit it. The model can still wait. Additional wording
-uses the existing input-byte and privacy checks.
+concrete action to edit it. Otherwise, two consecutive waits with unchanged
+observations can prompt the model to use relevant search matches or scroll
+for missing information. The runner only mentions matches included in the
+current request and only suggests scrolling when offered. A change in the
+displayed search results resets this streak. The model can still wait for
+pending changes. Additional wording uses the existing input-byte and privacy
+checks.
+
+After a directional scroll, the runner compares the vertical offset on
+complete observations of the same document and URL. Only the matching
+scroll option can suggest continuing if information is missing. The offset
+must advance in that direction and the option must still be offered.
+The first advancing scroll after at least two unchanged waits can prompt
+the model to continue now if the current evidence is insufficient. The
+hint gives the smaller of remaining step and provider call counts, including
+the current decision. Other limits can end the task sooner. It suggests
+keeping a decision for the answer. With only one decision left, the runner
+does not encourage another scroll. It never reserves or dispatches an action
+on the model's behalf. Further movement in the same direction refreshes
+the hint with the remaining budget. A new pair of unchanged waits followed
+by another advancing scroll adds a cycle reminder. Reversing direction,
+updated search results, a change while waiting, a stalled scroll or another kind
+of action breaks the cycle. A virtualized table may replace rows without
+moving the scroll position. The two-wait reminder takes priority if the
+request budget cannot accommodate both hints.
+
+After two advancing scrolls in a recovery sequence, the first unchanged
+wait can cause Wait to be omitted from the next model decision. This only
+applies to a complete, unpaginated menu with a further scroll in the same
+direction and more than one remaining decision. The runner removes the
+label and its action together after projecting search evidence and checking
+the new request against privacy rules. It keeps the other actions in order.
+The next scroll makes the first wait available again. No extra browser
+input or provider request is issued by the restriction itself.
+
+A pending document, unsettled network activity, a tracked Fetch or XHR in
+the current loader, `aria-busy="true"` or an indeterminate progress indicator
+can suppress this guidance. The existing bounded page scan collects the DOM
+signals. The runner tracks up to 256 concurrent data requests for this hint
+without extending network settlement. A wait spanning the end of loading
+does not count toward the next two unchanged waits, even if the viewport
+looks the same. These signals are approximate. A timer
+may have no indicator, and a background request may keep the ordinary wait
+label in place. The model always retains the wait choice.
 
 ## Optional model-free extraction
 

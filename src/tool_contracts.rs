@@ -301,11 +301,42 @@ fn length_matches(length: usize, schema: &Value, minimum: &str, maximum: &str) -
             .is_none_or(|bound| length as u64 <= bound)
 }
 
+/// Keep the original string in the task digest and admission scope. The browser
+/// applies the same Unicode case and NFC normalization to terms and page text.
+pub(crate) fn find_terms(request: &Value) -> Result<Option<Vec<String>>, &'static str> {
+    let Some(find) = request.get("find") else {
+        return Ok(None);
+    };
+    let query = find.as_str().ok_or("invalid_request")?;
+    if request.get("extract").is_some()
+        || query.chars().count() > 512
+        || query.contains(char::is_control)
+    {
+        return Err("invalid_request");
+    }
+    // JavaScript whitespace also includes the byte order mark.
+    let space = |c: char| c.is_whitespace() || c == '\u{feff}';
+    let mut terms = Vec::new();
+    for part in query.split('|') {
+        let term = part.trim_matches(space);
+        if terms.len() == 8 || term.is_empty() || term.chars().count() > 80 {
+            return Err("invalid_request");
+        }
+        terms.push(
+            term.split(space)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    Ok(Some(terms))
+}
+
 fn valid_task(task: &Value) -> bool {
     let Some(url) = task["start_url"].as_str() else {
         return false;
     };
-    if !valid_http_url(url) {
+    if !valid_http_url(url) || find_terms(task).is_err() {
         return false;
     }
     let Some(values) = task["values"].as_object() else {
@@ -592,6 +623,74 @@ mod tests {
         assert_eq!(validate("browser_run", &valid), Ok(()));
         valid["values"] = json!({"text":"value"});
         assert_eq!(validate("browser_run", &valid), Err("invalid_arguments"));
+    }
+
+    #[test]
+    fn find_terms_are_bounded_literals_and_preserve_the_original_request() {
+        let mut task = request()["request"].clone();
+        let original = task_digest(&task);
+        assert_eq!(find_terms(&task), Ok(None));
+        assert!(browser_run_request(&task).get("find").is_none());
+        for valid in [
+            "x".to_owned(),
+            "🌍".repeat(80),
+            "a|b|c|d|e|f|g|h".to_owned(),
+            format!("{}x", " ".repeat(511)),
+        ] {
+            task["find"] = json!(valid);
+            assert_eq!(validate("browser_run", &task), Ok(()));
+            assert_eq!(validate("start_task", &json!({"request":task})), Ok(()));
+            assert_eq!(browser_run_request(&task)["find"], valid);
+            assert_ne!(task_digest(&task), original);
+        }
+        task["find"] = json!("  цена\u{a0}   товара | 배송.* | C++  ");
+        assert_eq!(validate("browser_run", &task), Ok(()));
+        assert_eq!(
+            find_terms(&task).unwrap().unwrap(),
+            ["цена товара", "배송.*", "C++"]
+        );
+        let digest = task_digest(&task);
+        task["find"] = json!("цена товара|배송.*|C++");
+        assert_ne!(task_digest(&task), digest);
+    }
+
+    #[test]
+    fn find_rejects_invalid_input_on_both_entry_points() {
+        let reject = |task: &Value| {
+            assert!(find_terms(task).is_err(), "{task}");
+            assert_eq!(validate("browser_run", task), Err("invalid_arguments"));
+            assert_eq!(
+                validate("start_task", &json!({"request":task})),
+                Err("invalid_arguments")
+            );
+        };
+        let mut task = request()["request"].clone();
+        for invalid in [
+            Value::Null,
+            json!(["price"]),
+            json!(true),
+            json!(1),
+            json!({}),
+            json!(""),
+            json!("\u{feff} "),
+            json!("|a"),
+            json!("a|"),
+            json!("a| \u{a0} |b"),
+            json!("a\nb"),
+            json!("x\u{0}"),
+            json!("x\u{7f}"),
+            json!("\u{85}x"),
+            json!("a|a|a|a|a|a|a|a|a"),
+            json!("🌍".repeat(81)),
+            json!(format!("x{}y", " ".repeat(79))),
+            json!(format!("{}x", " ".repeat(512))),
+        ] {
+            task["find"] = invalid;
+            reject(&task);
+        }
+        task["find"] = json!("price");
+        task["extract"] = json!({"mode":"text"});
+        reject(&task);
     }
 
     #[test]

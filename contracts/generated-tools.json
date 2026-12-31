@@ -214,6 +214,13 @@
               "title": "Visual",
               "type": "boolean"
             },
+            "find": {
+              "description": "After browser actions, search the loaded document for 1–8 case-insensitive literal substrings separated by |, e.g. price | shipping. Each trimmed term must contain 1–80 characters. Control characters and combining find with extract are invalid. The model provider may receive matching offscreen text and surrounding context, including signed-in content in existing Chrome. Matches guide decisions and do not verify completion.",
+              "maxLength": 512,
+              "minLength": 1,
+              "title": "Find",
+              "type": "string"
+            },
             "extract": {
               "$ref": "#/$defs/ExtractRequest",
               "description": "Read one page into a bounded version 1 page_extract artifact without model calls. Requires empty values and visual=false."

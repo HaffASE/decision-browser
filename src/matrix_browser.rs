@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 #[path = "matrix_browser/batch_qualification.rs"]
 pub(super) mod batch_qualification;
+#[path = "matrix_browser/find.rs"]
+mod find;
 #[path = "matrix_browser/guarded_forms.rs"]
 mod guarded_forms;
 
@@ -398,6 +400,8 @@ pub struct MatrixPage {
     world_loader: Option<String>,
     observed_url: String,
     observed_choices: Vec<Value>,
+    observed_loading: bool,
+    find: find::Find,
     navigation_goal: String,
     task_scope: bool,
     background_focus_emulation_unavailable: bool,
@@ -875,6 +879,8 @@ fn run_existing_endpoint_with_access<T>(
             world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
+            observed_loading: false,
+            find: find::Find::default(),
             navigation_goal: String::new(),
             task_scope: true,
             background_focus_emulation_unavailable,
@@ -1034,6 +1040,8 @@ fn run_page_with_access<T>(
             world_loader: None,
             observed_url: String::new(),
             observed_choices: Vec::new(),
+            observed_loading: false,
+            find: find::Find::default(),
             navigation_goal: navigation.map_or_else(String::new, |nav| nav.goal.to_owned()),
             task_scope,
             background_focus_emulation_unavailable: false,
@@ -2071,6 +2079,16 @@ impl MatrixPage {
         }
     }
 
+    pub(crate) fn content_pending(&self) -> bool {
+        self.observed_loading
+            || self.cdp.confirm_snapshot_after.is_some()
+            || !self.cdp.network_idle()
+            || self
+                .world_loader
+                .as_deref()
+                .is_some_and(|loader| self.cdp.pending_reads.pending(loader))
+    }
+
     pub(crate) fn observation_context(&self) -> Option<(i64, &str)> {
         // Chrome may reuse numeric isolated-world IDs when the renderer changes.
         self.world.zip(self.world_loader.as_deref())
@@ -2117,6 +2135,7 @@ impl MatrixPage {
     ) -> BrowserResult<Option<ActionApproval>> {
         self.action_approval = None;
         guard()?;
+        self.check_find_binding(guard)?;
         if matches!(operation, "wait" | "scroll") {
             return Ok(None);
         }
@@ -2190,6 +2209,7 @@ impl MatrixPage {
                 self.timings.observe += started.elapsed();
                 observed?;
             }
+            self.check_find_binding(guard)?;
             self.validate_action_identity(approval, guard)?;
             self.action_approval = Some(approval.clone());
             Ok(())
@@ -2346,7 +2366,10 @@ impl MatrixPage {
         } else {
             format!("{OBSERVE}({goal})")
         };
-        let mut state = self.eval_until(&expression, self.cdp.deadline, guard)?;
+        let mut state = self.observe_with_find(&expression, guard)?;
+        // The signal only gates optional advice. Keep the snapshot and wire format stable.
+        self.observed_loading =
+            state.as_object_mut().and_then(|v| v.remove("loading")) == Some(Value::Bool(true));
         if self.strict_forms {
             self.submit_targets = serde_json::from_value(
                 state
@@ -2575,7 +2598,7 @@ impl MatrixPage {
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<()> {
         if let Some(expression) = expression
-            && self.eval_until(expression, deadline, guard)? != true
+            && !self.input_condition_holds(expression, deadline, guard)?
         {
             return Err(failure("target semantics changed after snapshot"));
         }
@@ -3143,6 +3166,7 @@ impl MatrixPage {
     fn prepare_navigation_scroll(
         &mut self,
         target: &str,
+        find: Option<&str>,
         guard: &dyn Fn() -> BrowserResult<()>,
     ) -> BrowserResult<Option<UiProbe>> {
         let deadline = self
@@ -3160,6 +3184,7 @@ impl MatrixPage {
                 continue;
             }
             let probe = self.prepare_ui_probe("scroll", target, guard)?;
+            self.check_action_precondition(find, deadline, guard)?;
             if !self.navigation_frame_matches(deadline, guard)? {
                 return Err(failure("document changed before input"));
             }
@@ -3248,8 +3273,10 @@ impl MatrixPage {
             Instant::now() + COMMAND_TIMEOUT,
             guard,
         )?;
+        let find = self.find_condition(guard)?;
+        self.check_action_precondition(find.as_deref(), Instant::now() + COMMAND_TIMEOUT, guard)?;
         if navigation_scroll {
-            probe = self.prepare_navigation_scroll(target, guard)?;
+            probe = self.prepare_navigation_scroll(target, find.as_deref(), guard)?;
         }
         let native_submit_guard = self.install_native_submit_guard(
             operation,
@@ -3266,6 +3293,22 @@ impl MatrixPage {
                 "(({original}) && globalThis.__matrixNativeSubmitGuard?.blocked === false)"
             ));
         }
+        // Keep the submit listener scoped to the form. Combine its live veto
+        // with the search binding for every subsequent input check.
+        let combined = match (&find, &action_precondition) {
+            (Some(search), Some(action)) => Some(format!("({search}) && ({action})")),
+            _ => None,
+        };
+        let input_check = combined
+            .as_deref()
+            .or(find.as_deref())
+            .or(action_precondition.as_deref());
+        // The outer check already verified CDP host descriptors. Inline native
+        // activation and selection run synchronously without a descriptor sink.
+        let inline = input_check
+            .filter(|_| find.is_some())
+            .map(|check| format!("((hosts) => ({check}))()"));
+        let inline_check = inline.as_deref().or(action_precondition.as_deref());
         let result = (|| {
             match operation {
                 "wait" => {
@@ -3383,6 +3426,11 @@ impl MatrixPage {
                                 {
                                     return Err(failure("target semantics changed after snapshot"));
                                 }
+                                page.check_action_precondition(
+                                    find.as_deref(),
+                                    Instant::now() + COMMAND_TIMEOUT,
+                                    guard,
+                                )?;
                                 // Focus can move while the frame check is in flight.
                                 let generated = matches!(
                                     precondition,
@@ -3437,7 +3485,7 @@ impl MatrixPage {
                             let desired = serde_json::to_string(
                                 value.ok_or_else(|| failure("select value missing"))?,
                             )?;
-                            let form_check = action_precondition.as_deref().unwrap_or("true");
+                            let form_check = inline_check.unwrap_or("true");
                             let strict = self.strict_forms;
                             let option_match = if precondition.is_some() {
                                 "o.value===v"
@@ -3470,7 +3518,7 @@ impl MatrixPage {
                         ))? != true
                         {
                             self.input_started = false;
-                            return Err(failure(if action_precondition.is_some() {
+                            return Err(failure(if input_check.is_some() {
                                 "target semantics changed after snapshot"
                             } else {
                                 "select option is absent or ambiguous"
@@ -3489,7 +3537,7 @@ impl MatrixPage {
                                 self.validate_action_identity(approval, guard)?;
                             }
                             self.check_action_precondition(
-                                action_precondition.as_deref(),
+                                input_check,
                                 Instant::now() + COMMAND_TIMEOUT,
                                 guard,
                             )?;
@@ -3530,7 +3578,7 @@ impl MatrixPage {
                                 &element,
                                 &geometry_expression,
                                 &observed_geometry,
-                                action_precondition.as_deref(),
+                                inline_check,
                                 guard,
                             )?;
                         }
@@ -3542,12 +3590,12 @@ impl MatrixPage {
                                     page.settle_before_pointer(
                                         &geometry_expression,
                                         &geometry,
-                                        action_precondition.as_deref(),
+                                        input_check,
                                         guard,
                                     )
                                 } else {
                                     page.check_action_precondition(
-                                        action_precondition.as_deref(),
+                                        input_check,
                                         Instant::now() + COMMAND_TIMEOUT,
                                         guard,
                                     )
@@ -4188,6 +4236,8 @@ mod tests {
                 world_loader: None,
                 observed_url: String::new(),
                 observed_choices: Vec::new(),
+                observed_loading: false,
+                find: find::Find::default(),
                 navigation_goal: String::new(),
                 task_scope: true,
                 background_focus_emulation_unavailable: false,
@@ -4549,6 +4599,8 @@ mod tests {
             world_loader: None,
             observed_url: format!("{ORIGIN}/"),
             observed_choices: Vec::new(),
+            observed_loading: false,
+            find: find::Find::default(),
             navigation_goal: String::new(),
             task_scope: true,
             background_focus_emulation_unavailable: false,
@@ -6637,7 +6689,16 @@ mod tests {
                     )?;
                     assert_eq!(window["windowId"], task_window["windowId"]);
                     for step in 0..3 {
+                        page.clear_find_binding();
+                        if fallback && step == 1 {
+                            page.enable_find(&["Count".to_owned()]);
+                        }
                         let snapshot = page.snapshot()?;
+                        if fallback && step > 0 {
+                            let result = page.find_observation().expect("counter search").clone();
+                            assert!(!result["matches"].as_array().unwrap().is_empty());
+                            page.bind_find(&result);
+                        }
                         let button = snapshot["choices"]
                             .as_array()
                             .unwrap()
@@ -9076,3 +9137,11 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "find_browser_tests.rs"]
+mod find_browser_tests;
+
+#[cfg(test)]
+#[path = "find_performance.rs"]
+mod find_performance;

@@ -1,3 +1,6 @@
+mod find_after_action;
+mod scroll_wait;
+
 use super::{Client, chrome_executable};
 use decision_browser_rust_cdp::matrix_fixtures;
 use serde_json::{Value, json};

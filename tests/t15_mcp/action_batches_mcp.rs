@@ -70,6 +70,30 @@ fn selected(adapter: &Adapter) -> Vec<String> {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn find_keeps_each_field_and_submission_a_separate_decision() {
+    let (page, mut task) = fields(2, "");
+    task["find"] = json!("Pending");
+    let adapter = prefer_batch();
+    let mut client = client(&adapter, "mixed");
+    let result = run(&mut client, task, &[]);
+    assert_verified(&mut client, &result);
+    let calls = adapter.decisions.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0]["request"]["state"]["page"].get("find").is_none());
+    for call in &calls[1..] {
+        let shown = &call["request"]["state"]["page"]["find"];
+        assert_eq!(shown["scope"], "loaded_document");
+        assert_eq!(shown["matches"][0]["text"], "Pending");
+    }
+    assert!(calls[2]["selected"].as_str().unwrap().contains("Save"));
+    assert_eq!(
+        *page.events.lock().unwrap(),
+        [json!(["/save", "f0=privateMarker0&f1=privateMarker1"])]
+    );
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn fields_preserve_steps_and_require_an_explicit_submit() {
     for (mode, n, calls) in [
         ("off", 2, 3),

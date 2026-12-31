@@ -48,6 +48,33 @@ unverified, and confirmed tasks pause before navigation. Read the
 [workflow contract](mcp-tool-metadata.md#two-workflows) for the 60-second handback
 and cancellation rules.
 
+## Post-action search fixtures
+
+Run the [`find` contract](mcp-tool-metadata.md#find-after-actions),
+admission and browser regressions with a sandboxed Chrome installation.
+
+```sh
+cargo test --locked --lib find_ -- --include-ignored --test-threads=1
+cargo test --locked --test product_mcp find_ -- --include-ignored --test-threads=1
+cargo test --locked --lib scroll_wait -- --test-threads=1
+cargo test --locked --test product_mcp scroll_wait:: -- --ignored --test-threads=1
+```
+
+Check the executed test counts. The local tests cover validation, keyed
+startup, scope disclosure, privacy and post-action observations. The scroll
+tests cover a delayed update, a pending fetch without a loading
+indicator started on the first, second or third scroll after unchanged waits, including
+a request that starts after a repeated wait was excluded,
+an XHR followed by two fresh waits, an expanding feed and a virtualized
+table with recycled rows. A scripted provider also follows the scroll hint
+to a distant row after the first wait-wait-scroll sequence and uses the
+last available decision for the selection. Other fixtures check table
+header changes, preserve matching headers by default, and exercise the
+experimental compact format separately. Radio tests compare guidance
+across both button orders, two equivalent conditional goals and an
+ordinary delivery choice. Measuring changes in
+token use and task success requires separate provider measurements.
+
 ## Page extraction fixtures
 
 Run the contract and artifact-encoding checks without Chrome:

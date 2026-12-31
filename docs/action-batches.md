@@ -20,6 +20,10 @@ admission policy stay unchanged.
 | `fields` | Also offers groups of supplied fields | Fresh model choice |
 | `mixed` | Also offers native filter groups | Fresh model choice |
 
+Tasks with an explicit `find` query keep individual decisions so the model
+can inspect fresh matches after each action. Strict submission checks still
+apply in `strict`, `fields` and `mixed` modes.
+
 For example, start a new server with `DECISION_BROWSER_ACTION_BATCHES=fields decision-browser serve --admission task_scope`.
 The selected non-default mode appears on stderr. A page, task or provider
 response cannot change it. To stop offering groups, drain or cancel current
