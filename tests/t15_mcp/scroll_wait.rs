@@ -421,7 +421,7 @@ fn static_page_can_continue_after_the_first_wait_wait_scroll() {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
-fn conditional_radio_choice_keeps_the_same_advice_across_order_and_goal_changes() {
+fn radio_choice_keeps_the_same_advice_across_order_and_goal_changes() {
     let air = r#"<label><input type="radio" name="ship" onchange="document.querySelector('#status').textContent='Complete'">Air</label>"#;
     let ground = r#"<label><input type="radio" name="ship">Ground</label>"#;
     let mut guidance = None;
@@ -452,10 +452,6 @@ fn conditional_radio_choice_keeps_the_same_advice_across_order_and_goal_changes(
             );
             let state = &calls[1]["request"]["state"]["page"];
             assert!(state["find"]["matches"].to_string().contains("Saturday"));
-            if goal == "Choose the earlier delivery." {
-                assert!(state.get("choice_guidance").is_none());
-                continue;
-            }
             let advice = state["choice_guidance"].as_str().unwrap();
             assert_eq!(guidance.get_or_insert_with(|| advice.to_owned()), advice);
             assert!(!advice.contains("Air") && !advice.contains("Ground"));

@@ -104,10 +104,9 @@ chooses a replacement action. Detected loading preserves Wait and resets
 the sequence. A delayed update without any observable loading signal
 may still look idle.
 
-For an explicit conditional goal (such as “if … otherwise” or “если …
-иначе”), the model can receive a reminder to verify the condition against
-page facts after an action exposes multiple radio options on a scrollable
-page. A missing detail alone cannot establish that a condition is false.
+After an action exposes multiple radio options on a scrollable page, the
+model can receive a reminder to verify conditional choices against the
+facts. A missing detail alone cannot establish that a condition is false.
 
 Check that `tools/list` advertises `find` before using it. With `start_task`,
 place `find` inside `request`. Review the [search limits](mcp-tool-metadata.md#find-after-actions)

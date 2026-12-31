@@ -1,4 +1,4 @@
-((terms, viewportOnly = false, hosts, compactTables = true) => {
+((terms, viewportOnly = false, hosts, compactTables = false) => {
   // A separate read-only pass. Never install a resolver or assign a control ID.
   const MAX_NODES = 10000;
   const MAX_DEPTH = 128;

@@ -31,7 +31,7 @@ const chrome = realpathSync(process.env.DECISION_BROWSER_CHROME);
 const path = name => join(args.out, name);
 const write = (name, text) => writeFileSync(path(name), text);
 const prior = args.manifest && JSON.parse(readFileSync(args.manifest, 'utf8'));
-const variant = args.variant ?? prior?.variant ?? 'all';
+const variant = args.variant ?? prior?.variant ?? 'wait';
 assert(variants.includes(variant), 'invalid experiment variant');
 const manifest = {
   variant,

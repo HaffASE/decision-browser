@@ -69,8 +69,10 @@ an XHR followed by two fresh waits, an expanding feed and a virtualized
 table with recycled rows. A scripted provider also follows the scroll hint
 to a distant row after the first wait-wait-scroll sequence and uses the
 last available decision for the selection. Other fixtures check table
-header changes and compare the guidance for both radio button orders
-and two equivalent wordings of a conditional choice. Measuring changes in
+header changes, preserve matching headers by default, and exercise the
+experimental compact format separately. Radio tests compare guidance
+across both button orders, two equivalent conditional goals and an
+ordinary delivery choice. Measuring changes in
 token use and task success requires separate provider measurements.
 
 ## Page extraction fixtures

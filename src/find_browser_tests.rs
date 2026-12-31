@@ -501,7 +501,11 @@ fn find_pairs_columns_only_on_matching_unambiguous_rows() -> BrowserResult<()> {
                 <tr><td>Hill</td><td>Tuesday</td><td>32 seats</td><td>No</td><td>Yes</td></tr>
                 </tbody></table>`; true"#,
         )?;
-        let result = search(page, &["Tuesday", "projector"])?;
+        let default_result = search(page, &["Tuesday", "projector"])?;
+        let collector = include_str!("../assets/find_observation.js");
+        let result = page.eval(&format!(
+            "({collector})(['Tuesday','projector'],false,undefined,true)"
+        ))?;
         assert_eq!(
             texts(&result),
             [
@@ -515,20 +519,20 @@ fn find_pairs_columns_only_on_matching_unambiguous_rows() -> BrowserResult<()> {
                 .unwrap()
                 .contains("28 seats | Yes | No")
         );
-        let collector = include_str!("../assets/find_observation.js");
-        let legacy = page.eval(&format!(
-            "({collector})(['Tuesday','projector'],false,undefined,false)"
-        ))?;
         let header = "Room | Day | Seats | Projector | Audio";
         let rows = texts(&result);
-        assert_eq!(texts(&legacy), [rows[0], header, rows[1]]);
-        assert_eq!(result["coverage"], legacy["coverage"]);
-        assert_eq!(result["truncated"], legacy["truncated"]);
+        assert_eq!(texts(&default_result), [rows[0], header, rows[1]]);
+        assert_eq!(result["coverage"], default_result["coverage"]);
+        assert_eq!(result["truncated"], default_result["truncated"]);
         // Matching a header alone must never manufacture matches in its data rows.
-        let only = page.eval(&format!("({collector})(['projector'])"))?;
+        let only = page.eval(&format!(
+            "({collector})(['projector'],false,undefined,true)"
+        ))?;
         assert_eq!(texts(&only), [header]);
         // Reformatting cannot erase the only occurrence of a literal.
-        let spanning = page.eval(&format!("({collector})(['Tuesday','Room | Day'])"))?;
+        let spanning = page.eval(&format!(
+            "({collector})(['Tuesday','Room | Day'],false,undefined,true)"
+        ))?;
         assert_eq!(texts(&spanning), [rows[0], header, rows[1]]);
         // Even when only the first row fits, a change to its header must invalidate it.
         let shown = json!({"coverage":"complete","truncated":true,
@@ -565,7 +569,9 @@ fn find_pairs_columns_only_on_matching_unambiguous_rows() -> BrowserResult<()> {
             "const copy = document.querySelector('table').cloneNode(true);
              copy.querySelector('tbody').remove(); document.body.append(copy); true",
         )?;
-        let independent = page.eval(&format!("({collector})(['screen','Tuesday'])"))?;
+        let independent = page.eval(&format!(
+            "({collector})(['screen','Tuesday'],false,undefined,true)"
+        ))?;
         assert_eq!(
             texts(&independent)
                 .iter()

@@ -69,7 +69,9 @@ For the primary C versus A comparison, equally weight the three models' relative
 The measurement binary accepts an independent variant in addition to the
 A/B/C search arm. Use the same scenarios, seeds, models, arm and budgets,
 and a separate output directory per variant. Compare each change against
-`baseline`. The default `all` run measures their combined behavior.
+`baseline`. The default `wait` matches ordinary builds. Table compaction
+and conditional-only reminders are experimental. Select `all` explicitly
+to measure their combined behavior with wait recovery.
 
 | Driver option | Change relative to b49704d |
 |---|---|
@@ -92,3 +94,28 @@ the recovery sequence. Use the Chrome tests in [verification](verification.md)
 to exercise wait suppression and pending responses. For model comparisons,
 count whether the second idle wait was offered, actual next actions, later
 wait pairs, limits, calls, tokens and verified choices with evidence.
+
+### Why wait is the default
+
+In the 36-scenario comparison at `7a91742`, each of the three models ran
+three rounds in each search arm. Across 972 paired attempts, `wait`
+increased verified choices with the target text shown from 600 to 635.
+Immediate back-to-back waits after two recovery scrolls fell from 228 to
+6. All six were viewport searches on `table-rain`. The next viewport
+introduced a match without the target value. A changed result resets
+recovery so the model can assess new evidence.
+
+Keep the other two changes isolated for follow-up measurements.
+
+- Jev returned UNABLE on all three `table-capacity` trials with and without
+  table compaction in arm C. Test an explicit minimum capacity in a separate
+  fixture while keeping the original wording as a control.
+- On Luna in arm C, `conditions` achieved 81/108 verified choices versus
+  78/108 for baseline. With all changes it scored 75/108. The six losses
+  relative to `conditions` were on `table-stock` and `table-rain`.
+  Test `tables` alone on Luna and vary row order independently of button
+  order before attributing the losses to header removal.
+
+These hosted results were collected separately from the scripted fixture.
+The pages revealed static content. Use the pending-response Chrome tests
+to check that actual loading still permits waiting.
