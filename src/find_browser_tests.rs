@@ -27,6 +27,52 @@ fn texts(observation: &Value) -> Vec<&str> {
 
 #[test]
 #[ignore = "requires installed sandboxed Chrome"]
+fn find_keeps_sort_and_leading_entries_under_the_shared_metadata_limit() -> BrowserResult<()> {
+    with_page(|page| {
+        page.eval(
+            r#"const wrap = x => '<div class="layout">'.repeat(10) + x + '</div>'.repeat(10);
+               document.body.innerHTML = wrap('<button>Sort by: Recently updated</button>') +
+                 [1,2,3,4,5].map(i => wrap('<p>Project ' + i + ' updated</p>')).join('');
+               true"#,
+        )?;
+        let observed = search(page, &["Sort by", "Project"])?;
+        assert_eq!(
+            texts(&observed),
+            [
+                "Sort by: Recently updated",
+                "Project 1 updated",
+                "Project 2 updated",
+                "Project 3 updated",
+                "Project 4 updated"
+            ]
+        );
+        assert_eq!(observed["truncated"], true);
+        page.bind_find(&observed);
+        page.eval("document.querySelector('button').textContent='Sort by: Stars'; true")?;
+        assert!(!page.find_is_current(&|| Ok(()))?);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn find_rejects_over_budget_metadata_including_escaped_attributes() -> BrowserResult<()> {
+    with_page(|page| {
+        page.eval(
+            r#"document.body.innerHTML = '<div>'.repeat(20) + 'Project entry' + '</div>'.repeat(20);
+               for (const el of document.querySelectorAll('div'))
+                 el.dataset.note = String.fromCharCode(1).repeat(320);
+               true"#,
+        )?;
+        page.enable_find(&["project".to_owned()]);
+        page.snapshot()?;
+        assert!(page.find_observation().is_none());
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
 fn find_keeps_a_distant_price_even_if_the_heading_also_matches() -> BrowserResult<()> {
     with_page(|page| {
         page.eval(
