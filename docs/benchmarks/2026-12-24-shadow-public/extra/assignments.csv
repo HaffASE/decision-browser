@@ -1,0 +1,11 @@
+task,site_type,depth,arm,pair,status,verified,calls,steps,predictions,disagreements,prefix,full,seed_accepted,reason
+github-issue,public,1,R,0,verification_failed,0,1,0,,,,,0,no_target
+github-issue,public,1,A,1,skipped,,,,,,,,,previous_failure
+github-issue,public,1,S,1,skipped,,,,0,0,0,0,,previous_failure
+github-issue,public,1,S,2,skipped,,,,0,0,0,0,,previous_failure
+github-issue,public,1,A,2,skipped,,,,,,,,,previous_failure
+catalog-ten,demo,10,R,0,verified,1,10,10,,,,,1,
+catalog-ten,demo,10,A,1,verified,1,10,10,,,,,,
+catalog-ten,demo,10,S,1,verified,1,10,10,10,0,10,1,,
+catalog-ten,demo,10,S,2,verified,1,10,10,10,0,10,1,,
+catalog-ten,demo,10,A,2,verified,1,10,10,,,,,,
