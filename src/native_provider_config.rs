@@ -783,15 +783,11 @@ mod tests {
     #[cfg(unix)]
     impl ProfileFixture {
         fn new() -> Self {
-            let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-                "provider-write-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir(&root).unwrap();
+            let root = crate::temp_dir::create_in(
+                &std::env::temp_dir().canonicalize().unwrap(),
+                "provider-write",
+            )
+            .unwrap();
             let path = root.join("private/provider.json");
             let env = env(&[("DECISION_BROWSER_CONFIG_FILE", path.to_str().unwrap())]);
             Self { root, path, env }

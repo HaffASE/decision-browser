@@ -336,14 +336,7 @@ struct Workspace(PathBuf);
 
 impl Workspace {
     fn new() -> Result<Self> {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u32;
-        let path = PathBuf::from("/tmp").join(format!("du{}-{nonce:x}", std::process::id()));
-        fs::create_dir(&path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
-        }
+        let path = crate::temp_dir::create_in(Path::new("/tmp"), "du")?;
         Ok(Self(path))
     }
 }

@@ -1423,13 +1423,12 @@ fn t15_rail_prepares_both_stations_before_model_choice() {
 
 fn select_after_unable(policy: &'static str, changed_control: bool) {
     let fixture = matrix_fixtures::start_product("select").unwrap();
-    let temporary = std::path::Path::new(if cfg!(target_os = "macos") {
+    let base = std::path::Path::new(if cfg!(target_os = "macos") {
         "/private/tmp"
     } else {
         "/tmp"
-    })
-    .join(format!("t15select-unable-{}", std::process::id()));
-    std::fs::create_dir(&temporary).unwrap();
+    });
+    let temporary = crate::temp_dir::create_in(base, "t15select-unable").unwrap();
     let browser_directory = temporary.clone();
     let fixture_url = fixture.url.clone();
     let mut calls = 0;

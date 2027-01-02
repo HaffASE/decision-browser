@@ -333,15 +333,8 @@ mod tests {
 
     impl ProjectPolicy {
         fn new() -> Self {
-            let path = env::temp_dir().join(format!(
-                "decision-browser-policy-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir(&path).unwrap();
+            let path =
+                crate::temp_dir::create_in(&env::temp_dir(), "decision-browser-policy").unwrap();
             let path = path.canonicalize().unwrap();
             let directory = path.join(".codex");
             std::fs::create_dir(&directory).unwrap();
