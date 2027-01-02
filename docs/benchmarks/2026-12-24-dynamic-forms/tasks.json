@@ -1,0 +1,2985 @@
+{
+  "noaa": {
+    "request": {
+      "goal": "Set the sunrise calculator to \"Boston, MA\". Turn daylight saving time to \"Yes\". Let the city set its own coordinates and time zone. Keep the date as it is. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://gml.noaa.gov/grad/solcalc/sunrise.html",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://gml.noaa.gov/grad/solcalc/sunrise.html"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "Boston, MA"
+        ],
+        [
+          5,
+          "Yes"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "Boston, MA"
+        ],
+        [
+          5,
+          "label",
+          "Yes"
+        ],
+        [
+          1,
+          "value",
+          "42"
+        ],
+        [
+          2,
+          "value",
+          "21"
+        ],
+        [
+          3,
+          "value",
+          "0"
+        ],
+        [
+          4,
+          "value",
+          "5"
+        ],
+        [
+          6,
+          "value",
+          "71"
+        ],
+        [
+          7,
+          "value",
+          "3"
+        ],
+        [
+          8,
+          "value",
+          "0"
+        ]
+      ],
+      "witness": [
+        [
+          1,
+          "value",
+          "42"
+        ],
+        [
+          4,
+          "value",
+          "5"
+        ],
+        [
+          6,
+          "value",
+          "71"
+        ]
+      ],
+      "keep": [
+        9,
+        10,
+        11
+      ]
+    }
+  },
+  "free": {
+    "request": {
+      "goal": "Switch the unit converter to \"Temperature\". Set it to convert from \"Kelvin (K)\" to \"Celsius (°C)\". Leave the number blank. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://freetoolpoint.com/tools/unit-converter.html",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://freetoolpoint.com/tools/unit-converter.html"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "Temperature"
+        ],
+        [
+          1,
+          "Kelvin (K)"
+        ],
+        [
+          3,
+          "Celsius (°C)"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "Temperature"
+        ],
+        [
+          1,
+          "label",
+          "Kelvin (K)"
+        ],
+        [
+          3,
+          "label",
+          "Celsius (°C)"
+        ]
+      ],
+      "witness": [
+        [
+          1,
+          "options",
+          "Celsius (°C)|Fahrenheit (°F)|Kelvin (K)"
+        ],
+        [
+          3,
+          "options",
+          "Celsius (°C)|Fahrenheit (°F)|Kelvin (K)"
+        ]
+      ],
+      "keep": [
+        2
+      ]
+    }
+  },
+  "bike2": {
+    "request": {
+      "goal": "In the bicycle gear table choose \"60\" in the first chainring dropdown and let the page sort the pair. Then choose \"9\" in the first sprocket dropdown. Keep the other sprocket as it was. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.bikecalc.com/archives/gear-ratios.html",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.bikecalc.com/archives/gear-ratios.html"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "60"
+        ],
+        [
+          2,
+          "9"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "56"
+        ],
+        [
+          1,
+          "label",
+          "60"
+        ],
+        [
+          2,
+          "label",
+          "9"
+        ]
+      ],
+      "witness": [
+        [
+          1,
+          "label",
+          "60"
+        ]
+      ],
+      "keep": [
+        3
+      ]
+    }
+  },
+  "m2": {
+    "request": {
+      "goal": "Set up a conversion from \"kilometer\" to \"feet\". Allow the converter to fill in the default quantity of one and show the result automatically. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.onlineconversion.com/length_common.htm",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.onlineconversion.com/length_common.htm"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          1,
+          "kilometer"
+        ],
+        [
+          2,
+          "feet"
+        ]
+      ],
+      "end": [
+        [
+          1,
+          "label",
+          "kilometer"
+        ],
+        [
+          2,
+          "label",
+          "feet"
+        ],
+        [
+          0,
+          "value",
+          "1"
+        ],
+        [
+          3,
+          "value",
+          "1 kilometer = 3 280.839 895 feet"
+        ]
+      ],
+      "witness": [
+        [
+          0,
+          "value",
+          "1"
+        ],
+        [
+          3,
+          "value",
+          "1 kilometer = 3 280.839 895 feet"
+        ]
+      ],
+      "keep": [
+        4
+      ]
+    }
+  },
+  "pace": {
+    "request": {
+      "goal": "In the main pace calculator pick the \"10K\" event. Let the page set the distance and unit automatically. Leave the time and the splits below unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.calculator.net/pace-calculator.html",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.calculator.net/pace-calculator.html"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          3,
+          "10K"
+        ]
+      ],
+      "end": [
+        [
+          3,
+          "label",
+          "10K"
+        ],
+        [
+          1,
+          "value",
+          "10"
+        ],
+        [
+          2,
+          "label",
+          "Kilometers"
+        ]
+      ],
+      "witness": [
+        [
+          1,
+          "value",
+          "10"
+        ],
+        [
+          2,
+          "label",
+          "Kilometers"
+        ]
+      ],
+      "keep": [
+        0,
+        6,
+        7,
+        8
+      ]
+    }
+  },
+  "kin": {
+    "request": {
+      "goal": "Choose Weight and convert from Pound to Ounce. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.kinsutools.com/tools/utility/unit-converter",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.kinsutools.com/tools/utility/unit-converter"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "Weight"
+        ],
+        [
+          2,
+          "Pound"
+        ],
+        [
+          3,
+          "Ounce"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "Weight"
+        ],
+        [
+          2,
+          "label",
+          "Pound"
+        ],
+        [
+          3,
+          "label",
+          "Ounce"
+        ],
+        [
+          2,
+          "options",
+          "Kilogram|Gram|Milligram|Pound|Ounce|Tonne"
+        ],
+        [
+          3,
+          "options",
+          "Kilogram|Gram|Milligram|Pound|Ounce|Tonne"
+        ]
+      ],
+      "witness": [
+        [
+          2,
+          "options",
+          "Kilogram|Gram|Milligram|Pound|Ounce|Tonne"
+        ],
+        [
+          3,
+          "options",
+          "Kilogram|Gram|Milligram|Pound|Ounce|Tonne"
+        ]
+      ],
+      "keep": [
+        1
+      ]
+    }
+  },
+  "stash": {
+    "request": {
+      "goal": "Choose \"Time\" and convert from \"Hour (h)\" to \"Minute (min)\". Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://openappstash.com/apps/unit-converter/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://openappstash.com/apps/unit-converter/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "Time"
+        ],
+        [
+          1,
+          "Hour (h)"
+        ],
+        [
+          2,
+          "Minute (min)"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "Time"
+        ],
+        [
+          1,
+          "label",
+          "Hour (h)"
+        ],
+        [
+          2,
+          "label",
+          "Minute (min)"
+        ],
+        [
+          1,
+          "options",
+          "Nanosecond (ns)|Microsecond (µs)|Millisecond (ms)|Second (s)|Minute (min)|Hour (h)|Day (d)|Week (wk)|Month (≈30.4375 d) (mo)|Year (≈365.25 d) (yr)|Decade (dec)|Century (c)"
+        ],
+        [
+          2,
+          "options",
+          "Nanosecond (ns)|Microsecond (µs)|Millisecond (ms)|Second (s)|Minute (min)|Hour (h)|Day (d)|Week (wk)|Month (≈30.4375 d) (mo)|Year (≈365.25 d) (yr)|Decade (dec)|Century (c)"
+        ],
+        [
+          4,
+          "value",
+          "6,000"
+        ]
+      ],
+      "witness": [
+        [
+          1,
+          "options",
+          "Nanosecond (ns)|Microsecond (µs)|Millisecond (ms)|Second (s)|Minute (min)|Hour (h)|Day (d)|Week (wk)|Month (≈30.4375 d) (mo)|Year (≈365.25 d) (yr)|Decade (dec)|Century (c)"
+        ],
+        [
+          2,
+          "options",
+          "Nanosecond (ns)|Microsecond (µs)|Millisecond (ms)|Second (s)|Minute (min)|Hour (h)|Day (d)|Week (wk)|Month (≈30.4375 d) (mo)|Year (≈365.25 d) (yr)|Decade (dec)|Century (c)"
+        ],
+        [
+          4,
+          "value",
+          "6,000"
+        ]
+      ],
+      "keep": [
+        3
+      ]
+    }
+  },
+  "si": {
+    "request": {
+      "goal": "Choose the \"4:3\" aspect ratio. Keep the width and let the tool calculate the height. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://siutil.com/aspect-calc/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://siutil.com/aspect-calc/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "4:3"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "4:3"
+        ],
+        [
+          1,
+          "value",
+          "4"
+        ],
+        [
+          2,
+          "value",
+          "3"
+        ],
+        [
+          4,
+          "value",
+          "1440"
+        ]
+      ],
+      "witness": [
+        [
+          1,
+          "value",
+          "4"
+        ],
+        [
+          2,
+          "value",
+          "3"
+        ],
+        [
+          4,
+          "value",
+          "1440"
+        ]
+      ],
+      "keep": [
+        3
+      ]
+    }
+  },
+  "doc": {
+    "request": {
+      "goal": "Convert from Kilometers (km) to Meters (m). Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.docuboxer.com/en/units",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.docuboxer.com/en/units"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          1,
+          "Kilometers (km)"
+        ],
+        [
+          3,
+          "Meters (m)"
+        ]
+      ],
+      "end": [
+        [
+          1,
+          "label",
+          "Kilometers (km)"
+        ],
+        [
+          3,
+          "label",
+          "Meters (m)"
+        ],
+        [
+          4,
+          "value",
+          "1000"
+        ]
+      ],
+      "witness": [
+        [
+          4,
+          "value",
+          "1000"
+        ]
+      ],
+      "keep": [
+        2
+      ]
+    }
+  },
+  "fix": {
+    "request": {
+      "goal": "Choose Volume and convert from US gallon to US pint. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://fixitwhy.com/unit-converter/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://fixitwhy.com/unit-converter/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "Volume"
+        ],
+        [
+          2,
+          "US gallon"
+        ],
+        [
+          3,
+          "US pint"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "Volume"
+        ],
+        [
+          2,
+          "label",
+          "US gallon"
+        ],
+        [
+          3,
+          "label",
+          "US pint"
+        ],
+        [
+          2,
+          "options",
+          "Liter|Milliliter|Cubic meter|US gallon|US quart|US pint|US cup|US fluid ounce|Cubic foot|Cubic inch"
+        ],
+        [
+          3,
+          "options",
+          "Liter|Milliliter|Cubic meter|US gallon|US quart|US pint|US cup|US fluid ounce|Cubic foot|Cubic inch"
+        ]
+      ],
+      "witness": [
+        [
+          2,
+          "options",
+          "Liter|Milliliter|Cubic meter|US gallon|US quart|US pint|US cup|US fluid ounce|Cubic foot|Cubic inch"
+        ],
+        [
+          3,
+          "options",
+          "Liter|Milliliter|Cubic meter|US gallon|US quart|US pint|US cup|US fluid ounce|Cubic foot|Cubic inch"
+        ]
+      ],
+      "keep": [
+        1
+      ]
+    }
+  },
+  "ws": {
+    "request": {
+      "goal": "Choose \"Other\" in the example dropdown so that the text field appears. Leave it blank and keep the checkbox choices unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://wsform.com/knowledgebase/create-an-other-option-using-conditional-logic/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://wsform.com/knowledgebase/create-an-other-option-using-conditional-logic/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          3,
+          "Other"
+        ]
+      ],
+      "end": [
+        [
+          3,
+          "label",
+          "Other"
+        ],
+        [
+          4,
+          "visible",
+          true
+        ]
+      ],
+      "witness": [
+        [
+          4,
+          "visible",
+          true
+        ]
+      ],
+      "keep": [
+        4,
+        5,
+        6,
+        7,
+        8
+      ]
+    }
+  },
+  "photo4": {
+    "request": {
+      "goal": "Select \"Super 35 (24.89 x 18.66mm)\" for the camera sensor, then select \"1.5x\" for the squeeze factor. Keep the focal length as it is. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://luminxel.com/lens-field-of-view-calculator/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://luminxel.com/lens-field-of-view-calculator/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          2,
+          "Super 35 (24.89 x 18.66mm)"
+        ],
+        [
+          5,
+          "1.5x"
+        ]
+      ],
+      "end": [
+        [
+          2,
+          "label",
+          "Super 35 (24.89 x 18.66mm)"
+        ],
+        [
+          5,
+          "label",
+          "1.5x"
+        ],
+        [
+          3,
+          "value",
+          "24.89"
+        ],
+        [
+          4,
+          "value",
+          "18.66"
+        ]
+      ],
+      "witness": [
+        [
+          3,
+          "value",
+          "24.89"
+        ],
+        [
+          4,
+          "value",
+          "18.66"
+        ]
+      ],
+      "keep": [
+        6
+      ]
+    }
+  },
+  "pizza": {
+    "request": {
+      "goal": "Choose \"New York Style\" for the dough. Let the recipe adjust the ingredients and keep the number of pizzas unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.pizza-universe.com/pizza-dough-calculator/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.pizza-universe.com/pizza-dough-calculator/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "New York Style"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "New York Style"
+        ],
+        [
+          2,
+          "value",
+          "280"
+        ],
+        [
+          3,
+          "value",
+          "63"
+        ],
+        [
+          4,
+          "value",
+          "2.5"
+        ],
+        [
+          5,
+          "value",
+          "0.2"
+        ],
+        [
+          6,
+          "value",
+          "2"
+        ]
+      ],
+      "witness": [
+        [
+          2,
+          "value",
+          "280"
+        ],
+        [
+          3,
+          "value",
+          "63"
+        ],
+        [
+          4,
+          "value",
+          "2.5"
+        ],
+        [
+          5,
+          "value",
+          "0.2"
+        ],
+        [
+          6,
+          "value",
+          "2"
+        ]
+      ],
+      "keep": [
+        1
+      ]
+    }
+  },
+  "south": {
+    "request": {
+      "goal": "Choose Miami as the city and select southwest as the direction the panel faces. Keep the panel length unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.aeroplanimetry.com/solar-panel-angle-calculator.html",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.aeroplanimetry.com/solar-panel-angle-calculator.html"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "Miami"
+        ],
+        [
+          3,
+          "southwest"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "Miami"
+        ],
+        [
+          3,
+          "label",
+          "southwest"
+        ],
+        [
+          2,
+          "value",
+          "27"
+        ],
+        [
+          6,
+          "value",
+          "27"
+        ]
+      ],
+      "witness": [
+        [
+          2,
+          "value",
+          "27"
+        ],
+        [
+          6,
+          "value",
+          "27"
+        ]
+      ],
+      "keep": [
+        4
+      ]
+    }
+  },
+  "layout": {
+    "request": {
+      "goal": "Choose A6 then select Landscape. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://gui.tw/en/print-layout-calculator/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://gui.tw/en/print-layout-calculator/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "A6"
+        ],
+        [
+          2,
+          "Landscape"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "A6"
+        ],
+        [
+          2,
+          "label",
+          "Landscape"
+        ],
+        [
+          4,
+          "value",
+          "148"
+        ],
+        [
+          5,
+          "value",
+          "105"
+        ]
+      ],
+      "witness": [
+        [
+          4,
+          "value",
+          "148"
+        ],
+        [
+          5,
+          "value",
+          "105"
+        ]
+      ],
+      "keep": [
+        1,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ]
+    }
+  },
+  "qa": {
+    "request": {
+      "goal": "Choose \"India\" for the country. When its cities appear, select \"Bengaluru\". Leave the role as it was. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://jstestingacademy.co.in/qa-demo/forms/dropdowns.html",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://jstestingacademy.co.in/qa-demo/forms/dropdowns.html"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          1,
+          "India"
+        ],
+        [
+          2,
+          "Bengaluru"
+        ]
+      ],
+      "end": [
+        [
+          1,
+          "label",
+          "India"
+        ],
+        [
+          2,
+          "label",
+          "Bengaluru"
+        ],
+        [
+          2,
+          "options",
+          "Select city|Chennai|Bengaluru|Mumbai|Delhi"
+        ]
+      ],
+      "witness": [
+        [
+          2,
+          "options",
+          "Select city|Chennai|Bengaluru|Mumbai|Delhi"
+        ]
+      ],
+      "keep": [
+        0
+      ]
+    }
+  },
+  "g3": {
+    "request": {
+      "goal": "Choose \"Mars (3.71 m/s²)\" then select \"50 m\". Use the presets and keep the initial speed unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://8gwifi.org/free-fall-calculator.jsp",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://8gwifi.org/free-fall-calculator.jsp"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "Mars (3.71 m/s²)"
+        ],
+        [
+          3,
+          "50 m"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "Mars (3.71 m/s²)"
+        ],
+        [
+          3,
+          "label",
+          "50 m"
+        ],
+        [
+          4,
+          "value",
+          "3.71"
+        ],
+        [
+          1,
+          "value",
+          "50"
+        ]
+      ],
+      "witness": [
+        [
+          4,
+          "value",
+          "3.71"
+        ],
+        [
+          1,
+          "value",
+          "50"
+        ]
+      ],
+      "keep": [
+        2,
+        5,
+        6,
+        7
+      ]
+    }
+  },
+  "ad4": {
+    "request": {
+      "goal": "Choose \"4:5 — Instagram Portrait\" as the platform preset. Keep the width in pixels unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://kitnax.com/tools/aspect-ratio",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://kitnax.com/tools/aspect-ratio"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "4:5 — Instagram Portrait"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "4:5 — Instagram Portrait"
+        ],
+        [
+          1,
+          "value",
+          "4"
+        ],
+        [
+          2,
+          "value",
+          "5"
+        ],
+        [
+          4,
+          "value",
+          "2400"
+        ]
+      ],
+      "witness": [
+        [
+          1,
+          "value",
+          "4"
+        ],
+        [
+          2,
+          "value",
+          "5"
+        ],
+        [
+          4,
+          "value",
+          "2400"
+        ]
+      ],
+      "keep": [
+        3
+      ]
+    }
+  },
+  "pizza2": {
+    "request": {
+      "goal": "Choose \"Sourdough starter\" as the yeast type and leave the dough ball count unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.superdevtools.com/calculators/pizza-dough-calculator",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.superdevtools.com/calculators/pizza-dough-calculator"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          7,
+          "Sourdough starter"
+        ]
+      ],
+      "end": [
+        [
+          7,
+          "label",
+          "Sourdough starter"
+        ],
+        [
+          10,
+          "value",
+          "20"
+        ]
+      ],
+      "witness": [
+        [
+          10,
+          "value",
+          "20"
+        ]
+      ],
+      "keep": [
+        1,
+        2
+      ]
+    }
+  },
+  "print5": {
+    "request": {
+      "goal": "Choose \"A5 (148 × 210 mm)\" as the paper preset. Let the form fill the trim width and height. Keep the bleed and image resolution unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://hammadsayed.com/print-size-and-bleed-calculator/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://hammadsayed.com/print-size-and-bleed-calculator/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "A5 (148 × 210 mm)"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "A5 (148 × 210 mm)"
+        ],
+        [
+          2,
+          "value",
+          "148"
+        ],
+        [
+          3,
+          "value",
+          "210"
+        ]
+      ],
+      "witness": [
+        [
+          2,
+          "value",
+          "148"
+        ],
+        [
+          3,
+          "value",
+          "210"
+        ]
+      ],
+      "keep": [
+        4,
+        5
+      ]
+    }
+  },
+  "w3more": {
+    "request": {
+      "goal": "Choose \"Front-end\" then select \"JavaScript\" then select \"Functions\". Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.w3schools.com/howto/tryhow_js_cascading_dropdown.htm",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.w3schools.com/howto/tryhow_js_cascading_dropdown.htm"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "Front-end"
+        ],
+        [
+          1,
+          "JavaScript"
+        ],
+        [
+          2,
+          "Functions"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "Front-end"
+        ],
+        [
+          1,
+          "label",
+          "JavaScript"
+        ],
+        [
+          2,
+          "label",
+          "Functions"
+        ],
+        [
+          1,
+          "options",
+          "Please select subject first|HTML|CSS|JavaScript"
+        ],
+        [
+          2,
+          "options",
+          "Please select topic first|Variables|Operators|Functions|Conditions"
+        ],
+        [
+          0,
+          "options",
+          "Select subject|Front-end|Back-end"
+        ]
+      ],
+      "witness": [
+        [
+          1,
+          "options",
+          "Please select subject first|HTML|CSS|JavaScript"
+        ],
+        [
+          2,
+          "options",
+          "Please select topic first|Variables|Operators|Functions|Conditions"
+        ]
+      ],
+      "keep": []
+    }
+  },
+  "room": {
+    "request": {
+      "goal": "Choose \"HD 720p (1280×720)\" then select \"Centimetres\" then select \"4:3 (Standard)\". Keep the diagonal unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.controlroomtools.com/resolution-aspect-calculator.html",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.controlroomtools.com/resolution-aspect-calculator.html"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          6,
+          "HD 720p (1280×720)"
+        ],
+        [
+          10,
+          "Centimetres"
+        ],
+        [
+          11,
+          "4:3 (Standard)"
+        ]
+      ],
+      "end": [
+        [
+          6,
+          "label",
+          "HD 720p (1280×720)"
+        ],
+        [
+          10,
+          "label",
+          "Centimetres"
+        ],
+        [
+          11,
+          "label",
+          "4:3 (Standard)"
+        ],
+        [
+          7,
+          "value",
+          "1280"
+        ],
+        [
+          8,
+          "value",
+          "720"
+        ]
+      ],
+      "witness": [
+        [
+          7,
+          "value",
+          "1280"
+        ],
+        [
+          8,
+          "value",
+          "720"
+        ]
+      ],
+      "keep": [
+        9
+      ]
+    }
+  },
+  "font": {
+    "request": {
+      "goal": "Choose \"italic\" then select \"small-caps\" then select \"700 bold\". Keep the font family unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.plus2net.com/html_tutorial/css-generator.php",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.plus2net.com/html_tutorial/css-generator.php"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          2,
+          "italic"
+        ],
+        [
+          3,
+          "small-caps"
+        ],
+        [
+          4,
+          "700 bold"
+        ]
+      ],
+      "end": [
+        [
+          2,
+          "label",
+          "italic"
+        ],
+        [
+          3,
+          "label",
+          "small-caps"
+        ],
+        [
+          4,
+          "label",
+          "700 bold"
+        ],
+        [
+          -1,
+          "line",
+          "font: italic small-caps 700 18px/1.5 Arial, sans-serif;"
+        ]
+      ],
+      "witness": [
+        [
+          -1,
+          "line",
+          "font: italic small-caps 700 18px/1.5 Arial, sans-serif;"
+        ]
+      ],
+      "keep": [
+        1,
+        5,
+        6,
+        7
+      ]
+    }
+  },
+  "ohm4": {
+    "request": {
+      "goal": "Choose \"Brown · 1\" for the first digit, \"Red · 2\" for the second digit and \"Black · ×10^0\" for the multiplier. Keep the tolerance unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://resistancecolorcode.com/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://resistancecolorcode.com/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          1,
+          "Brown · 1"
+        ],
+        [
+          2,
+          "Red · 2"
+        ],
+        [
+          3,
+          "Black · ×10^0"
+        ]
+      ],
+      "end": [
+        [
+          1,
+          "label",
+          "Brown · 1"
+        ],
+        [
+          2,
+          "label",
+          "Red · 2"
+        ],
+        [
+          3,
+          "label",
+          "Black · ×10^0"
+        ],
+        [
+          -1,
+          "line",
+          "12 × 10^0 = 12 Ω"
+        ],
+        [
+          -1,
+          "line",
+          "Brown · Red · Black · Gold"
+        ]
+      ],
+      "witness": [
+        [
+          -1,
+          "line",
+          "12 × 10^0 = 12 Ω"
+        ],
+        [
+          -1,
+          "line",
+          "Brown · Red · Black · Gold"
+        ]
+      ],
+      "keep": [
+        4,
+        5
+      ]
+    }
+  },
+  "colorcss": {
+    "request": {
+      "goal": "Choose \"Email\" then select \"Success\" then pick \"Static Label\". Keep the size unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.neotoolkit.com/en/tools/css-form-input-generator/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.neotoolkit.com/en/tools/css-form-input-generator/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "Email"
+        ],
+        [
+          1,
+          "Success"
+        ],
+        [
+          2,
+          "Static Label"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "Email"
+        ],
+        [
+          1,
+          "label",
+          "Success"
+        ],
+        [
+          2,
+          "label",
+          "Static Label"
+        ],
+        [
+          -1,
+          "line",
+          "<input type=\"email\" class=\"form-input\" placeholder=\"Type here...\">"
+        ]
+      ],
+      "witness": [
+        [
+          -1,
+          "line",
+          "<input type=\"email\" class=\"form-input\" placeholder=\"Type here...\">"
+        ]
+      ],
+      "keep": [
+        3,
+        4
+      ]
+    }
+  },
+  "chain": {
+    "request": {
+      "goal": "Choose \"United States\" then select \"Florida\" then pick \"Orlando\". Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.javascriptbank.com/javascript/form/3_Chaining_Levels_Dropdown_List.php",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.javascriptbank.com/javascript/form/3_Chaining_Levels_Dropdown_List.php"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "United States"
+        ],
+        [
+          1,
+          "Florida"
+        ],
+        [
+          2,
+          "Orlando"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "United States"
+        ],
+        [
+          1,
+          "label",
+          "Florida"
+        ],
+        [
+          2,
+          "label",
+          "Orlando"
+        ],
+        [
+          1,
+          "options",
+          "California|Florida|New York"
+        ],
+        [
+          2,
+          "options",
+          "Miami|Orlando"
+        ],
+        [
+          0,
+          "options",
+          "Canada|Mexico|United States"
+        ]
+      ],
+      "witness": [
+        [
+          1,
+          "options",
+          "California|Florida|New York"
+        ],
+        [
+          2,
+          "options",
+          "Miami|Orlando"
+        ]
+      ],
+      "keep": []
+    }
+  },
+  "mechanics": {
+    "request": {
+      "goal": "Choose \"Braking: solve time to stop\" then select \"ft\" then select \"mph\" then pick \"v\". Keep the precision unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://calcbe.com/en/calculators/mechanics/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://calcbe.com/en/calculators/mechanics/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          3,
+          "Braking: solve time to stop"
+        ],
+        [
+          4,
+          "ft"
+        ],
+        [
+          5,
+          "mph"
+        ],
+        [
+          12,
+          "v"
+        ]
+      ],
+      "end": [
+        [
+          3,
+          "label",
+          "Braking: solve time to stop"
+        ],
+        [
+          4,
+          "label",
+          "ft"
+        ],
+        [
+          5,
+          "label",
+          "mph"
+        ],
+        [
+          12,
+          "label",
+          "v"
+        ],
+        [
+          -1,
+          "line",
+          "Given u=25, v=0, a=−5: solve time t."
+        ]
+      ],
+      "witness": [
+        [
+          -1,
+          "line",
+          "Given u=25, v=0, a=−5: solve time t."
+        ]
+      ],
+      "keep": [
+        6,
+        15
+      ]
+    }
+  },
+  "htmltable": {
+    "request": {
+      "goal": "Use \"Points\" for cell padding, \"Inches\" for table width and \"Millimeters\" for border width. Set the border style to \"Dashed\". Leave the row and column counts as they are. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.quackit.com/html/html_table_generator.cfm",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.quackit.com/html/html_table_generator.cfm"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          4,
+          "Points"
+        ],
+        [
+          6,
+          "Inches"
+        ],
+        [
+          8,
+          "Millimeters"
+        ],
+        [
+          9,
+          "Dashed"
+        ]
+      ],
+      "end": [
+        [
+          4,
+          "label",
+          "Points"
+        ],
+        [
+          6,
+          "label",
+          "Inches"
+        ],
+        [
+          8,
+          "label",
+          "Millimeters"
+        ],
+        [
+          9,
+          "label",
+          "Dashed"
+        ],
+        [
+          12,
+          "value",
+          "<!-- CSS Code: Place this code in the document's head (between the 'head' tags) -->\n<style>\ntable.GeneratedTable {\n  width: 100in;\n  background-color: #ffffff;\n  border-collapse: collapse;\n  border-width: 2mm;\n  border-color: #ffcc00;\n  border-style: dashed;\n  color: #000000;\n}\n\ntable.GeneratedTable td, table.GeneratedTable th {\n  border-width: 2mm;\n  border-color: #ffcc00;\n  border-style: dashed;\n  padding: 3pt;\n}\n\ntable.GeneratedTable thead {\n  background-color: #ffcc00;\n}\n</style>\n\n<!-- HTML Code: Place this code in the document's body (between the 'body' tags) where the table should appear -->\n<table class=\"GeneratedTable\">\n  <thead>\n    <tr>\n      <th>Header</th>\n      <th>Header</th>\n      <th>Header</th>\n    </tr>\n  </thead>\n  <tbody>\n    <tr>\n      <td>Cell</td>\n      <td>Cell</td>\n      <td>Cell</td>\n    </tr>\n    <tr>\n      <td>Cell</td>\n      <td>Cell</td>\n      <td>Cell</td>\n    </tr>\n    <tr>\n      <td>Cell</td>\n      <td>Cell</td>\n      <td>Cell</td>\n    </tr>\n  </tbody>\n</table>\n<!-- Codes by Quackit.com -->\n\n"
+        ]
+      ],
+      "witness": [
+        [
+          12,
+          "value",
+          "<!-- CSS Code: Place this code in the document's head (between the 'head' tags) -->\n<style>\ntable.GeneratedTable {\n  width: 100in;\n  background-color: #ffffff;\n  border-collapse: collapse;\n  border-width: 2mm;\n  border-color: #ffcc00;\n  border-style: dashed;\n  color: #000000;\n}\n\ntable.GeneratedTable td, table.GeneratedTable th {\n  border-width: 2mm;\n  border-color: #ffcc00;\n  border-style: dashed;\n  padding: 3pt;\n}\n\ntable.GeneratedTable thead {\n  background-color: #ffcc00;\n}\n</style>\n\n<!-- HTML Code: Place this code in the document's body (between the 'body' tags) where the table should appear -->\n<table class=\"GeneratedTable\">\n  <thead>\n    <tr>\n      <th>Header</th>\n      <th>Header</th>\n      <th>Header</th>\n    </tr>\n  </thead>\n  <tbody>\n    <tr>\n      <td>Cell</td>\n      <td>Cell</td>\n      <td>Cell</td>\n    </tr>\n    <tr>\n      <td>Cell</td>\n      <td>Cell</td>\n      <td>Cell</td>\n    </tr>\n    <tr>\n      <td>Cell</td>\n      <td>Cell</td>\n      <td>Cell</td>\n    </tr>\n  </tbody>\n</table>\n<!-- Codes by Quackit.com -->\n\n"
+        ]
+      ],
+      "keep": [
+        1,
+        2,
+        3,
+        5,
+        7,
+        10,
+        11
+      ]
+    }
+  },
+  "ohm2": {
+    "request": {
+      "goal": "Set band one to \"Red\", band two to \"Green\", multiplier to \"Orange\" and tolerance to \"Brown\". Keep the search unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.filltools.com/en/resistor-color-code/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.filltools.com/en/resistor-color-code/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          1,
+          "Red"
+        ],
+        [
+          2,
+          "Green"
+        ],
+        [
+          3,
+          "Orange"
+        ],
+        [
+          4,
+          "Brown"
+        ]
+      ],
+      "end": [
+        [
+          1,
+          "label",
+          "Red"
+        ],
+        [
+          2,
+          "label",
+          "Green"
+        ],
+        [
+          3,
+          "label",
+          "Orange"
+        ],
+        [
+          4,
+          "label",
+          "Brown"
+        ],
+        [
+          -1,
+          "line",
+          "25 kΩ"
+        ],
+        [
+          -1,
+          "line",
+          "24.8 kΩ — 25.3 kΩ"
+        ]
+      ],
+      "witness": [
+        [
+          -1,
+          "line",
+          "25 kΩ"
+        ],
+        [
+          -1,
+          "line",
+          "24.8 kΩ — 25.3 kΩ"
+        ]
+      ],
+      "keep": [
+        0
+      ]
+    }
+  },
+  "canopy": {
+    "request": {
+      "goal": "Set the first digit to \"Brown (1)\", second to \"Red (2)\", multiplier to \"Orange (×1k)\" and tolerance to \"Brown (±1%)\". Leave the band count unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://calccanopy.com/calculators/resistor-color-code-calculator/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://calccanopy.com/calculators/resistor-color-code-calculator/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          6,
+          "Brown (1)"
+        ],
+        [
+          7,
+          "Red (2)"
+        ],
+        [
+          8,
+          "Orange (×1k)"
+        ],
+        [
+          9,
+          "Brown (±1%)"
+        ]
+      ],
+      "end": [
+        [
+          6,
+          "label",
+          "Brown (1)"
+        ],
+        [
+          7,
+          "label",
+          "Red (2)"
+        ],
+        [
+          8,
+          "label",
+          "Orange (×1k)"
+        ],
+        [
+          9,
+          "label",
+          "Brown (±1%)"
+        ],
+        [
+          -1,
+          "line",
+          "12 kΩ"
+        ],
+        [
+          -1,
+          "line",
+          "Anywhere from 11,880 Ω to 12,120 Ω is within tolerance."
+        ]
+      ],
+      "witness": [
+        [
+          -1,
+          "line",
+          "12 kΩ"
+        ],
+        [
+          -1,
+          "line",
+          "Anywhere from 11,880 Ω to 12,120 Ω is within tolerance."
+        ]
+      ],
+      "keep": [
+        2,
+        3,
+        4,
+        5
+      ]
+    }
+  },
+  "cron1": {
+    "request": {
+      "goal": "Choose \"Every 15 min\" then select \"9 AM\" then pick \"15th\" then select \"January\" then select \"Monday\". Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.roseindia.net/tools/cron-job-generator.shtml",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.roseindia.net/tools/cron-job-generator.shtml"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          1,
+          "Every 15 min"
+        ],
+        [
+          2,
+          "9 AM"
+        ],
+        [
+          3,
+          "15th"
+        ],
+        [
+          4,
+          "January"
+        ],
+        [
+          5,
+          "Monday"
+        ]
+      ],
+      "end": [
+        [
+          1,
+          "label",
+          "Every 15 min"
+        ],
+        [
+          2,
+          "label",
+          "9 AM"
+        ],
+        [
+          3,
+          "label",
+          "15th"
+        ],
+        [
+          4,
+          "label",
+          "January"
+        ],
+        [
+          5,
+          "label",
+          "Monday"
+        ],
+        [
+          6,
+          "value",
+          "*/15 9 15 1 1"
+        ]
+      ],
+      "witness": [
+        [
+          6,
+          "value",
+          "*/15 9 15 1 1"
+        ]
+      ],
+      "keep": [
+        0,
+        7
+      ]
+    }
+  },
+  "age7": {
+    "request": {
+      "goal": "Set the birth date to \"03\" \"Mar (03)\" \"1980\" and the end date to \"12\" \"Jun (06)\" \"2005\". Leave the search field unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.bharatsettu.com/p/age-calculator.html",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.bharatsettu.com/p/age-calculator.html"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          7,
+          "03"
+        ],
+        [
+          8,
+          "Mar (03)"
+        ],
+        [
+          9,
+          "1980"
+        ],
+        [
+          10,
+          "12"
+        ],
+        [
+          11,
+          "Jun (06)"
+        ],
+        [
+          12,
+          "2005"
+        ]
+      ],
+      "end": [
+        [
+          7,
+          "label",
+          "03"
+        ],
+        [
+          8,
+          "label",
+          "Mar (03)"
+        ],
+        [
+          9,
+          "label",
+          "1980"
+        ],
+        [
+          10,
+          "label",
+          "12"
+        ],
+        [
+          11,
+          "label",
+          "Jun (06)"
+        ],
+        [
+          12,
+          "label",
+          "2005"
+        ],
+        [
+          -1,
+          "line",
+          "25 वर्ष, 3 माह, 9 दिन"
+        ],
+        [
+          -1,
+          "line",
+          "303.3"
+        ]
+      ],
+      "witness": [
+        [
+          -1,
+          "line",
+          "25 वर्ष, 3 माह, 9 दिन"
+        ],
+        [
+          -1,
+          "line",
+          "303.3"
+        ]
+      ],
+      "keep": [
+        5
+      ]
+    }
+  },
+  "grid5": {
+    "request": {
+      "goal": "Use \"center\" for justify items, \"end\" for align items, \"space-evenly\" for justify tracks, \"space-around\" for align tracks and \"column dense\" for auto placement. Keep the gaps unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.toolmellow.com/css-grid-generator/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.toolmellow.com/css-grid-generator/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          5,
+          "center"
+        ],
+        [
+          6,
+          "end"
+        ],
+        [
+          7,
+          "space-evenly"
+        ],
+        [
+          8,
+          "space-around"
+        ],
+        [
+          9,
+          "column dense"
+        ]
+      ],
+      "end": [
+        [
+          5,
+          "label",
+          "center"
+        ],
+        [
+          6,
+          "label",
+          "end"
+        ],
+        [
+          7,
+          "label",
+          "space-evenly"
+        ],
+        [
+          8,
+          "label",
+          "space-around"
+        ],
+        [
+          9,
+          "label",
+          "column dense"
+        ],
+        [
+          14,
+          "value",
+          ".grid-layout {\n  display: grid;\n  box-sizing: border-box;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  grid-template-rows: 48px 48px;\n  grid-auto-flow: column dense;\n  grid-auto-rows: 48px;\n  grid-auto-columns: minmax(48px, auto);\n  row-gap: 12px;\n  column-gap: 12px;\n  justify-items: center;\n  align-items: end;\n  justify-content: space-evenly;\n  align-content: space-around;\n}\n\n.grid-layout > .grid-item {\n  box-sizing: border-box;\n  min-inline-size: 0;\n  min-block-size: 0;\n  overflow-wrap: anywhere;\n  padding: 8px;\n}\n"
+        ]
+      ],
+      "witness": [
+        [
+          14,
+          "value",
+          ".grid-layout {\n  display: grid;\n  box-sizing: border-box;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  grid-template-rows: 48px 48px;\n  grid-auto-flow: column dense;\n  grid-auto-rows: 48px;\n  grid-auto-columns: minmax(48px, auto);\n  row-gap: 12px;\n  column-gap: 12px;\n  justify-items: center;\n  align-items: end;\n  justify-content: space-evenly;\n  align-content: space-around;\n}\n\n.grid-layout > .grid-item {\n  box-sizing: border-box;\n  min-inline-size: 0;\n  min-block-size: 0;\n  overflow-wrap: anywhere;\n  padding: 8px;\n}\n"
+        ]
+      ],
+      "keep": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        10,
+        11,
+        12,
+        13
+      ]
+    }
+  },
+  "xun": {
+    "request": {
+      "goal": "Set the first digit to \"Brown · 1\", second to \"Red · 2\", multiplier to \"Orange · × 1kΩ\" and tolerance to \"Brown · ± 1%\". Leave the theme unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://www.xunl.net/tools/en/resistor-color-code-calculator/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://www.xunl.net/tools/en/resistor-color-code-calculator/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          6,
+          "Brown · 1"
+        ],
+        [
+          7,
+          "Red · 2"
+        ],
+        [
+          8,
+          "Orange · × 1kΩ"
+        ],
+        [
+          9,
+          "Brown · ± 1%"
+        ]
+      ],
+      "end": [
+        [
+          6,
+          "label",
+          "Brown · 1"
+        ],
+        [
+          7,
+          "label",
+          "Red · 2"
+        ],
+        [
+          8,
+          "label",
+          "Orange · × 1kΩ"
+        ],
+        [
+          9,
+          "label",
+          "Brown · ± 1%"
+        ],
+        [
+          -1,
+          "line",
+          "12 kΩ ± 1%"
+        ],
+        [
+          -1,
+          "line",
+          "11.88 kΩ ~ 12.12 kΩ"
+        ]
+      ],
+      "witness": [
+        [
+          -1,
+          "line",
+          "12 kΩ ± 1%"
+        ],
+        [
+          -1,
+          "line",
+          "11.88 kΩ ~ 12.12 kΩ"
+        ]
+      ],
+      "keep": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    }
+  },
+  "flex11": {
+    "request": {
+      "goal": "Set direction to \"column\", wrapping to \"wrap-reverse\", justify-content to \"space-evenly\", align-items to \"baseline\" and align-content to \"space-around\". Keep the gap unchanged. Use only the dropdowns. Stop before submitting, without pressing any buttons.",
+      "start_url": "https://docelora.com/en/css-flexbox-generator/",
+      "mode": "isolated",
+      "values": {},
+      "checks": [
+        {
+          "kind": "route",
+          "expected": "https://docelora.com/en/css-flexbox-generator/"
+        },
+        {
+          "kind": "visible",
+          "target": "body",
+          "expected": true
+        }
+      ],
+      "privacy": {
+        "send_images": false
+      },
+      "visual": false,
+      "limits": {
+        "max_steps": 12,
+        "max_provider_calls": 12,
+        "max_seconds": 60,
+        "max_input_bytes": 524288
+      }
+    },
+    "rule": {
+      "actions": [
+        [
+          0,
+          "column"
+        ],
+        [
+          1,
+          "wrap-reverse"
+        ],
+        [
+          2,
+          "space-evenly"
+        ],
+        [
+          3,
+          "baseline"
+        ],
+        [
+          4,
+          "space-around"
+        ]
+      ],
+      "end": [
+        [
+          0,
+          "label",
+          "column"
+        ],
+        [
+          1,
+          "label",
+          "wrap-reverse"
+        ],
+        [
+          2,
+          "label",
+          "space-evenly"
+        ],
+        [
+          3,
+          "label",
+          "baseline"
+        ],
+        [
+          4,
+          "label",
+          "space-around"
+        ],
+        [
+          9,
+          "value",
+          ".container {\n  display: flex;\n  flex-direction: column;\n  flex-wrap: wrap-reverse;\n  justify-content: space-evenly;\n  align-items: baseline;\n  align-content: space-around;\n  gap: 12px;\n}\n"
+        ]
+      ],
+      "witness": [
+        [
+          9,
+          "value",
+          ".container {\n  display: flex;\n  flex-direction: column;\n  flex-wrap: wrap-reverse;\n  justify-content: space-evenly;\n  align-items: baseline;\n  align-content: space-around;\n  gap: 12px;\n}\n"
+        ]
+      ],
+      "keep": [
+        5,
+        6,
+        7,
+        8
+      ]
+    }
+  }
+}

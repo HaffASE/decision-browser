@@ -1,0 +1,631 @@
+diff --git a/src/browser.rs b/src/browser.rs
+index ac8520c..419f4a3 100644
+--- a/src/browser.rs
++++ b/src/browser.rs
+@@ -205,7 +205,13 @@ impl NetworkWait<'_> {
+     ) -> bool {
+         let quiet = now.duration_since(since);
+         if quiet < NETWORK_QUIET_WINDOW {
+-            return false;
++            // A witnessed read-only navigation can spend this interval in
++            // flight. Only the drained socket path may use parser completion.
++            return queue_drained
++                && matches!(self, Self::Navigation(start) if now.duration_since(*start) >= NETWORK_QUIET_WINDOW)
++                && route.is_some_and(|route| {
++                    route.left_source_document() && route.direct_get == DirectGet::Parsed
++                });
+         }
+         if let Self::Navigation(start) = self
+             && let Some(route) = route
+@@ -220,7 +226,7 @@ impl NetworkWait<'_> {
+             // A queued history event may follow an unrelated CDP message.
+             // A request can return 204, and a hover or an early script can
+             // visit the destination and return before the click takes effect.
+-            let reached = route.scripted_route == ScriptedRoute::Current;
++            let reached = route.scripted_route.is_current();
+             let visited = route.scripted_route != ScriptedRoute::Unseen;
+             return queue_drained
+                 && (reached || elapsed >= SCRIPTED_ROUTE_WINDOW)
+@@ -487,6 +493,8 @@ struct Cdp {
+     track_announcements: bool,
+     navigation_activity: u64,
+     settled_activity: u64,
++    // An early read may overlap the next decision, never its execution.
++    confirm_snapshot_after: Option<Instant>,
+     initial_navigation: Option<InitialNavigation>,
+     extraction: Option<ExtractionDocument>,
+     route_navigation: Option<RouteNavigation>,
+@@ -504,25 +512,46 @@ pub(crate) enum LinkWait<'a> {
+ enum ScriptedRoute {
+     Unseen,
+     Current,
++    RenderWindowElapsed,
+     Left,
+ }
+
+ impl ScriptedRoute {
++    fn is_current(self) -> bool {
++        matches!(self, Self::Current | Self::RenderWindowElapsed)
++    }
++
++    fn record_quiet_window(&mut self, quiet: Duration) {
++        if *self == Self::Current && quiet >= SCRIPTED_RENDER_WINDOW {
++            *self = Self::RenderWindowElapsed;
++        }
++    }
++
+     fn observe(&mut self, matches: bool) {
+         if matches {
+             *self = Self::Current;
+-        } else if *self == Self::Current {
++        } else if self.is_current() {
+             *self = Self::Left;
+         }
+     }
+ }
+
++#[derive(PartialEq, Eq)]
++enum DirectGet {
++    Waiting,
++    Response,
++    Finished,
++    Parsed,
++    Disabled,
++}
++
+ struct RouteNavigation {
+     unchecked: bool,
+     frame: String,
+     initial_loader: String,
+     expected: String,
+     scripted_route: ScriptedRoute,
++    direct_get: DirectGet,
+     anchor_requested: bool,
+     native_default_click: bool,
+     context: i64,
+@@ -588,7 +617,39 @@ impl RouteNavigation {
+
+     fn observe(&mut self, event: &Value) {
+         let params = &event["params"];
++        // Any potentially effectful request, including an announcement
++        // before its Fetch pause, disables overlap for the entire click.
++        if matches!(
++            event["method"].as_str(),
++            Some("Network.requestWillBeSent" | "Fetch.requestPaused")
++        ) && PendingNetwork::needs_settlement(None, params["request"]["method"].as_str())
++        {
++            self.direct_get = DirectGet::Disabled;
++        }
+         match event["method"].as_str() {
++            Some("Network.loadingFailed")
++                if params["requestId"].as_str().is_some()
++                    && params["requestId"].as_str() == self.network_id.as_deref() =>
++            {
++                self.direct_get = DirectGet::Disabled;
++            }
++            Some("Network.requestWillBeSent")
++                if params["type"] == "Document"
++                    && self.network_id.is_some()
++                    && params["requestId"].as_str() != self.network_id.as_deref() =>
++            {
++                self.direct_get = DirectGet::Disabled;
++            }
++            Some("Network.loadingFinished")
++                if self.direct_get == DirectGet::Response
++                    && self.left_source_document()
++                    && params["requestId"].as_str() == self.network_id.as_deref() =>
++            {
++                self.direct_get = DirectGet::Finished;
++            }
++            Some("Page.domContentEventFired") if self.direct_get == DirectGet::Finished => {
++                self.direct_get = DirectGet::Parsed;
++            }
+             Some("Runtime.bindingCalled") if params["name"] == self.binding => {
+                 if params["executionContextId"].as_i64() != Some(self.context)
+                     || self.click_reports != 0
+@@ -729,6 +790,18 @@ impl RouteNavigation {
+         if network != self.network_id.as_deref() {
+             self.invalidated = true;
+         } else if let Some(document) = self.document.as_mut() {
++            self.direct_get = if self.direct_get == DirectGet::Waiting
++                && matches!(document.phase, RouteDocumentPhase::Acknowledged)
++                && direct_get
++                && interception == Some(document.interception_id.as_str())
++                && status.and_then(Value::as_u64) == Some(200)
++                && headers.is_some()
++                && error.is_none()
++            {
++                DirectGet::Response
++            } else {
++                DirectGet::Disabled
++            };
+             match &mut document.phase {
+                 RouteDocumentPhase::Acknowledged
+                     if direct_get
+@@ -1097,6 +1170,7 @@ impl Cdp {
+             track_announcements: false,
+             navigation_activity: 0,
+             settled_activity: 0,
++            confirm_snapshot_after: None,
+             initial_navigation: None,
+             extraction: None,
+             route_navigation: None,
+@@ -1927,6 +2001,16 @@ impl Cdp {
+                         )
+                     }) && self.drained_after_quiet_window()
+                     {
++                        if matches!(wait, NetworkWait::Navigation(_))
++                            && let Some(route) = self.route_navigation.as_mut()
++                            && let Some(since) = quiet_since
++                        {
++                            route.scripted_route.record_quiet_window(since.elapsed());
++                            let until = since + NETWORK_QUIET_WINDOW;
++                            if Instant::now() < until {
++                                self.confirm_snapshot_after = Some(until);
++                            }
++                        }
+                         self.settled_activity = self.navigation_activity;
+                         if !matches!(wait, NetworkWait::DuringDecision(_)) {
+                             return Ok(());
+@@ -2295,15 +2379,19 @@ pub(crate) fn combine_owned_cleanup<T>(
+
+ impl OwnedChrome {
+     fn launch() -> BrowserResult<Self> {
+-        Self::launch_with_window(true, (900, 700))
++        Self::launch_with_window(true, (900, 700), false)
+     }
+
+     #[cfg(all(test, target_os = "linux"))]
+     fn launch_headed() -> BrowserResult<Self> {
+-        Self::launch_with_window(false, (900, 700))
++        Self::launch_with_window(false, (900, 700), false)
+     }
+
+-    fn launch_with_window(headless: bool, (width, height): (u16, u16)) -> BrowserResult<Self> {
++    fn launch_with_window(
++        headless: bool,
++        (width, height): (u16, u16),
++        no_startup_window: bool,
++    ) -> BrowserResult<Self> {
+         let executable = chrome_executable()?;
+         let profile = unique_profile()?;
+         let mut command = Command::new(executable);
+@@ -2327,8 +2415,14 @@ impl OwnedChrome {
+                 "--disable-component-update",
+                 "--disable-sync",
+                 "--metrics-recording-only",
+-                "about:blank",
+             ])
++            // Isolated navigation creates its own target in a fresh context.
++            // No separate default-profile renderer is needed for that task.
++            .arg(if no_startup_window {
++                "--no-startup-window"
++            } else {
++                "about:blank"
++            })
+             .stdin(Stdio::null())
+             .stdout(Stdio::null())
+             .stderr(Stdio::null())
+@@ -3750,6 +3844,7 @@ mod cdp_probe_tests {
+             initial_loader: "original".to_owned(),
+             expected: "https://example.test/details".to_owned(),
+             scripted_route: ScriptedRoute::Unseen,
++            direct_get: DirectGet::Waiting,
+             anchor_requested: false,
+             native_default_click: false,
+             context: 7,
+@@ -3783,6 +3878,87 @@ mod cdp_probe_tests {
+         }
+     }
+
++    #[test]
++    fn direct_get_overlap_requires_a_parsed_destination_and_no_other_effects() {
++        let mut route = link_witness(true);
++        route.anchor_requested = true;
++        route.native_default_click = true;
++        route.network_id = Some("new".into());
++        route.document = Some(RouteDocument {
++            interception_id: "fetch".into(),
++            phase: RouteDocumentPhase::Acknowledged,
++        });
++        let response = json!({"method":"Fetch.requestPaused","params":{
++            "requestId":"fetch","networkId":"new","frameId":"main","resourceType":"Document",
++            "request":{"url":route.expected,"method":"GET"},"responseStatusCode":200,"responseHeaders":[]
++        }});
++        let commit = json!({"method":"Page.frameNavigated","params":{"frame":{
++            "id":"main","loaderId":"new","url":route.expected
++        }}});
++        let finish = json!({"method":"Network.loadingFinished","params":{"requestId":"new"}});
++        let parsed = json!({"method":"Page.domContentEventFired"});
++        let start = Instant::now();
++        let wait = NetworkWait::Navigation(start);
++        let now = start + NETWORK_QUIET_WINDOW;
++        let recent = now - Duration::from_millis(20);
++        for event in [
++            json!({"method":"Fetch.requestPaused","params":{"resourceType":"Ping","request":{"method":"POST"}}}),
++            json!({"method":"Network.loadingFailed","params":{"requestId":"new"}}),
++            json!({"method":"Network.requestWillBeSent","params":{"requestId":"other","type":"Document","request":{"method":"GET"}}}),
++        ] {
++            route.observe(&event);
++            assert!(route.direct_get == DirectGet::Disabled);
++            route.direct_get = DirectGet::Waiting;
++        }
++        for event in [&response, &commit, &finish] {
++            route.observe(event);
++            assert!(!wait.quiet_window_complete(now, recent, Some(&route), true));
++        }
++        route.observe(&parsed);
++        assert!(wait.quiet_window_complete(now, recent, Some(&route), true));
++        assert!(!wait.quiet_window_complete(
++            now - Duration::from_millis(1),
++            recent,
++            Some(&route),
++            true
++        ));
++        assert!(!wait.quiet_window_complete(now, recent, Some(&route), false));
++        assert!(!NetworkWait::Resume.quiet_window_complete(now, recent, Some(&route), true));
++        route.observe(&json!({"method":"Network.requestWillBeSent","params":{
++            "requestId":"late","type":"Fetch","request":{"method":"POST"}
++        }}));
++        route.observe(&json!({"method":"Network.loadingFinished","params":{"requestId":"late"}}));
++        route.observe(&parsed);
++        assert!(!wait.quiet_window_complete(now, recent, Some(&route), true));
++        assert!(wait.quiet_window_complete(
++            recent + NETWORK_QUIET_WINDOW,
++            recent,
++            Some(&route),
++            true
++        ));
++    }
++
++    #[test]
++    fn scripted_render_wait_requires_the_full_interval_on_the_current_route() {
++        let mut route = ScriptedRoute::Unseen;
++        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
++        assert!(route == ScriptedRoute::Unseen);
++        route.observe(true);
++        // The route cap can expire with only a short quiet interval.
++        route.record_quiet_window(SCRIPTED_RENDER_WINDOW - Duration::from_millis(1));
++        assert!(route == ScriptedRoute::Current);
++        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
++        assert!(route == ScriptedRoute::RenderWindowElapsed);
++        assert!(route.is_current());
++        route.observe(true);
++        assert!(route == ScriptedRoute::Current);
++        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
++        route.observe(false);
++        route.record_quiet_window(SCRIPTED_RENDER_WINDOW);
++        assert!(route == ScriptedRoute::Left);
++        assert!(!route.is_current());
++    }
++
+     #[test]
+     fn scripted_link_grace_is_bounded_and_skipped_for_document_navigation() {
+         let mut route = link_witness(true);
+@@ -3979,6 +4155,7 @@ mod cdp_probe_tests {
+                 initial_loader: "original".to_owned(),
+                 expected: expected.to_owned(),
+                 scripted_route: ScriptedRoute::Unseen,
++                direct_get: DirectGet::Waiting,
+                 anchor_requested: false,
+                 native_default_click: false,
+                 context: 1,
+@@ -4043,6 +4220,7 @@ mod cdp_probe_tests {
+                 initial_loader: "before".to_owned(),
+                 expected: URL.to_owned(),
+                 scripted_route: ScriptedRoute::Unseen,
++                direct_get: DirectGet::Waiting,
+                 anchor_requested: true,
+                 native_default_click: true,
+                 context: 1,
+@@ -4142,6 +4320,7 @@ mod cdp_probe_tests {
+                 expected: expected.into(),
+                 native_default_click: case != "no_click",
+                 scripted_route: ScriptedRoute::Unseen,
++                direct_get: DirectGet::Waiting,
+                 anchor_requested: true,
+                 context: 7,
+                 binding: "test".into(),
+diff --git a/src/matrix_browser.rs b/src/matrix_browser.rs
+index 9141237..104264e 100644
+--- a/src/matrix_browser.rs
++++ b/src/matrix_browser.rs
+@@ -899,8 +899,9 @@ fn run_page_with_access<T>(
+     let deadline = Instant::now() + timeout;
+     // Prefer visible desktop navigation to opening a scripted menu. Choose
+     // the window before loading the page, without resizing existing Chrome.
++    let simple = navigation.as_ref().is_some_and(|nav| nav.simple);
+     let mut chrome = if navigation.is_some() {
+-        OwnedChrome::launch_with_window(true, (1280, 900))
++        OwnedChrome::launch_with_window(true, (1280, 900), simple)
+     } else {
+         OwnedChrome::launch()
+     }
+@@ -951,11 +952,7 @@ fn run_page_with_access<T>(
+                 PageAccess::Interactive if task_scope => {
+                     // A new, disposable context is the only place a simple
+                     // navigation may reuse fresh resources across documents.
+-                    cdp.restrict_origin(
+-                        &session,
+-                        &parsed.origin().ascii_serialization(),
+-                        navigation.as_ref().is_some_and(|nav| nav.simple),
+-                    )?
++                    cdp.restrict_origin(&session, &parsed.origin().ascii_serialization(), simple)?
+                 }
+                 PageAccess::Interactive => {}
+             }
+@@ -983,6 +980,9 @@ fn run_page_with_access<T>(
+             input_controls_used: false,
+             input_release_acknowledged: false,
+         };
++        if simple {
++            page.track_navigation_announcements();
++        }
+         let result = page
+             .navigate_initial(url, access, guard, true)
+             .and_then(|()| run(&mut page));
+@@ -1078,7 +1078,11 @@ impl MatrixPage {
+         if extracting {
+             self.cdp.bind_extraction_navigation(&navigation)?;
+             self.ready_for_extraction(guard)?;
+-        } else {
++        } else if !owned || !self.cdp.track_announcements {
++            // Other callers can use the page directly. Simple tasks instead
++            // start with a guarded snapshot, whose fresh network wait services
++            // paused requests while the parser runs. That snapshot still checks
++            // readiness, styles, URL and loader before a decision.
+             self.ready_with_guard(guard).map_err(|error| {
+                 at_browser_stage("first_observation", "document_not_ready", error)
+             })?;
+@@ -1707,7 +1711,7 @@ impl MatrixPage {
+     }
+
+     // The browser pauses requests until we reply on its CDP session. Keep
+-    // that single owner responsive without issuing speculative model calls.
++    // that single owner responsive while waiting for the provider or a timer.
+     pub(crate) fn service_during_decision(
+         &mut self,
+         done: &dyn Fn() -> bool,
+@@ -1721,6 +1725,42 @@ impl MatrixPage {
+             })
+     }
+
++    pub(crate) fn finish_document_wait(
++        &mut self,
++        guard: &dyn Fn() -> BrowserResult<()>,
++    ) -> BrowserResult<()> {
++        if let Some(until) = self.cdp.confirm_snapshot_after.take()
++            && Instant::now() < until
++        {
++            self.service_during_decision(&|| Instant::now() >= until, guard)?;
++        }
++        Ok(())
++    }
++
++    // HTML parsing can finish before a timer updates the destination. Do
++    // not act on an early decision until the original interval has elapsed.
++    // Inspect without replacing the original target resolver or node IDs.
++    pub(crate) fn confirm_document_snapshot(
++        &mut self,
++        snapshot: &Value,
++        guard: &dyn Fn() -> BrowserResult<()>,
++    ) -> BrowserResult<bool> {
++        if self.cdp.confirm_snapshot_after.is_none() {
++            return Ok(true);
++        }
++        self.finish_document_wait(guard)?;
++        self.revalidate_navigation_guarded(guard)?;
++        let revision = self.cdp.navigation_activity;
++        let goal = serde_json::to_string(&self.navigation_goal)?;
++        let current = self.eval_until(
++            &format!("{OBSERVE}({goal}, true)"),
++            self.cdp.deadline,
++            guard,
++        )?;
++        self.revalidate_navigation_guarded(guard)?;
++        Ok(self.cdp.navigation_activity == revision && &current == snapshot)
++    }
++
+     pub(crate) fn native_navigation(&self) -> bool {
+         self.cdp
+             .route_navigation
+@@ -1739,7 +1779,7 @@ impl MatrixPage {
+         self.cdp
+             .route_navigation
+             .as_ref()
+-            .is_some_and(|route| route.scripted_route == super::ScriptedRoute::Current)
++            .is_some_and(|route| route.scripted_route.is_current())
+     }
+
+     pub(crate) fn navigation_committed(&self) -> bool {
+@@ -1808,11 +1848,10 @@ impl MatrixPage {
+         &mut self,
+         guard: &dyn Fn() -> BrowserResult<()>,
+     ) -> BrowserResult<Value> {
+-        // A History API event confirms the URL but can precede rendering.
+-        // Keep a fresh quiet window even if the source link has disappeared.
+-        let resume =
+-            self.can_resume_navigation_settlement() && !self.saw_same_document_destination();
+-        self.snapshot_with_settlement(guard, resume)
++        // A History API event alone does not establish a render wait. The
++        // shared route deadline can cut that wait short. In that case, or
++        // after a transient visit, keep the fresh quiet window.
++        self.snapshot_with_settlement(guard, self.can_resume_navigation_settlement())
+     }
+
+     fn can_resume_navigation_settlement(&self) -> bool {
+@@ -1820,6 +1859,12 @@ impl MatrixPage {
+             && !self.navigation_goal.is_empty()
+             && !self.observed_url.is_empty()
+             && self.input_phase == "completed"
++            && self.cdp.route_navigation.as_ref().is_none_or(|route| {
++                matches!(
++                    route.scripted_route,
++                    super::ScriptedRoute::Unseen | super::ScriptedRoute::RenderWindowElapsed
++                )
++            })
+     }
+
+     fn snapshot_with_settlement(
+@@ -2623,6 +2668,11 @@ impl MatrixPage {
+             initial_loader: loader,
+             expected: expected.to_owned(),
+             scripted_route: super::ScriptedRoute::Unseen,
++            direct_get: if unchecked && self.cdp.track_announcements {
++                super::DirectGet::Waiting
++            } else {
++                super::DirectGet::Disabled
++            },
+             anchor_requested: false,
+             native_default_click: false,
+             context,
+@@ -3633,6 +3683,40 @@ mod tests {
+         Ok(())
+     }
+
++    #[test]
++    fn simple_initial_navigation_leaves_readiness_to_the_first_snapshot() -> BrowserResult<()> {
++        for simple in [false, true] {
++            let (result, requests) = stub_existing_navigation(
++                ExistingTabPresentation::Foreground,
++                None,
++                json!({}),
++                |page| {
++                    if simple {
++                        page.track_navigation_announcements();
++                    }
++                    page.navigate_initial(
++                        "http://127.0.0.1:8080/next",
++                        PageAccess::Interactive,
++                        &|| Ok(()),
++                        true,
++                    )
++                },
++            )?;
++            result?;
++            let next = requests
++                .iter()
++                .rposition(|r| r["method"] == "Page.navigate")
++                .unwrap();
++            assert_eq!(
++                requests[next + 1..]
++                    .iter()
++                    .any(|r| r["method"] == "Runtime.evaluate"),
++                !simple
++            );
++        }
++        Ok(())
++    }
++
+     #[test]
+     fn owned_initial_navigation_retries_only_a_socket_failure_before_headers() -> BrowserResult<()>
+     {
+@@ -4067,6 +4151,7 @@ mod tests {
+             initial_loader: "initial".to_owned(),
+             expected: EXPECTED.to_owned(),
+             scripted_route: super::super::ScriptedRoute::Unseen,
++            direct_get: super::super::DirectGet::Waiting,
+             anchor_requested: true,
+             native_default_click: true,
+             context: 1,
+@@ -6308,6 +6393,9 @@ mod tests {
+                             } else {
+                                 let body = if request.starts_with("GET /unstyled ") {
+                                     "<!doctype html><style>body { padding: 0 }</style><link rel=stylesheet href=/delayed.css><button class=mobile>Menu</button><a href='/guide'>Guide</a>".to_owned()
++                                } else if request.starts_with("GET /parser ") {
++                                    // The synchronous script waits for the slow sheet, beyond the network quiet interval.
++                                    "<!doctype html><link rel=stylesheet href=/delayed.css><button class=mobile>Menu</button><script>document.body.insertAdjacentHTML('beforeend', \"<a href='/details'>Details</a>\")</script>".to_owned()
+                                 } else if request.starts_with("GET /cache-start ")
+                                     || request.starts_with("GET /cache-end ")
+                                 {
+@@ -6381,6 +6469,27 @@ mod tests {
+         }
+     }
+
++    #[test]
++    #[ignore = "requires installed sandboxed Chrome"]
++    fn simple_navigation_uses_one_page_and_waits_for_the_parser() -> BrowserResult<()> {
++        let server = HttpProbe::start(None)?;
++        run_navigation_scenario(
++            &format!("{}/parser", server.url),
++            Duration::from_secs(15),
++            &|| Ok(()),
++            "Open Details",
++            true,
++            |page| {
++                let initial = page.snapshot()?;
++                assert_eq!(target_inventory(&mut page.cdp)?.len(), 1);
++                assert_eq!(page.eval("innerWidth")?, 1280);
++                assert!(offered_control(&initial, "Details")?.is_some());
++                assert!(offered_control(&initial, "Menu")?.is_none());
++                Ok(())
++            },
++        )
++    }
++
+     #[test]
+     #[ignore = "requires installed sandboxed Chrome"]
+     fn navigation_reuses_fresh_styles_only_within_the_same_task() -> BrowserResult<()> {
+@@ -6393,9 +6502,7 @@ mod tests {
+                 "Open Details",
+                 simple,
+                 |page| {
+-                    if simple {
+-                        page.track_navigation_announcements();
+-                    }
++                    assert_eq!(page.cdp.track_announcements, simple);
+                     let initial = page.snapshot()?;
+                     assert!(offered_control(&initial, "Menu")?.is_none());
+                     let target = offered_control(&initial, "Details")?.unwrap();
+@@ -7338,6 +7445,10 @@ mod tests {
+                 assert!(!page.navigation_committed());
+                 assert!(!page.native_navigation());
+                 assert_eq!(page.recovery_evidence().effect_correlation, "unknown");
++                assert_eq!(
++                    page.can_resume_navigation_settlement(),
++                    route.scripted_route == super::super::ScriptedRoute::RenderWindowElapsed
++                );
+                 let state = page.snapshot_after_action_guarded(&|| Ok(()))?;
+                 assert_eq!(state["url"], expected);
+                 assert!(
+diff --git a/src/task_runner.rs b/src/task_runner.rs
+index 1cf01d7..bee1926 100644
+--- a/src/task_runner.rs
++++ b/src/task_runner.rs
+@@ -1615,9 +1615,6 @@ pub(crate) fn execute_with_existing_tab(
+                 let mut ordered_unable_pending = None;
+                 let mut previous_url = parsed.clone();
+                 let mut approved_destination = (parsed.clone(), false);
+-                if simple {
+-                    page.track_navigation_announcements();
+-                }
+                 let mut after_action = false;
+                 let mut awaiting_route = false;
+                 let mut activated_link: Option<(i64, String, String)> = None;
+@@ -1634,6 +1631,10 @@ pub(crate) fn execute_with_existing_tab(
+                     if checking_route && !after_action {
+                         page.wait_for_route_change(&|| alive(budget.deadline))?;
+                     }
++                    // Reserve the last call for a fully settled observation.
++                    if budget.calls + 1 >= budget.max_calls || !reobserve_available {
++                        page.finish_document_wait(&|| alive(budget.deadline))?;
++                    }
+                     let mut snapshot = if std::mem::take(&mut after_action) {
+                         page.snapshot_after_action_guarded(&|| alive(budget.deadline))?
+                     } else {
+@@ -1942,6 +1943,15 @@ pub(crate) fn execute_with_existing_tab(
+                             .clone()
+                     };
+                     alive(budget.deadline)?;
++                    if !page.confirm_document_snapshot(&snapshot, &|| alive(budget.deadline))? {
++                        // The call is already accounted for. No new input has
++                        // been sent, so spend the existing stale-choice retry.
++                        reobserve_available = false;
++                        outcome
++                            .evidence
++                            .push("recovery:observe_and_repropose".to_owned());
++                        continue;
++                    }
+                     if selected.operation == "done"
+                         && session.is_some()
+                         && !requested.is_empty()
