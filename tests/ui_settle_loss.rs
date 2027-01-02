@@ -9,10 +9,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tungstenite::{Message, WebSocket};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+#[path = "../src/temp_dir.rs"]
+mod temp_dir;
 
 #[path = "t15_ui_settle/mod.rs"]
 mod t15_ui_settle;
@@ -24,12 +27,7 @@ struct Chrome {
 
 impl Chrome {
     fn start() -> Result<Self> {
-        let profile = std::env::temp_dir().join(format!(
-            "decision-browser-lost-input-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        ));
-        fs::create_dir(&profile)?;
+        let profile = temp_dir::create_in(&std::env::temp_dir(), "decision-browser-lost-input")?;
         let executable = std::env::var_os("DECISION_BROWSER_CHROME")
             .map(PathBuf::from)
             .or_else(|| {

@@ -145,22 +145,17 @@ fn main() -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "../temp_dir.rs"]
+mod temp_dir;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let nonce = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let root = std::env::temp_dir().join(format!(
-                "native-release-check-{}-{nonce}",
-                std::process::id()
-            ));
-            fs::create_dir(&root).unwrap();
+            let root = temp_dir::create_in(&std::env::temp_dir(), "native-release-check").unwrap();
             fs::write(
                 root.join("Cargo.toml"),
                 "[package]\nname='decision-browser'\nversion='0.1.4'\nlicense='MIT'\n",
@@ -185,6 +180,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn simultaneous_fixtures_are_isolated() {
+        let first = Fixture::new();
+        let second = Fixture::new();
+        assert_ne!(first.0, second.0);
+        drop(first);
+        assert!(second.check(Some("v0.1.4")).is_ok());
+    }
     #[test]
     fn consistent_native_package_passes_exact_tag() {
         let fixture = Fixture::new();

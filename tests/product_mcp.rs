@@ -11,6 +11,9 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "../src/temp_dir.rs"]
+mod temp_dir;
+
 #[path = "t15_mcp/mod.rs"]
 mod t15_mcp;
 
@@ -1401,15 +1404,9 @@ struct ExtractionChrome {
 
 impl ExtractionChrome {
     fn start() -> Self {
-        let profile = std::env::temp_dir().join(format!(
-            "decision-browser-extraction-chrome-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&profile).unwrap();
+        let profile =
+            temp_dir::create_in(&std::env::temp_dir(), "decision-browser-extraction-chrome")
+                .unwrap();
         let mut command = Command::new(chrome_executable());
         command.args([
             "--headless=new",

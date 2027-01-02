@@ -3203,15 +3203,10 @@ pub(crate) fn chrome_executable() -> BrowserResult<PathBuf> {
 }
 
 fn unique_profile() -> BrowserResult<PathBuf> {
-    let path = std::env::temp_dir().join(format!("decision-browser-rust-cdp-{}", unique_suffix()?));
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&path)?;
-    Ok(path)
+    Ok(crate::temp_dir::create_in(
+        &std::env::temp_dir(),
+        "decision-browser-rust-cdp",
+    )?)
 }
 
 fn unique_suffix() -> BrowserResult<String> {
@@ -5831,6 +5826,44 @@ mod cancellation_tests {
         assert_eq!(message, "exited");
         assert!(!chrome.profile.exists());
         Ok(())
+    }
+
+    #[test]
+    fn concurrent_profiles_are_private_and_independently_owned() -> BrowserResult<()> {
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut profiles = Vec::new();
+                        for _ in 0..16 {
+                            barrier.wait();
+                            profiles.push(unique_profile().map(|profile| OwnedChrome {
+                                child: None,
+                                cleanup_complete: false,
+                                profile,
+                            }));
+                        }
+                        profiles
+                    })
+                })
+                .collect();
+            let mut paths = std::collections::HashSet::new();
+            for profile in threads.into_iter().flat_map(|t| t.join().unwrap()) {
+                let mut owner = profile?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(
+                        fs::metadata(&owner.profile)?.permissions().mode() & 0o077,
+                        0
+                    );
+                }
+                owner.finish()?;
+                assert!(paths.insert(owner.profile.clone()));
+            }
+            Ok(())
+        })
     }
 
     #[test]

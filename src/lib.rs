@@ -7,6 +7,7 @@ mod page_extraction;
 pub mod product_mcp;
 pub mod provider;
 pub mod task_runner;
+mod temp_dir;
 pub mod tool_contracts;
 
 const DEFAULT_FIND_VARIANT: &str = "wait";
