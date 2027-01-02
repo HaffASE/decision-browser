@@ -1,0 +1,7 @@
+pair,config,chrome,first_click,webmcp,events_before_reply,pings
+1,default,Chrome/159.0.8154.113,1,0,0,0
+1,enabled,Chrome/159.0.8154.113,1,1,1,3
+2,default,Chrome/159.0.8154.113,1,0,0,0
+2,enabled,Chrome/159.0.8154.113,1,1,1,3
+3,default,Chrome/159.0.8154.113,1,0,0,0
+3,enabled,Chrome/159.0.8154.113,1,1,1,3
