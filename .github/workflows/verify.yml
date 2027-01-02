@@ -78,7 +78,7 @@ jobs:
             -- --ignored --test-threads=1 2>&1 | tee "$RUNNER_TEMP/native-evidence/headed-browser.log"
 
       - name: Test the native launcher, Glama smoke and offline T15 qualification
-        run: node --test npm/test/*.test.cjs deploy/glama/smoke.test.cjs scripts/t15-qualification.test.mjs scripts/*action-batches*.test.mjs
+        run: node --test npm/test/*.test.cjs deploy/glama/smoke.test.cjs scripts/t15-qualification.test.mjs scripts/*action-batches*.test.mjs scripts/research-*.test.mjs
 
       - name: Check post-action search against loopback fixtures
         env:

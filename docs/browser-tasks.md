@@ -132,6 +132,32 @@ the `request` argument. Use `read_artifact` with the returned run and artifact
 IDs. You can also extract
 [links, tables or all visible text](mcp-tool-metadata.md#optional-page-extraction).
 
+### Plan follow-up reads
+
+The optional [navigation hints](../scripts/research-navigation.mjs) and
+the two helpers below run in a Node.js 20+ client. Keep one task's history
+in order. Each screen is `{page, mode: 'screen', url, body}`, with a positive
+page number, the observed URL and the original screen text.
+
+- [Research follow-up](../scripts/research-followup.mjs) exports
+  `researchFollowup(home, goal, pages)`. Pass the site's home URL
+  (`https://github.com/`, `https://huggingface.co/` or
+  `https://www.google.com/maps/`), the task description and its history.
+  It can point to screens showing GitHub's star sort or Google Maps walking
+  distances, or suggest what to check on a Hugging Face model card.
+- [EV parking routes](../scripts/research-routes.mjs) exports
+  `parkingSearch(page, landmark, locality)`. Pass a Maps search screen,
+  a landmark name visible on that screen and its city or area. If it
+  returns a search, check its URL before visiting it. Then call
+  `parkingPlan({...search, pages, names, attempted, opened})` after each
+  observation to compare walks and check tied addresses. Map listing keys
+  to observed link names in `names` (for example, `p2.1` for the first
+  listing on page 2). Keep arrays of attempted URLs and opened keys.
+
+Check each suggested read against the task scope and admission policy.
+Neither helper opens a page. Verify claims against the original observations.
+A shared address alone cannot establish parking access or availability.
+
 ### Confirm a test
 
 [Start the local counter](#run-the-counter-example).
