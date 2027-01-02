@@ -401,6 +401,7 @@ pub struct MatrixPage {
     observed_url: String,
     observed_choices: Vec<Value>,
     observed_loading: bool,
+    covered_links: bool,
     find: find::Find,
     navigation_goal: String,
     task_scope: bool,
@@ -880,6 +881,7 @@ fn run_existing_endpoint_with_access<T>(
             observed_url: String::new(),
             observed_choices: Vec::new(),
             observed_loading: false,
+            covered_links: false,
             find: find::Find::default(),
             navigation_goal: String::new(),
             task_scope: true,
@@ -1041,6 +1043,7 @@ fn run_page_with_access<T>(
             observed_url: String::new(),
             observed_choices: Vec::new(),
             observed_loading: false,
+            covered_links: false,
             find: find::Find::default(),
             navigation_goal: navigation.map_or_else(String::new, |nav| nav.goal.to_owned()),
             task_scope,
@@ -1943,6 +1946,28 @@ impl MatrixPage {
         self.snapshot_with_settlement(guard, false)
     }
 
+    // A delayed render may populate the same screen, but a navigation requires
+    // a separate admission decision. Keep the network guard active throughout.
+    pub(crate) fn reobserve_initial_screen(
+        &mut self,
+        previous: &Value,
+        guard: &dyn Fn() -> BrowserResult<()>,
+    ) -> BrowserResult<Value> {
+        let (world, loader) = self
+            .observation_context()
+            .ok_or_else(|| failure("document_changed"))?;
+        let loader = loader.to_owned();
+        let until = Instant::now() + Duration::from_millis(750);
+        self.service_during_decision(&|| Instant::now() >= until, guard)?;
+        let next = self.snapshot_guarded(guard)?;
+        if self.observation_context() != Some((world, loader.as_str()))
+            || next["url"] != previous["url"]
+        {
+            return Err(failure("document_changed"));
+        }
+        Ok(next)
+    }
+
     // The caller uses this once, immediately after a successful ordinary action
     // in the isolated navigation workflow. CDP still drains queued network work.
     pub(crate) fn snapshot_after_action_guarded(
@@ -2077,6 +2102,10 @@ impl MatrixPage {
         } else {
             "observation"
         }
+    }
+
+    pub(crate) fn loading_covers_links(&self) -> bool {
+        self.covered_links
     }
 
     pub(crate) fn content_pending(&self) -> bool {
@@ -2367,7 +2396,9 @@ impl MatrixPage {
             format!("{OBSERVE}({goal})")
         };
         let mut state = self.observe_with_find(&expression, guard)?;
-        // The signal only gates optional advice. Keep the snapshot and wire format stable.
+        // Keep local readiness signals out of the provider state and snapshot comparisons.
+        self.covered_links =
+            state.as_object_mut().and_then(|v| v.remove("coveredLinks")) == Some(Value::Bool(true));
         self.observed_loading =
             state.as_object_mut().and_then(|v| v.remove("loading")) == Some(Value::Bool(true));
         if self.strict_forms {
@@ -4237,6 +4268,7 @@ mod tests {
                 observed_url: String::new(),
                 observed_choices: Vec::new(),
                 observed_loading: false,
+                covered_links: false,
                 find: find::Find::default(),
                 navigation_goal: String::new(),
                 task_scope: true,
@@ -4600,6 +4632,7 @@ mod tests {
             observed_url: format!("{ORIGIN}/"),
             observed_choices: Vec::new(),
             observed_loading: false,
+            covered_links: false,
             find: find::Find::default(),
             navigation_goal: String::new(),
             task_scope: true,

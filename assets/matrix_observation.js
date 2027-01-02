@@ -314,6 +314,10 @@
     }
     return active === element;
   };
+  // A loading layer can cover a whole list while its text is already painted.
+  // Signal a possible re-read only. Never expose or dispatch a covered target.
+  const blockers = new WeakSet();
+  let coveredLinks = false;
   const geometry = element => {
     const descriptor = descriptorByElement.get(element);
     if (!publicElement(element) || descriptor && !validTarget(descriptor)
@@ -328,7 +332,17 @@
     const x = bounds.x + bounds.width / 2;
     const y = bounds.y + bounds.height / 2;
     if (bounds.width <= 0 || bounds.height <= 0 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
-    if (!hitTarget(element, x, y)) return null;
+    if (!hitTarget(element, x, y)) {
+      if (snapshotActive && !inspectOnly && !coveredLinks && element instanceof HTMLAnchorElement
+        && element.hasAttribute('href') && element.origin === location.origin) {
+        const blocker = document.elementFromPoint(x, y);
+        if (blocker && !blocker.contains(element) && !element.contains(blocker)) {
+          coveredLinks = blockers.has(blocker);
+          blockers.add(blocker);
+        }
+      }
+      return null;
+    }
     return {x, y, label: label(element), value: editable(element) ? current(element) : element.value, current: current(element),
       tag: element.tagName, type: element.type || '', effect: effect(element), editable: editable(element), role: role(element)};
   };
@@ -557,6 +571,7 @@
   }
   return {url: location.href, text: textParts.map(clean).filter(Boolean).join('\n').slice(0, MAX_TEXT),
     ...(!inspectOnly && loading ? {loading: true} : {}),
+    ...(loading && coveredLinks && !oversized ? {coveredLinks: true} : {}),
     textTruncated, depthTruncated, choices, oversized,
     scroll: {x: scrollX, y: scrollY, up: scrollY > 0, down: scrollY + innerHeight < document.documentElement.scrollHeight}};
 })

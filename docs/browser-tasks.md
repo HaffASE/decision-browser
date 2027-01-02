@@ -229,6 +229,13 @@ rules in each browser mode.
 
 ## Recover a run
 
+- **Covered links.** On a simple isolated task, `links_covered` means the
+  first observation at the starting URL found the same element covering
+  at least two same-origin links while the page was loading. The runner
+  can observe the same document up to four more times, waiting 750 ms
+  before each attempt while at least two seconds remain. The original
+  deadline still applies. The diagnostic does not guarantee the links
+  became accessible.
 - **Slow reply.** When `browser_run` hands back a running task, poll
   `get_task` with `result.run_id`. The original deadline stays in force.
 - **Lost start reply.** Coordinate with other callers. Call `get_task`

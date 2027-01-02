@@ -3416,3 +3416,40 @@ fn confirmed_task_scope_reuses_one_scope_across_native_page_transitions() {
     assert_eq!(*pages.lock().unwrap(), ["/start", "/middle", "/finish"]);
     assert_eq!(adapter.decisions.lock().unwrap().len(), 2);
 }
+
+#[test]
+#[ignore = "requires installed sandboxed Chrome"]
+fn covered_listing_waits_for_real_targets_without_clicking_through() {
+    for delayed in [true, false] {
+        let script = if delayed {
+            "<script>setTimeout(() => document.getElementById('mask').remove(), 1200)</script>"
+        } else {
+            ""
+        };
+        let page = Page::new(&format!(
+            r#"<!doctype html><body aria-busy="true">
+            <a href="/first">Branch one</a><br><a href="/second">Branch two</a>
+            <div id="mask" style="position:fixed;inset:0"></div>{script}</body>"#
+        ));
+        let adapter = Adapter::priorities(vec![]);
+        let mut client = adapter.client();
+        let mut request = page.request("Read the listings.", json!({}));
+        request["checks"] = json!([]);
+        let result = run(&mut client, request, &[]).result;
+        let calls = adapter.decisions.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{result}");
+        let criteria = &calls[0]["request"]["questions"]["action"]["criteria"];
+        for path in ["/first", "/second"] {
+            assert_eq!(criteria.to_string().contains(path), delayed, "{criteria}");
+        }
+        if !delayed {
+            assert!(
+                result["evidence"]
+                    .to_string()
+                    .contains("code=links_covered"),
+                "{result}"
+            );
+        }
+        assert_eq!(result["usage"]["steps"], 0);
+    }
+}

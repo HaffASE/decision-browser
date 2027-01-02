@@ -1942,6 +1942,26 @@ pub(crate) fn execute_with_policy(
                     } else {
                         page.snapshot_guarded(&|| alive(budget.deadline))?
                     };
+                    // Bound the extra render window even for permanent overlays.
+                    // Each pass revalidates the document, URL and hit targets.
+                    if simple
+                        && snapshot_sequence == 0
+                        && page.loading_covers_links()
+                        && snapshot["url"] == parsed.as_str()
+                        && page.observation_context().is_some()
+                    {
+                        outcome.note_browser_diagnostic("first_observation", "links_covered");
+                        for _ in 0..4 {
+                            if !page.loading_covers_links()
+                                || deadline.saturating_duration_since(Instant::now())
+                                    < Duration::from_secs(2)
+                            {
+                                break;
+                            }
+                            snapshot =
+                                page.reobserve_initial_screen(&snapshot, &|| alive(deadline))?;
+                        }
+                    }
                     // Include events drained by checks or menu construction.
                     // A pending group keeps its original marker across edits.
                     let snapshot_activity = allow_groups.then(|| page.batch_activity()).flatten();
