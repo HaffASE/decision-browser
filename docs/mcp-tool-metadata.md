@@ -111,6 +111,16 @@ A complete row with at least three unambiguous columns can show each
 value beside its column heading. A matching header remains eligible for
 a separate hit. Matching still uses the original text.
 
+For a textless `role="img"` in the viewport, the search can also match a
+short, direct `aria-label` outside controls. Try a literal unit such as
+`stars` for ratings. The label must match the query on its own. The
+snippet prefers a short heading over nearby category text. A rating already
+shown as text in the same item can suppress a duplicate icon. Text matches
+take priority. The remaining budget can fit up to four labels. After the
+first label each additional match needs a separate visible item with its
+own caption. Coverage is partial when sampling icon labels.
+The label describes the graphic. It does not verify the image pixels.
+
 The scan is bounded by 10,000 node visits, depth 128, 1,000,000 UTF-16 units
 of input text and 4,096 geometry checks. The model can receive up to six
 snippets of up to 320 code points each, with a 3,072-byte limit on the

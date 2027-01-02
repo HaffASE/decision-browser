@@ -1,5 +1,6 @@
 mod find_after_action;
 mod scroll_wait;
+mod viewport_icons;
 
 use super::{Client, chrome_executable};
 use decision_browser_rust_cdp::matrix_fixtures;

@@ -87,11 +87,13 @@ impl MatrixPage {
             .and_then(|items| items.split_first())
             .ok_or("observation_failed")?;
         let json = value["value"].as_str().ok_or("observation_failed")?;
+        // Refuse even a structurally valid projection if this Chrome version's
+        // shallow descriptors exceed the collector's shared metadata budget.
         let verified = hosts.iter().all(|host| {
             host["type"] == "node"
                 && host["value"]["nodeType"] == 1
                 && host.pointer("/value/shadowRoot") == Some(&Value::Null)
-        });
+        }) && serde_json::to_vec(hosts)?.len() <= 32 * 1024;
         let value = serde_json::from_str(json)?;
         #[cfg(all(test, feature = "find-benchmark"))]
         {

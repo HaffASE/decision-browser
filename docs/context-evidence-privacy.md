@@ -22,7 +22,9 @@ Inspect evidence before sharing it with another party.
 
 Enabling [`find`](mcp-tool-metadata.md#find-after-actions) lets the decision
 model receive matching text and nearby context from outside the current
-viewport after actions. A hosted provider can receive signed-in content
+viewport after actions. A short accessible label on a matching icon in
+the viewport can also reach the model, even if the label is not displayed
+as text. A hosted provider can receive signed-in content
 when you use `existing_chrome`. Headings or other cells in a matching row
 may themselves contain sensitive details. Use this option only on pages
 whose content you can share with the configured provider.
@@ -37,9 +39,12 @@ and are excluded from the public task result and evidence artifacts.
 
 Chrome can render light DOM text through an inaccessible slot in a closed
 shadow root. The browser checks shallow host metadata for the proposed
-matches and their captions locally. If any path is opaque or exceeds the
-metadata budget, that observation keeps the ordinary screen without search
-results. No host metadata is included in the model input.
+matches and their captions locally. The collector budgets for encoded
+attributes and shared ancestors. The client also checks the returned
+descriptors against the 32 KiB limit. An opaque host or an oversized
+response suppresses the search results. If a further optional icon would
+exceed the local budget, sampling stops at the preceding verified item.
+No host metadata is included in the model input.
 
 ## Model-free page extraction
 
