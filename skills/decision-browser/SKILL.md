@@ -41,6 +41,10 @@ including signed-in content. Keep the terms within the authorized task.
 Search can be incomplete and does not verify the outcome. Omit `find` for
 model-free `extract` requests.
 
+The `links_covered` diagnostic means an element obscured links while the
+page was loading. Check which links became available before relying on
+the list.
+
 For an explicitly confirmed task, including a browser test, call `start_task`
 once with the agreed request, exact completion checks and
 `request.require_confirmation: true`. This requires a client form channel and
